@@ -42,6 +42,12 @@ func TestManagedStatusDiffCheckAndLogJSON(t *testing.T) {
 	if stat["added"] != float64(0) || stat["modified"] != float64(1) || stat["deleted"] != float64(0) {
 		t.Fatalf("stat = %#v", stat)
 	}
+	since := runManagedJSON(t, "--store", root, "diff", "--since", "HEAD", "--format", "json")
+	assertEnvelope(t, since, "diff", cli.OutcomeOK, 0)
+	sinceResult := decodeObject(t, since.Result)
+	if len(sinceResult["changes"].([]any)) != 0 || sinceResult["to"].(map[string]any)["kind"] != "accepted" {
+		t.Fatalf("since diff = %#v", sinceResult)
+	}
 
 	accepted := runManagedJSON(t, "--store", root, "check", "--accepted", "--format", "json")
 	assertEnvelope(t, accepted, "check", cli.OutcomeOK, 0)

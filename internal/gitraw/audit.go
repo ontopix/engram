@@ -53,6 +53,53 @@ func (r *Repository) Audit(ctx context.Context) (*Audit, error) {
 	return AuditLineage(ctx, r, *r.Head)
 }
 
+// FindLinearCommit resolves target by walking commit objects from the accepted
+// tip. It stops as soon as target is reached and never reads an intermediate
+// tree. A merge, malformed commit, non-commit target, cycle, or root before the
+// target is a closed ancestry boundary and returns found=false. Missing commit
+// objects remain capability failures.
+func (r *Repository) FindLinearCommit(ctx context.Context, target OID) (*Commit, bool, error) {
+	if r == nil || r.Head == nil {
+		return nil, false, &Error{Kind: FailureRepository, Op: "find-linear-commit", Detail: "accepted ref does not contain a commit"}
+	}
+	if !target.Valid() || target.Format() != r.Format {
+		return nil, false, &Error{Kind: FailureMalformed, Op: "find-linear-commit", OID: target, Detail: "target object ID does not match repository format"}
+	}
+	return findLinearCommit(ctx, r, *r.Head, target)
+}
+
+func findLinearCommit(ctx context.Context, reader Reader, tip, target OID) (*Commit, bool, error) {
+	seen := make(map[OID]struct{})
+	current := tip
+	for {
+		if _, duplicate := seen[current]; duplicate {
+			return nil, false, nil
+		}
+		seen[current] = struct{}{}
+		object, err := reader.ReadObject(ctx, current)
+		if err != nil {
+			if errors.Is(err, ErrMalformedObject) || errors.Is(err, ErrWrongObjectType) {
+				return nil, false, nil
+			}
+			return nil, false, err
+		}
+		if object.Type != TypeCommit {
+			return nil, false, nil
+		}
+		commit, err := ParseCommit(current.Format(), object.Data)
+		if err != nil || len(commit.Parents) > 1 {
+			return nil, false, nil
+		}
+		if current.Equal(target) {
+			return commit, true, nil
+		}
+		if len(commit.Parents) == 0 {
+			return nil, false, nil
+		}
+		current = commit.Parents[0]
+	}
+}
+
 // AuditLineage walks raw parent IDs itself. A merge stops before its tree or
 // either parent is resolved; missing required targets remain capability errors.
 func AuditLineage(ctx context.Context, reader Reader, tip OID) (*Audit, error) {

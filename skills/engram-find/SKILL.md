@@ -28,6 +28,9 @@ apply using-engram before this workflow.
    from a familiar-looking type name.
 5. Claim absence only after both catalog descent and reformulated content search.
    Until then, report "not found so far" and where you looked.
+6. Retrieval is not a conformance audit. Keep mechanical search scoped to the
+   query and do not run deterministic or runtime-wide diagnostics as a
+   prerequisite to reading accepted memory.
 
 ## Exact schema references
 

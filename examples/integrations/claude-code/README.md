@@ -49,7 +49,8 @@ An explicitly authorized supervised write can be requested like this:
 > Update the attached store with a durable note about this project's indexing
 > policy. Read the note schema and relevant maps first. Preserve unrelated
 > drafts, stage only the intended record and catalog changes, validate the
-> candidate, and ask before the managed commit. Do not trust hooks implicitly.
+> candidate, and ask before the managed commit. Do not trust hooks implicitly,
+> and do not run doctor or audit accepted history as routine preflight.
 
 For unattended work, the owner can instead adopt the shared
 [unattended capture policy](../README.md#unattended-capture) in `CLAUDE.md`,

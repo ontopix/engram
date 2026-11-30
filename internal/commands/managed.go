@@ -105,6 +105,12 @@ func runDiff(ctx context.Context, invocation *cli.Invocation) cli.Result {
 	var diff *managedread.DiffResult
 	var err error
 	switch {
+	case invocation.Options.Has("since"):
+		revision, _ := invocation.Options.One("since")
+		if revision == "" {
+			return commandError(cli.ErrorUsage, "--since requires a non-empty revision")
+		}
+		diff, err = store.Diff(ctx, managedread.RevisionSelector(revision), managedread.AcceptedSelector())
 	case invocation.Options.Has("staged"):
 		diff, err = store.DiffStaged(ctx)
 	case len(invocation.Arguments) == 0:

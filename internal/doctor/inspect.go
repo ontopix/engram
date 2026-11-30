@@ -19,6 +19,7 @@ import (
 type inspection struct {
 	result       Result
 	target       string
+	scope        ValidationScope
 	repository   *gitraw.Repository
 	audit        *managedread.AcceptedAudit
 	accepted     *checker.Snapshot
@@ -58,7 +59,11 @@ func Inspect(ctx context.Context, target string, options Options) (Result, error
 		return Result{}, fail(FailureRepository, "inspect doctor target", errors.New("target is not a real directory"))
 	}
 
-	first, err := inspectOnce(ctx, absolute, options.Recover)
+	scope := ValidationCurrent
+	if options.CheckHistory {
+		scope = ValidationHistory
+	}
+	first, err := inspectOnce(ctx, absolute, options.Recover, scope)
 	if err != nil {
 		return Result{}, err
 	}
@@ -111,7 +116,7 @@ func Inspect(ctx context.Context, target string, options Options) (Result, error
 	if err := ctx.Err(); err != nil {
 		return Result{}, failMutation(FailureCancelled, "recheck recovered target", err, adapterMutation)
 	}
-	after, err := inspectOnce(ctx, absolute, true)
+	after, err := inspectOnce(ctx, absolute, true, scope)
 	if err != nil {
 		// A successful acquisition/init cleanup is allowed to leave no store.
 		lifecycleCleanup := request.Binding.Controller == RecoveryInitialization || request.Binding.Controller == RecoveryAcquisition
@@ -146,8 +151,12 @@ func recoveryFailure(operation string, err error, mutation Mutation, fallback Er
 	return failMutation(kind, operation, err, mutation)
 }
 
-func inspectOnce(ctx context.Context, target string, requested bool) (inspection, error) {
-	current := inspection{target: target, result: Result{Checks: initialChecks(), Recovery: Recovery{Requested: requested}}}
+func inspectOnce(ctx context.Context, target string, requested bool, scope ValidationScope) (inspection, error) {
+	current := inspection{
+		target: target,
+		scope:  scope,
+		result: Result{ValidationScope: scope, Checks: initialChecks(), Recovery: Recovery{Requested: requested}},
+	}
 	info, statErr := os.Lstat(target)
 	targetExists := statErr == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0
 	if targetExists {
@@ -155,14 +164,26 @@ func inspectOnce(ctx context.Context, target string, requested bool) (inspection
 		if openErr == nil {
 			current.repository = store.Repository()
 			current.result.Recovery.Accepted = acceptedState(current.repository)
-			audit, auditErr := store.AuditAccepted(ctx)
-			if auditErr != nil {
-				setRequired(&current.result, "repository.shape", Error, nil, "accepted history or required raw objects are unavailable: "+auditErr.Error())
+			if scope == ValidationHistory {
+				audit, auditErr := store.AuditAccepted(ctx)
+				if auditErr != nil {
+					setRequired(&current.result, "repository.shape", Error, nil, "accepted history or required raw objects are unavailable: "+auditErr.Error())
+				} else {
+					current.audit = audit
+					current.accepted = audit.Snapshots[audit.Tip]
+					if shapeProblems(audit) {
+						setRequired(&current.result, "repository.shape", Error, nil, "accepted history or snapshot shape is not conforming")
+					}
+				}
 			} else {
-				current.audit = audit
-				current.accepted = audit.Snapshots[audit.Tip]
-				if shapeProblems(audit) {
-					setRequired(&current.result, "repository.shape", Error, nil, "accepted history or snapshot shape is not conforming")
+				state, stateErr := store.InspectAcceptedStateShape(ctx)
+				if stateErr != nil {
+					setRequired(&current.result, "repository.shape", Error, nil, "accepted state or required raw objects are unavailable: "+stateErr.Error())
+				} else {
+					current.accepted = state.Snapshot
+					if currentStateProblems(state) {
+						setRequired(&current.result, "repository.shape", Error, nil, "accepted state or snapshot shape is not conforming")
+					}
 				}
 			}
 			working, workingErr := checker.CheckFS(current.repository.Root)
@@ -188,6 +209,19 @@ func inspectOnce(ctx context.Context, target string, requested bool) (inspection
 	current.recoveryPlan = combineRecoveryPlans(lifecycle, recovery)
 	current.result.Recovery.Needed = current.recoveryPlan.needed
 	return current, nil
+}
+
+func currentStateProblems(state managedread.AcceptedStateCheck) bool {
+	if state.Validation.Status != checker.StatusComplete {
+		return true
+	}
+	for _, finding := range state.Validation.Findings {
+		if !strings.HasPrefix(finding.Code, "E") {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 func acceptedState(repository *gitraw.Repository) *managedread.GitState {

@@ -232,7 +232,9 @@ func (s *Store) DiffStaged(ctx context.Context) (*DiffResult, error) {
 }
 
 // ResolveRevision normalizes HEAD or verifies one full lowercase object ID is
-// a snapshot-bearing commit in the inspected current accepted lineage.
+// a snapshot-bearing commit in the linear current accepted ancestry. It walks
+// commit objects only to the requested endpoint and does not project
+// intermediate snapshots.
 func (s *Store) ResolveRevision(ctx context.Context, value string) (StateSelector, error) {
 	resolver := projectionResolver{store: s, ctx: ctx}
 	_, selector, err := resolver.revision(value)
@@ -246,7 +248,6 @@ type projectionResolver struct {
 	accepted  *SnapshotView
 	staged    *SnapshotView
 	working   *SnapshotView
-	rawAudit  *gitraw.Audit
 	revisions map[string]*SnapshotView
 }
 
@@ -322,34 +323,38 @@ func (r *projectionResolver) revision(value string) (*SnapshotView, StateSelecto
 	if err != nil {
 		return nil, StateSelector{}, &RevisionError{Value: value, Detail: "expected one full lowercase object ID at repository width"}
 	}
-	if r.rawAudit == nil {
-		audit, err := r.store.repository.Audit(r.ctx)
-		if err != nil {
-			return nil, StateSelector{}, err
+	if r.store.repository.Head != nil && r.store.repository.Head.Equal(oid) {
+		if r.accepted == nil {
+			accepted, err := r.store.Accepted(r.ctx)
+			if err != nil {
+				return nil, StateSelector{}, err
+			}
+			r.accepted = accepted
 		}
-		r.rawAudit = audit
+		r.revisions[value] = r.accepted
+		return r.accepted, StateSelector{Kind: SelectorRevision, Value: stringPointer(value)}, nil
 	}
-	var audited *gitraw.AuditedCommit
-	for index := range r.rawAudit.Commits {
-		if r.rawAudit.Commits[index].ID.Equal(oid) {
-			audited = &r.rawAudit.Commits[index]
-			break
-		}
-	}
-	if audited == nil || audited.Snapshot == nil {
-		return nil, StateSelector{}, &RevisionError{Value: value, Detail: "object is not a snapshot-bearing commit in the audited current accepted lineage"}
-	}
-	portable, err := checker.CheckSource(newMemorySource(audited.Snapshot))
+	commit, found, err := r.store.repository.FindLinearCommit(r.ctx, oid)
 	if err != nil {
 		return nil, StateSelector{}, err
 	}
+	if !found {
+		return nil, StateSelector{}, &RevisionError{Value: value, Detail: "object is not a snapshot-bearing commit in the linear current accepted ancestry"}
+	}
+	source := gitraw.NewTreeSource(r.ctx, r.store.repository, commit.Tree)
+	portable, err := checker.CheckSource(source)
+	if err != nil {
+		return nil, StateSelector{}, err
+	}
+	unprojected := source.PrunedWithoutCoreFinding()
 	copyOID := oid
 	view := &SnapshotView{
-		State:    GitState{Commit: stringPointer(value)},
-		Snapshot: portable,
-		Modes:    make(map[string]gitraw.TreeMode),
-		oid:      &copyOID,
-		commit:   audited.Commit,
+		State:       GitState{Commit: stringPointer(value)},
+		Snapshot:    portable,
+		Modes:       make(map[string]gitraw.TreeMode),
+		oid:         &copyOID,
+		commit:      commit,
+		unprojected: unprojected,
 	}
 	r.revisions[value] = view
 	return view, StateSelector{Kind: SelectorRevision, Value: stringPointer(value)}, nil

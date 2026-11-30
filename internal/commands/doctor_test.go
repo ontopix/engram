@@ -36,7 +36,10 @@ func TestDoctorCommandClosedJSONAndOutcome(t *testing.T) {
 	}
 	assertEnvelope(t, envelope, "doctor", cli.OutcomeOK, 0)
 	result := decodeObject(t, envelope.Result)
-	assertExactKeys(t, result, "checks", "recovery")
+	assertExactKeys(t, result, "validation_scope", "checks", "recovery")
+	if result["validation_scope"] != "current" {
+		t.Fatalf("validation_scope = %#v", result["validation_scope"])
+	}
 	checks := result["checks"].([]any)
 	want := []string{
 		"repository.shape", "identity.binding", "guard.ownership", "initialization.state",
@@ -57,6 +60,27 @@ func TestDoctorCommandClosedJSONAndOutcome(t *testing.T) {
 	assertExactKeys(t, recovery, "requested", "needed", "performed", "accepted")
 	if recovery["requested"] != false || recovery["needed"] != false || recovery["performed"] != false || recovery["accepted"] == nil {
 		t.Fatalf("recovery = %#v", recovery)
+	}
+}
+
+func TestDoctorCommandHistoryScopeIsExplicit(t *testing.T) {
+	root := managedFixture(t)
+	prepareDoctorIntegration(t, root)
+
+	app := cli.NewApp()
+	RegisterDoctor(app)
+	var stdout, stderr bytes.Buffer
+	status := app.Run(context.Background(), []string{"doctor", root, "--check-history", "--format", "json"}, &stdout, &stderr)
+	if status != 0 || stderr.Len() != 0 {
+		t.Fatalf("status = %d, stderr = %q", status, stderr.String())
+	}
+	var envelope wireEnvelope
+	if err := json.Unmarshal(stdout.Bytes(), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	result := decodeObject(t, envelope.Result)
+	if result["validation_scope"] != "history" {
+		t.Fatalf("validation_scope = %#v", result["validation_scope"])
 	}
 }
 

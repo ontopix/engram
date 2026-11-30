@@ -52,7 +52,8 @@ For a supervised write, make the authorization explicit:
 > note under `topics/`. Read the applicable schema first, update the catalog,
 > stage only the files you changed, validate the staged candidate, and ask me
 > before accepting it. Do not run hooks or use the network without separate
-> authorization.
+> authorization. Do not run doctor or audit accepted history unless a failure
+> makes that diagnosis relevant.
 
 For unattended work, the owner can instead adopt the shared
 [unattended capture policy](../README.md#unattended-capture) in `AGENTS.md`,

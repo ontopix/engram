@@ -26,6 +26,13 @@ const (
 	Error   Status = "error"
 )
 
+type ValidationScope string
+
+const (
+	ValidationCurrent ValidationScope = "current"
+	ValidationHistory ValidationScope = "history"
+)
+
 // Check is the closed protocol-v1 diagnostic row. Path and Detail are
 // pointers so their required JSON null representation is not lost.
 type Check struct {
@@ -44,8 +51,9 @@ type Recovery struct {
 }
 
 type Result struct {
-	Checks   []Check  `json:"checks"`
-	Recovery Recovery `json:"recovery"`
+	ValidationScope ValidationScope `json:"validation_scope"`
+	Checks          []Check         `json:"checks"`
+	Recovery        Recovery        `json:"recovery"`
 }
 
 // RecoveryController is the closed set of state owners doctor may authorize.
@@ -104,8 +112,9 @@ func (f RecoveryFunc) Recover(ctx context.Context, request RecoveryRequest) (Rec
 }
 
 type Options struct {
-	Recover  bool
-	Recovery RecoveryAdapter
+	Recover      bool
+	CheckHistory bool
+	Recovery     RecoveryAdapter
 }
 
 type ErrorKind string

@@ -436,7 +436,7 @@ flags do not change JSON shape.
 | `revert` | commit-result members plus source ID `reverted` and ordered logical `conflicts` |
 | `hooks.list`, `hooks.trust` | selected `state`, `changed`, set `sha256`, set-level `trusted`, ordered `hooks` |
 | `hooks.revoke` | `changed` and ordered digest list `revoked_sets` |
-| `doctor` | ordered `checks` plus `recovery` with `requested`, `needed`, `performed`, nullable `accepted` |
+| `doctor` | `validation_scope` (`current` or `history`), ordered `checks`, plus `recovery` with `requested`, `needed`, `performed`, nullable `accepted` |
 | `pull` | `state`, `remote`, full `remote_ref`, `before`, `after`, `fetched`, `replayed`, `conflicts`, nullable `changes`, managed-store `validation`, nullable `candidate_validation`, root-to-tip `audits` |
 | `push` | `state`, `remote`, full `remote_ref`, `remote_observed`, nullable remote `before`, local `after`, `commits`, nullable `changed`, managed-store `validation`, root-to-tip `audits` |
 | `version` | `cli_version`, ordered `core_versions`, `annex_versions`, `git` capability object, `build` object |
@@ -766,6 +766,7 @@ original state, current private state, source base, immutable reason
 
 ```text
 engram diff [REV-A [REV-B]] [--staged|--cached] [--stat|--name-only]
+engram diff --since REV [--stat|--name-only]
 ```
 
 With no revisions, compares the working draft with the index. `--staged`
@@ -773,11 +774,16 @@ With no revisions, compares the working draft with the index. `--staged`
 that `commit` will prepare. One revision compares that accepted snapshot with
 the working draft; two compare accepted snapshots. Staged selection and
 revisions are mutually exclusive; `--stat` and `--name-only` are mutually
-exclusive.
+exclusive. `--since REV` compares that accepted revision with accepted `HEAD`,
+ignoring the index and working draft; it is the bounded changed-path view for
+reviewing accepted work since a known commit.
 
 A revision is exactly `HEAD` or a full lowercase object ID at the repository's
-declared width. It must belong to the audited current accepted lineage;
+declared width. It must belong to the linear current accepted ancestry;
 abbreviations, other refs, ranges, and revision expressions are not accepted.
+Resolution walks commit objects only until the requested endpoint, then
+projects the selected endpoint snapshots. It does not project intermediate
+commits or inspect history older than the oldest selected revision.
 
 Text output renders content, counts, or names. JSON always returns selectors,
 the complete logical change array, and counts. It never emits a partial or
@@ -828,6 +834,12 @@ The forms are mutually exclusive:
 result; clients use `status`, `(code, path)`, and ordering rather than optional
 detail. Authority is [core §9](../spec/README.md#9-validation) and
 [Git annex §8](../spec/annex-git.md#8-managed-check-attribution).
+
+Changed-path scoping belongs to `diff --since REV --name-only`, not to
+`check`: catalog regeneration, schema scope, links, case collisions, and other
+cross-file rules mean that validating only the paths in a Git diff cannot
+establish snapshot or changeset conformance. Use the bounded diff to choose
+what an agent inspects, and retain complete candidate validation at acceptance.
 
 ## 6. Working-draft and staging helpers
 
@@ -1149,7 +1161,7 @@ pull authority does not imply it. Remote updates follow
 ### 11.1 `doctor`
 
 ```text
-engram doctor [PATH] [--recover] [--format text|json]
+engram doctor [PATH] [--check-history] [--recover] [--format text|json]
 ```
 
 Without a positional path, ordinary discovery or global `--store` applies.
@@ -1159,12 +1171,18 @@ recognized controller state is a repository error. Doctor never scans
 unrelated controller state.
 
 Doctor reports required integration health and explicitly labeled heuristics.
+By default, `repository.shape` validates only the current accepted state and
+does not resolve the accepted commit's parent. `--check-history` additionally
+requires the complete locally available accepted lineage. The result reports
+the selected `validation_scope`; `current` never implies historical
+conformance.
+
 Protocol v1 emits each required name exactly once; heuristic rows occur only
 for suspected logical paths:
 
 | Stable `name` | `class` | Condition |
 |---|---|---|
-| `repository.shape` | `required` | Managed root, accepted history, required raw objects |
+| `repository.shape` | `required` | Managed root and current accepted state; complete accepted history with `--check-history` |
 | `identity.binding` | `required` | Controller/store physical binding |
 | `guard.ownership` | `required` | Owned hook path, guard bytes, executable/version |
 | `initialization.state` | `required` | Init state absent, live, recoverable, or inconsistent |

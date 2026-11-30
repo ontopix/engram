@@ -46,6 +46,11 @@ restating it.
    success or safe retry. Preserve unrelated draft bytes. A local commit never
    implies push.
 
+Routine work does not require a historical audit or runtime diagnostic pass.
+Inspect the exact changed-path set to keep the operation bounded. A staged
+candidate check is useful early feedback when needed; the managed transaction's
+complete final-candidate validation remains the acceptance boundary.
+
 The task-specific steps of each mutating skill are the work in step 3 of
 this boundary.
 
@@ -77,6 +82,10 @@ This is orientation and trust bootstrap, not an operating procedure.
 6. Hooks have their own core §8 boundary. Their presence never authorizes
    direct execution; the executor separately trusts the exact applicable
    program set and owns its isolated candidate protocol.
+7. Orientation and retrieval do not require deterministic validation, runtime
+   diagnostics, or accepted-history audit. Use them only when the task needs
+   their distinct evidence; do not scan history merely because a store was
+   attached.
 
 Route by operation:
 
@@ -130,14 +139,19 @@ Route by operation:
    schema prose, not from a familiar-looking type name.
 5. Claim absence only after both catalog descent and reformulated content
    search. Until then, report "not found so far" and where you looked.
+6. Retrieval is not a conformance audit. Keep mechanical search scoped to the
+   query and do not run deterministic or runtime-wide diagnostics as a
+   prerequisite to reading accepted memory.
 
 ## engram-maintain
 
 **Trigger:** scheduled upkeep or drift noticed during other work.
 
-1. Run deterministic check first. Repair structural and content findings
-   such as stale catalogs, broken links, and missing READMEs before
-   judgment-based curation.
+1. When maintenance is intended to repair deterministic drift, check the
+   current accepted state once. Repair structural and content findings such as
+   stale catalogs, broken links, and missing READMEs before judgment-based
+   curation. Audit accepted history only when historical integrity is the
+   explicit task.
 2. Keep the judgment pass explicit. Merge duplicate candidates through
    the store's superseding model; connect or surface orphans; rewrite
    descriptions that no longer describe their records.

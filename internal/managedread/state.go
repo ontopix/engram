@@ -9,19 +9,50 @@ import (
 	"github.com/ontopix/engram/internal/gitraw"
 )
 
+// AcceptedStateCheck is the current accepted-state validation together with
+// the portable snapshot that was actually evaluated. Snapshot is nil when a
+// causal managed-shape finding made the accepted tree unavailable.
+//
+// The snapshot is operational context for diagnostics; the protocol-facing
+// check result remains Validation.
+type AcceptedStateCheck struct {
+	Validation checker.Result
+	Snapshot   *checker.Snapshot
+}
+
 // CheckAcceptedState validates the accepted state named directly by the
 // current local branch. It checks the tip commit and its snapshot together
 // with the repository's current presentation, but deliberately does not
 // resolve or inspect any parent commit.
 func (s *Store) CheckAcceptedState(ctx context.Context) (validation checker.Result, err error) {
-	validation = checker.Result{
+	checked, err := s.InspectAcceptedState(ctx)
+	return checked.Validation, err
+}
+
+// InspectAcceptedState performs the same bounded current-state check as
+// CheckAcceptedState and also returns its already parsed snapshot for callers
+// such as doctor. It deliberately does not resolve or inspect a parent commit.
+func (s *Store) InspectAcceptedState(ctx context.Context) (checked AcceptedStateCheck, err error) {
+	return s.inspectAcceptedState(ctx, true)
+}
+
+// InspectAcceptedStateShape validates and returns the current accepted commit,
+// raw-tree projection, and portable snapshot without inspecting presentation.
+// It exists for diagnostics that own separate, more detailed presentation
+// rows and therefore must not repeat that comparatively expensive pass.
+func (s *Store) InspectAcceptedStateShape(ctx context.Context) (checked AcceptedStateCheck, err error) {
+	return s.inspectAcceptedState(ctx, false)
+}
+
+func (s *Store) inspectAcceptedState(ctx context.Context, includePresentation bool) (checked AcceptedStateCheck, err error) {
+	checked.Validation = checker.Result{
 		Target:   checker.TargetManagedState,
 		Status:   checker.StatusComplete,
 		Findings: []checker.Finding{},
 	}
 	repository, err := s.observeRepository(ctx)
 	if err != nil {
-		return validation, err
+		return checked, err
 	}
 	inputs := operationInputs{repository: repository}
 	defer func() {
@@ -29,7 +60,7 @@ func (s *Store) CheckAcceptedState(ctx context.Context) (validation checker.Resu
 			return
 		}
 		if finalErr := s.finishOperation(ctx, operationCheckAcceptedState, inputs); finalErr != nil {
-			validation = checker.Result{}
+			checked = AcceptedStateCheck{}
 			err = finalErr
 		}
 	}()
@@ -37,7 +68,7 @@ func (s *Store) CheckAcceptedState(ctx context.Context) (validation checker.Resu
 	operationStore := s.atRepository(repository)
 	var accepted *checker.Snapshot
 	if repository.Head == nil {
-		mergeManagedFindings(&validation, []checker.Finding{{
+		mergeManagedFindings(&checked.Validation, []checker.Finding{{
 			Code:   "E601",
 			Path:   ".",
 			Detail: "accepted ref does not contain a commit",
@@ -46,9 +77,9 @@ func (s *Store) CheckAcceptedState(ctx context.Context) (validation checker.Resu
 		source, commit, readErr := repository.SnapshotSource(ctx, *repository.Head)
 		if readErr != nil {
 			if !acceptedShapeFinding(readErr) {
-				return validation, readErr
+				return checked, readErr
 			}
-			mergeManagedFindings(&validation, []checker.Finding{{
+			mergeManagedFindings(&checked.Validation, []checker.Finding{{
 				Code:   "E601",
 				Path:   ".",
 				Detail: readErr.Error(),
@@ -57,7 +88,7 @@ func (s *Store) CheckAcceptedState(ctx context.Context) (validation checker.Resu
 			// The parent list is part of the tip commit itself. A merge is the
 			// causal boundary: report it without resolving the tip tree or either
 			// parent target.
-			mergeManagedFindings(&validation, []checker.Finding{{
+			mergeManagedFindings(&checked.Validation, []checker.Finding{{
 				Code:   "E602",
 				Path:   ".",
 				Detail: "accepted tip commit has more than one parent",
@@ -66,19 +97,20 @@ func (s *Store) CheckAcceptedState(ctx context.Context) (validation checker.Resu
 			accepted, readErr = checker.CheckSource(source)
 			if readErr != nil {
 				if !acceptedShapeFinding(readErr) {
-					return validation, readErr
+					return checked, readErr
 				}
-				mergeManagedFindings(&validation, []checker.Finding{{
+				mergeManagedFindings(&checked.Validation, []checker.Finding{{
 					Code:   "E601",
 					Path:   ".",
 					Detail: readErr.Error(),
 				}})
 				accepted = nil
 			} else {
-				mergeManagedFindings(&validation, accepted.Validation.Findings)
+				checked.Snapshot = accepted
+				mergeManagedFindings(&checked.Validation, accepted.Validation.Findings)
 				if tracked, ok := source.(interface{ PrunedWithoutCoreFinding() []string }); ok {
 					if unprojected := tracked.PrunedWithoutCoreFinding(); len(unprojected) != 0 {
-						mergeManagedFindings(&validation, []checker.Finding{{
+						mergeManagedFindings(&checked.Validation, []checker.Finding{{
 							Code:   "E603",
 							Path:   ".",
 							Detail: fmt.Sprintf("pruned raw paths: %v", unprojected),
@@ -89,13 +121,15 @@ func (s *Store) CheckAcceptedState(ctx context.Context) (validation checker.Resu
 		}
 	}
 
-	presentationFindings, fingerprint, err := operationStore.auditPresentation(ctx, repository, accepted)
-	if err != nil {
-		return validation, err
+	if includePresentation {
+		presentationFindings, fingerprint, err := operationStore.auditPresentation(ctx, repository, accepted)
+		if err != nil {
+			return checked, err
+		}
+		mergeManagedFindings(&checked.Validation, presentationFindings)
+		inputs.presentation = &presentationObservation{accepted: accepted, fingerprint: fingerprint}
 	}
-	mergeManagedFindings(&validation, presentationFindings)
-	inputs.presentation = &presentationObservation{accepted: accepted, fingerprint: fingerprint}
-	return validation, nil
+	return checked, nil
 }
 
 func acceptedShapeFinding(err error) bool {

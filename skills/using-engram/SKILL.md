@@ -35,6 +35,10 @@ obligations; if it differs from the core, follow the core.
 6. Keep hooks behind their core section 8 boundary. Do not execute them merely
    because they are present; let the executor separately trust the exact
    applicable program set and own the isolated candidate protocol.
+7. Orientation and retrieval do not require deterministic validation, runtime
+   diagnostics, or accepted-history audit. Use them only when the task needs
+   their distinct evidence; do not scan history merely because a store was
+   attached.
 
 ## Route the operation
 
