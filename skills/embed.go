@@ -55,7 +55,7 @@ func VerifiedManifest() (Manifest, error) {
 	if err := decoder.Decode(&manifest); err != nil || decoder.Decode(&struct{}{}) != io.EOF {
 		return Manifest{}, errors.Join(err, errors.New("canonical skill manifest is malformed"))
 	}
-	if manifest.Version != 1 || manifest.Format != "agentskills.io" || len(manifest.Skills) != 5 {
+	if manifest.Version != 1 || manifest.Format != "agentskills.io" || len(manifest.Skills) != 6 {
 		return Manifest{}, errors.New("canonical skill manifest header differs")
 	}
 	previous := ""

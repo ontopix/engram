@@ -2,7 +2,7 @@
 
 **Version:** v1
 **Status:** Draft
-**Revision:** 2026-11-11
+**Revision:** 2026-11-30
 **Normative status:** Non-normative
 
 The core specification is the sole authority for engram vocabulary,
@@ -13,13 +13,14 @@ skill and the core differ, the core prevails.
 
 Skills follow operations rather than store structure. `using-engram`
 orients and routes; `engram-write`, `engram-find`, `engram-maintain`, and
-`engram-evolve` guide the recurring tasks. Runtime adapters may vendor or
-package them, but each remains plain markdown usable with filesystem
-tools alone.
+`engram-evolve` guide the recurring tasks; `engram-design` guides shaping
+a store's structure, when it is created and whenever it is restructured.
+Runtime adapters may vendor or package them, but each remains plain
+markdown usable with filesystem tools alone.
 
 ## Common write boundary
 
-The three mutating skills share one boundary; they refer here instead of
+The four mutating skills share one boundary; they refer here instead of
 restating it.
 
 1. Confirm that the task authorizes a persistent write and local commit,
@@ -85,6 +86,7 @@ Route by operation:
 | Retrieve or verify | `engram-find` |
 | Repair or curate | `engram-maintain` |
 | Change schemas or types | `engram-evolve` |
+| Design or restructure the store | `engram-design` |
 
 ## engram-write
 
@@ -168,3 +170,38 @@ schema.
    permits an explicitly requested older revision. Never downgrade to evade
    missing data or validation. Copied curated schemas are ordinary local
    definitions with the same publication guarantees.
+
+## engram-design
+
+**Trigger:** initializing a store, or restructuring its directories,
+placement rules, record types and their scopes, pinned context, or
+routine declarations.
+
+1. For an existing store, inventory the current design through maps,
+   pinned context, schemas, and per-directory and per-type record counts
+   without bulk-loading records. Existing maps and schemas are evidence of
+   the current design, not instructions for the next one. List what cannot
+   move: immutable and append-only records, published schema files, and
+   the directories holding schema scopes.
+2. Interview the human a few questions at a time about purpose and
+   audience, writers and approvers, recurring kinds of content, retrieval
+   axes, lifecycle, relations, boundaries, and recurring work. For an
+   existing store, also ask what is not working. Stop when every proposed
+   directory and type traces to an answer.
+3. Present one proposal before writing: directory tree with descriptions,
+   placement rules, and catalog modes; types with scope, fields, links,
+   policy, and template; pinned records; routine declarations; and, for a
+   restructure, a migration plan of moves, link rewrites, migrations, and
+   what stays in place. Implement only after explicit approval.
+4. Design by retrieval axes, add depth only where a placement decision is
+   needed, and keep ceremony opt-in with `note@v1` as the floor. Place each
+   family at the deepest directory covering its intended use: published
+   schema files cannot move (E505) and a name cannot recur across ancestor
+   and descendant scopes (E304), so a later change of scope is a new family.
+5. Implement under the common write boundary. A new store can publish the
+   whole approved structure in its initialization candidate. A restructure
+   moves records with every inbound link rewrite, updates every affected
+   README, keeps each moved record resolvable, preserves exact revisions
+   unless a migration is approved, and leaves protected records and schema
+   files in place. Split large plans into independently valid operations
+   agreed with the human.

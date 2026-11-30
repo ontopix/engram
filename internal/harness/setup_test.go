@@ -29,7 +29,7 @@ func TestSetupInstallsAndReconcilesSupportedHarnesses(t *testing.T) {
 			}
 
 			result, err := Setup(project, harnessName, "", false)
-			if err != nil || !result.Changed || result.DryRun || len(result.Files) != 7 {
+			if err != nil || !result.Changed || result.DryRun || len(result.Files) != 8 {
 				t.Fatalf("result=%#v error=%v", result, err)
 			}
 			entrypointData, err := os.ReadFile(entrypoint)
@@ -59,7 +59,7 @@ func TestSetupInstallsAndReconcilesSupportedHarnesses(t *testing.T) {
 func TestSetupDryRunDoesNotWrite(t *testing.T) {
 	project := t.TempDir()
 	result, err := Setup(project, "codex", "", true)
-	if err != nil || !result.Changed || !result.DryRun || len(result.Files) != 7 {
+	if err != nil || !result.Changed || !result.DryRun || len(result.Files) != 8 {
 		t.Fatalf("result=%#v error=%v", result, err)
 	}
 	if _, err := os.Lstat(filepath.Join(project, ".agents")); !errors.Is(err, os.ErrNotExist) {
