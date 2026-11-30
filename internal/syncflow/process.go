@@ -7,6 +7,8 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+
+	"github.com/ontopix/engram/internal/networkgit"
 )
 
 type commandResult struct {
@@ -23,24 +25,21 @@ func runGitCommand(ctx context.Context, executable, root string, environment []s
 		"--no-pager",
 		"--no-optional-locks",
 		"--no-replace-objects",
-		"-c", "core.askPass=",
 		"-c", "core.hooksPath=" + os.DevNull,
 		"-c", "core.fsmonitor=false",
 		"-c", "core.untrackedCache=false",
 		"-c", "maintenance.auto=false",
 		"-c", "gc.auto=0",
-		"-c", "core.sshCommand=ssh",
-		"-c", "credential.helper=",
-		"-c", "protocol.ext.allow=never",
 		"-c", "push.followTags=false",
 		"-c", "push.gpgSign=false",
 		"-c", "push.negotiate=false",
 		"-c", "push.recurseSubmodules=no",
-		"-C", root,
 	}
+	global = append(global, networkgit.HardeningConfig()...)
+	global = append(global, "-C", root)
 	command := exec.CommandContext(ctx, executable, append(global, arguments...)...)
 	command.Env = isolatedEnvironment(environment)
-	if len(arguments) != 0 && arguments[0] == "push" {
+	if subcommand(arguments) == "push" {
 		// Packet tracing supplies the causal boundary between a failure before
 		// the update command was emitted and a transport loss after dispatch.
 		// Inherited tracing remains stripped; this controller-owned trace is
@@ -74,6 +73,18 @@ func runGitCommand(ctx context.Context, executable, root string, environment []s
 	result.status = -1
 	result.err = err
 	return result
+}
+
+// subcommand skips leading -c options, such as an HTTPS credential's, and
+// returns the Git subcommand.
+func subcommand(arguments []string) string {
+	for len(arguments) >= 2 && arguments[0] == "-c" {
+		arguments = arguments[2:]
+	}
+	if len(arguments) == 0 {
+		return ""
+	}
+	return arguments[0]
 }
 
 func isolatedEnvironment(environment []string) []string {

@@ -53,7 +53,7 @@ func validRemoteArgument(value string) bool {
 	return value != "" && utf8.ValidString(value) && !strings.HasPrefix(value, "-") && !strings.ContainsAny(value, "\x00\r\n")
 }
 
-func (p *Puller) acquireTip(ctx context.Context, git string, repository *gitraw.Repository, selection remoteselect.Selection) (gitraw.OID, error) {
+func (p *Puller) acquireTip(ctx context.Context, git string, repository *gitraw.Repository, selection remoteselect.Selection, credential *networkgit.Credential) (gitraw.OID, error) {
 	if err := p.rejectURLRewrites(ctx, git, repository.Root); err != nil {
 		return gitraw.OID{}, err
 	}
@@ -68,14 +68,14 @@ func (p *Puller) acquireTip(ctx context.Context, git string, repository *gitraw.
 	if err := ctx.Err(); err != nil {
 		return gitraw.OID{}, typed(ErrorCancelled, "observe incoming branch", err)
 	}
-	before, err := p.observe(ctx, git, private.Root(), repository.Format, selection)
+	before, err := p.observe(ctx, git, private.Root(), repository.Format, selection, credential)
 	if err != nil {
 		return gitraw.OID{}, err
 	}
 	if before == nil {
 		return gitraw.OID{}, typed(ErrorNetwork, "observe incoming branch", errors.New("selected remote branch is absent"))
 	}
-	fetched := p.command(ctx, git, private.Root(), nil,
+	fetched := p.network(ctx, git, private.Root(), credential,
 		"fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", selection.URL, selection.RemoteRef)
 	if !fetched.started {
 		if ctx.Err() != nil {
@@ -93,7 +93,7 @@ func (p *Puller) acquireTip(ctx context.Context, git string, repository *gitraw.
 		}
 		return gitraw.OID{}, typed(ErrorNetwork, "fetch incoming branch", errors.New(detail))
 	}
-	after, err := p.observe(ctx, git, private.Root(), repository.Format, selection)
+	after, err := p.observe(ctx, git, private.Root(), repository.Format, selection, credential)
 	if err != nil {
 		return gitraw.OID{}, err
 	}
@@ -133,8 +133,8 @@ func (p *Puller) rejectURLRewrites(ctx context.Context, git, root string) error 
 	return nil
 }
 
-func (p *Puller) observe(ctx context.Context, git, root string, format gitraw.ObjectFormat, selection remoteselect.Selection) (*string, error) {
-	result := p.command(ctx, git, root, nil, "ls-remote", "--refs", selection.URL, selection.RemoteRef)
+func (p *Puller) observe(ctx context.Context, git, root string, format gitraw.ObjectFormat, selection remoteselect.Selection, credential *networkgit.Credential) (*string, error) {
+	result := p.network(ctx, git, root, credential, "ls-remote", "--refs", selection.URL, selection.RemoteRef)
 	if !result.started {
 		if ctx.Err() != nil {
 			return nil, typed(ErrorCancelled, "observe incoming branch", ctx.Err())

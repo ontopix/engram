@@ -69,6 +69,10 @@ func (p *Pusher) Push(ctx context.Context, store *managedread.Store, remote, bra
 		}
 		return nil, typed(ErrorRepository, "select remote branch", err)
 	}
+	credential, err := p.credential(selection.URL)
+	if err != nil {
+		return nil, err
+	}
 
 	audit, err := store.AuditAccepted(ctx)
 	if err != nil {
@@ -105,7 +109,7 @@ func (p *Pusher) Push(ctx context.Context, store *managedread.Store, remote, bra
 		return nil, typed(ErrorCapability, "create private network context", err)
 	}
 	defer private.Close()
-	before, observeErr := p.observe(ctx, git, private.Root(), repository.Format, selection)
+	before, observeErr := p.observe(ctx, git, private.Root(), repository.Format, selection, credential)
 	if observeErr != nil {
 		return nil, observeErr
 	}
@@ -144,7 +148,7 @@ func (p *Pusher) Push(ctx context.Context, store *managedread.Store, remote, bra
 		return nil, typed(ErrorCancelled, "conditionally publish remote ref", err)
 	}
 
-	publication := p.command(ctx, git, private.Root(), pushArguments(selection, audit.Tip, before)...)
+	publication := p.network(ctx, git, private.Root(), credential, pushArguments(selection, audit.Tip, before)...)
 	if !publication.started {
 		if ctx.Err() != nil || errors.Is(publication.err, context.Canceled) || errors.Is(publication.err, context.DeadlineExceeded) {
 			if ctx.Err() != nil {
@@ -206,6 +210,31 @@ func (p *Pusher) command(ctx context.Context, executable, root string, arguments
 		}
 	}
 	return runGitCommand(ctx, executable, root, environment, arguments...)
+}
+
+// credential resolves the opt-in HTTPS credential for location from the
+// pusher's environment under the nil-inherits rule.
+func (p *Pusher) credential(location string) (*networkgit.Credential, error) {
+	var environment []string
+	if p != nil {
+		environment = p.Environment
+	}
+	credential, err := networkgit.ResolveCredentialIn(location, environment)
+	if err != nil {
+		return nil, typed(ErrorUsage, "resolve HTTPS credential", err)
+	}
+	return credential, nil
+}
+
+// network runs one repository-network Git command. The credential's -c
+// options precede the subcommand, and every byte Git returns is redacted
+// before it can reach a diagnostic or the push report parser.
+func (p *Pusher) network(ctx context.Context, executable, root string, credential *networkgit.Credential, arguments ...string) commandResult {
+	result := p.command(ctx, executable, root, append(credential.ConfigArgs(), arguments...)...)
+	result.stdout = credential.Redact(result.stdout)
+	result.stderr = credential.Redact(result.stderr)
+	result.err = credential.RedactError(result.err)
+	return result
 }
 
 func selectionArguments(remote, branch string) ([]string, error) {
@@ -356,8 +385,8 @@ func (p *Pusher) rejectURLRewrites(ctx context.Context, git, root string) error 
 	return nil
 }
 
-func (p *Pusher) observe(ctx context.Context, git, root string, format gitraw.ObjectFormat, selection remoteselect.Selection) (*string, error) {
-	observed := p.command(ctx, git, root, "ls-remote", "--refs", selection.URL, selection.RemoteRef)
+func (p *Pusher) observe(ctx context.Context, git, root string, format gitraw.ObjectFormat, selection remoteselect.Selection, credential *networkgit.Credential) (*string, error) {
+	observed := p.network(ctx, git, root, credential, "ls-remote", "--refs", selection.URL, selection.RemoteRef)
 	if !observed.started {
 		if ctx.Err() != nil || errors.Is(observed.err, context.Canceled) || errors.Is(observed.err, context.DeadlineExceeded) {
 			if ctx.Err() != nil {

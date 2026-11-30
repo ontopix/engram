@@ -61,6 +61,10 @@ func (p *Puller) Pull(ctx context.Context, store *managedread.Store, remote, bra
 	if err != nil {
 		return nil, err
 	}
+	credential, err := p.credential(selection.URL)
+	if err != nil {
+		return nil, err
+	}
 	local, err := store.AuditAccepted(ctx)
 	if err != nil {
 		return nil, classifyReadError(ctx, "audit local accepted lineage", err)
@@ -84,7 +88,7 @@ func (p *Puller) Pull(ctx context.Context, store *managedread.Store, remote, bra
 	if err != nil {
 		return nil, typed(ErrorCapability, "locate git", err)
 	}
-	remoteTip, err := p.acquireTip(ctx, git, repository, selection)
+	remoteTip, err := p.acquireTip(ctx, git, repository, selection, credential)
 	if err != nil {
 		return nil, err
 	}

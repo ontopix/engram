@@ -52,6 +52,11 @@ func validateURL(location string) error {
 		if parsed.User != nil && parsed.User.String() == "" {
 			return fmt.Errorf("repository URL has an empty user")
 		}
+		if _, hasPassword := parsed.User.Password(); hasPassword {
+			// Git would persist the secret in remote configuration and echo it
+			// in diagnostics. HTTPS tokens use the explicit environment opt-in.
+			return fmt.Errorf("repository URL cannot contain a password or token; use %s for HTTPS", "ENGRAM_HTTPS_TOKEN_ENV")
+		}
 	case "file":
 		if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
 			return fmt.Errorf("file URL has forbidden authority components")

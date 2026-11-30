@@ -7,6 +7,8 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+
+	"github.com/ontopix/engram/internal/networkgit"
 )
 
 type commandResult struct {
@@ -21,13 +23,13 @@ func runGitCommand(ctx context.Context, executable, root string, environment []s
 	global := []string{
 		"-c", "core.longpaths=true",
 		"--no-pager", "--no-optional-locks", "--no-replace-objects",
-		"-c", "core.askPass=", "-c", "core.hooksPath=" + os.DevNull,
+		"-c", "core.hooksPath=" + os.DevNull,
 		"-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
 		"-c", "maintenance.auto=false", "-c", "gc.auto=0",
-		"-c", "core.sshCommand=ssh", "-c", "credential.helper=",
-		"-c", "protocol.ext.allow=never", "-c", "fetch.writeCommitGraph=false",
-		"-c", "fetch.recurseSubmodules=no", "-C", root,
+		"-c", "fetch.writeCommitGraph=false", "-c", "fetch.recurseSubmodules=no",
 	}
+	global = append(global, networkgit.HardeningConfig()...)
+	global = append(global, "-C", root)
 	command := exec.CommandContext(ctx, executable, append(global, arguments...)...)
 	command.Env = isolatedEnvironment(environment)
 	command.Stdin = bytes.NewReader(input)
@@ -91,6 +93,31 @@ func (p *Puller) command(ctx context.Context, executable, root string, input []b
 		}
 	}
 	return runGitCommand(ctx, executable, root, environment, input, arguments...)
+}
+
+// credential resolves the opt-in HTTPS credential for location from the
+// puller's environment under the nil-inherits rule.
+func (p *Puller) credential(location string) (*networkgit.Credential, error) {
+	var environment []string
+	if p != nil {
+		environment = p.Environment
+	}
+	credential, err := networkgit.ResolveCredentialIn(location, environment)
+	if err != nil {
+		return nil, typed(ErrorUsage, "resolve HTTPS credential", err)
+	}
+	return credential, nil
+}
+
+// network runs one repository-network Git command. The credential's -c
+// options precede the subcommand, and every byte Git returns is redacted
+// before it can reach a diagnostic.
+func (p *Puller) network(ctx context.Context, executable, root string, credential *networkgit.Credential, arguments ...string) commandResult {
+	result := p.command(ctx, executable, root, nil, append(credential.ConfigArgs(), arguments...)...)
+	result.stdout = credential.Redact(result.stdout)
+	result.stderr = credential.Redact(result.stderr)
+	result.err = credential.RedactError(result.err)
+	return result
 }
 
 func commandDetail(result commandResult) string {

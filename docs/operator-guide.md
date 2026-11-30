@@ -142,7 +142,9 @@ changes only `engram.yaml`; run `engram setup` afterward to reconcile
 
 The one attachment URL becomes `origin` for clone, pull, and push. Use an SSH
 location such as `git@github.com:owner/memory.git` when the same checkout must
-publish through SSH. Do not put credentials or tokens in the manifest.
+publish through SSH, or an `https://` URL with the explicit token grant under
+[HTTPS with a token](#https-with-a-token) when only HTTPS is reachable. Do not
+put credentials or tokens in the manifest or in the URL.
 
 Projects without `engram.yaml` retain the imperative flow. Attach one or more
 existing independent stores; the project defaults to the current Git root, or
@@ -221,6 +223,33 @@ engram push
 Push performs a conditional fast-forward update. A rejected or indeterminate
 publication is never force-retried automatically; inspect the remote afresh.
 
+### HTTPS with a token
+
+Engram ignores ambient Git credentials, so an `https://` remote is anonymous
+by default. Where SSH is unavailable, grant one token explicitly by naming the
+environment variable that holds it. For GitHub, create a fine-grained personal
+access token whose repository access is only the memory repository, with the
+`Contents: Read and write` permission (`Read-only` suffices for a host that
+never pushes), and provide it to the host from a secret store:
+
+```sh
+export MEMORY_TOKEN="$(secret-tool lookup service engram-memory)"   # any secret source
+ENGRAM_HTTPS_TOKEN_ENV=MEMORY_TOKEN engram clone https://github.com/owner/memory.git ~/memory
+cd ~/memory
+ENGRAM_HTTPS_TOKEN_ENV=MEMORY_TOKEN engram pull
+ENGRAM_HTTPS_TOKEN_ENV=MEMORY_TOKEN engram push
+```
+
+`ENGRAM_HTTPS_USERNAME` overrides the default username `x-access-token`. The
+token is offered only to the remote's exact host, never follows a redirect,
+and is never written to `.git/config`, the manifest, temporary files, or
+output; `origin` remains the plain URL. A grant whose variable is unset or
+empty fails before any network access and names only the variable. Because
+global Git configuration is ignored, a proxy or certificate authority set
+there does not apply: use the `HTTPS_PROXY` and `NO_PROXY` environment
+variables and the system trust store. The complete contract is in
+[CLI §2.2](cli/README.md#22-https-credentials).
+
 ## Diagnosis and recovery
 
 Run diagnostics without mutation first:
@@ -276,6 +305,8 @@ specification revision.
   object fetching, and path aliases are isolated or rejected by managed flows.
 - Read/write, hook execution, credentials, fetch, and publication are separate
   authorities. One does not imply another.
+- An HTTPS token is used only when the invocation names its variable in
+  `ENGRAM_HTTPS_TOKEN_ENV`, only for the remote's host, and is never persisted.
 
 ### Moving from rc.2 to rc.3
 
