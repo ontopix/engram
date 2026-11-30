@@ -1,7 +1,15 @@
 # Changelog
 
-## Unreleased
+## 1.0.0-rc.5 — 2026-11-30
 
+- Added the canonical `engram-design` skill. It initializes a store or
+  restructures an existing one through an interview with the human: it
+  inventories the current design, proposes directories, placement rules, scoped
+  record types, pinned context, and routine declarations, and implements only
+  the approved proposal under the common write boundary, respecting the fixed
+  schema files, protected records, and link rewrites of a restructure. The
+  skills annex, `using-engram` routing, and release manifest list six skills.
+  No store-format or CLI-command change is introduced.
 - Added `examples/packages/`, a conforming snapshot without records that
   installs three reusable memory packages side by side: an editable activity
   journal with entry ids, source coverage, and three routine declarations;

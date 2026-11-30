@@ -273,7 +273,8 @@ granted by the user or host. Preparation hooks are executable programs and
 require separate, explicit trust. Synchronization authority is separate again.
 
 The repository ships runtime-neutral canonical skills for orientation,
-retrieval, writing, maintenance, and schema evolution under [`skills/`](skills/).
+retrieval, writing, maintenance, schema evolution, and structure design under
+[`skills/`](skills/).
 The [Agent Protocol](docs/spec/README.md#11-agent-protocol) is their sole
 normative authority. Runtime integration patterns live in the non-normative
 [adapters annex](docs/spec/annex-adapters.md). Copyable, end-to-end patterns for

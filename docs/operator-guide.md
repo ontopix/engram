@@ -19,7 +19,7 @@ go build -o engram ./cmd/engram
 ```
 
 Published release archives contain one platform binary, this guide, release
-notes, licenses, and the five canonical skills. Verify a downloaded archive
+notes, licenses, and the six canonical skills. Verify a downloaded archive
 before extracting:
 
 ```sh

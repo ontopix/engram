@@ -1,21 +1,25 @@
-# engram 1.0.0-rc.4 release notes
+# engram 1.0.0-rc.5 release notes
 
-This prerelease completes example compatibility after rc.3. The store format
-and command surface are unchanged.
+This prerelease adds a canonical skill for designing and restructuring stores,
+and a set of reusable memory packages. The store format and command surface are
+unchanged.
 
-- The quick start and generic agent write handoff now use `new note@v1`.
-  Their documented store and write commands run directly in integration tests.
-- The directory layout and curated-schema guide now show the versioned names
-  required when definitions are installed in a store.
-- The [complete journal](../examples/journal/README.md) adds 34 daily entries,
-  five linked weekly reviews, and one monthly review. Its records, schema
-  filenames, type constants, and templates all select exact revisions.
-- Every bundled snapshot is validated in CI. The journal, its local review
-  schema, fictional source data, and host-owned routine declaration are
-  included in the archives. The CLI validates but does not execute routines.
+- The new canonical `engram-design` skill initializes a store or restructures an
+  existing one through an interview with the human. It inventories the current
+  design, proposes directories, placement rules, scoped record types, pinned
+  context, and routine declarations, and implements only the approved proposal.
+  A restructure keeps published schema files and protected records in place
+  and rewrites every inbound link of a moved record. `setup` installs it with
+  the other canonical skills; the skills annex and `using-engram` routing now
+  list six skills.
+- [`examples/packages/`](../examples/packages/README.md) installs three reusable
+  memory packages, journal, project, and people, side by side in one conforming
+  snapshot without records. Each carries its own local schemas and lists the
+  settings its host supplies. An [examples index](../examples/README.md)
+  describes every bundled example, and release archives include both.
 
-These examples also work with the published rc.3 CLI. The inherited rc.3
-format and upgrade notes follow.
+Stores created with rc.3 or rc.4 need no change. The inherited rc.3 format and
+upgrade notes follow.
 
 ## Explicit schema references from rc.3
 
