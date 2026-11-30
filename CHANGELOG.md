@@ -1,7 +1,27 @@
 # Changelog
 
-## Unreleased
+## 1.0.0-rc.7 — 2026-11-30
 
+- Added an opt-in HTTPS credential for repository-network Git.
+  `ENGRAM_HTTPS_TOKEN_ENV` names the environment variable that holds a token,
+  and `ENGRAM_HTTPS_USERNAME` optionally overrides the default
+  `x-access-token`. `clone`, setup acquisition, `pull`, and `push`, including
+  their remote observations, offer the token only to the `https://` remote's
+  exact host through an inline credential helper that names the variable, and
+  refuse redirects while the grant is active. The token never reaches Git's
+  argument list, repository configuration, temporary files, or results, and
+  Git output used in diagnostics is redacted. A malformed, unset, or empty
+  grant is a `usage` error before network access that names only the variable.
+  Without the grant, behavior is unchanged.
+- Repository locations that embed a password or token, such as
+  `https://user:secret@host/path`, are now rejected by `clone`, `setup`, the
+  manifest editor, `pull`, and `push`. Git would otherwise persist the secret
+  in remote configuration and repeat it in diagnostics. A username without a
+  password remains valid.
+- `clone` now carries the same network hardening as `pull` and `push`: no
+  askpass program, no ambient credential helper, plain `ssh`, no `ext::`
+  transport, and no terminal prompt. Previously an interactive terminal could
+  prompt for HTTPS credentials during clone.
 - Changed `doctor` to validate the current accepted state by default, added
   `doctor --check-history` for explicit complete lineage diagnostics, and now
   report `validation_scope` in its closed result. Canonical skills, including

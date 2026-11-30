@@ -43,6 +43,27 @@ func TestValidateLocationClosedSurface(t *testing.T) {
 	}
 }
 
+func TestValidateLocationRefusesEmbeddedPasswordsWithoutEcho(t *testing.T) {
+	t.Parallel()
+	for _, location := range []string{
+		"https://x-access-token:fake-secret-value@example.test/owner/store.git",
+		"https://user:@example.test/owner/store.git",
+		"ssh://git:fake-secret-value@example.test/owner/store.git",
+	} {
+		err := ValidateLocation(location)
+		if err == nil {
+			t.Errorf("ValidateLocation(%q) succeeded", location)
+			continue
+		}
+		if strings.Contains(err.Error(), "fake-secret-value") {
+			t.Errorf("ValidateLocation(%q) echoed the secret: %v", location, err)
+		}
+	}
+	if err := ValidateLocation("https://user@example.test/owner/store.git"); err != nil {
+		t.Errorf("a username without password must remain valid: %v", err)
+	}
+}
+
 func TestDataRootByPlatform(t *testing.T) {
 	t.Parallel()
 	base := t.TempDir()

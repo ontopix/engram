@@ -25,6 +25,7 @@ import (
 	"github.com/ontopix/engram/internal/hooks"
 	"github.com/ontopix/engram/internal/lifecycle"
 	"github.com/ontopix/engram/internal/managedread"
+	"github.com/ontopix/engram/internal/networkgit"
 	"github.com/ontopix/engram/internal/rendezvous"
 	"github.com/ontopix/engram/internal/transport"
 )
@@ -145,6 +146,9 @@ type Cloner struct {
 	Fault                    func(Phase) error
 	syncPublicationDirectory func(string) (bool, error)
 	renamePublication        func(string, string) (bool, error)
+	// networkConfig is a test-only seam appended to the network clone's -c
+	// options, such as a fixture's http.sslCAInfo. Production leaves it nil.
+	networkConfig []string
 }
 
 func New() *Cloner { return &Cloner{} }
@@ -271,6 +275,10 @@ func (c *Cloner) Run(ctx context.Context, location string, options Options) (res
 	} else if !errors.Is(statErr, os.ErrNotExist) {
 		return Result{}, typed(ErrorIO, "inspect clone destination", statErr)
 	}
+	credential, err := networkgit.ResolveCredential(location, nil)
+	if err != nil {
+		return Result{}, typed(ErrorUsage, "resolve HTTPS credential", err)
+	}
 	handle, err := lifecycle.Begin(destination, lifecycle.Acquisition)
 	if err != nil {
 		if effect, present := lifecycle.MutationOf(err); present {
@@ -317,7 +325,7 @@ func (c *Cloner) Run(ctx context.Context, location string, options Options) (res
 		return Result{}, typed(ErrorIO, "create clone staging directory", err)
 	}
 	checkout := filepath.Join(staging, "store")
-	if err := runClone(ctx, location, checkout); err != nil {
+	if err := c.runClone(ctx, location, checkout, credential); err != nil {
 		return Result{}, err
 	}
 	if err := configurePresentation(ctx, checkout); err != nil {
@@ -1089,7 +1097,11 @@ func normalizeValidationScope(scope ValidationScope) (ValidationScope, error) {
 	}
 }
 
-func runClone(ctx context.Context, location, destination string) error {
+// runClone is the only network Git process in acquisition. It carries the
+// same network hardening as pull and push and, when the operator opted in,
+// the host-scoped HTTPS credential. Global -c options never persist into the
+// cloned repository's configuration.
+func (c *Cloner) runClone(ctx context.Context, location, destination string, credential *networkgit.Credential) error {
 	git, err := exec.LookPath("git")
 	if err != nil {
 		return typed(ErrorCapability, "locate Git", err)
@@ -1100,8 +1112,15 @@ func runClone(ctx context.Context, location, destination string) error {
 		"-c", "core.hooksPath=" + os.DevNull,
 		"-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
 		"-c", "maintenance.auto=false", "-c", "gc.auto=0",
-		"clone", "--origin", "origin", "--no-tags", "--no-recurse-submodules", "--single-branch", "--template=", "--", location, destination,
 	}
+	arguments = append(arguments, networkgit.HardeningConfig()...)
+	arguments = append(arguments, credential.ConfigArgs()...)
+	if c != nil {
+		arguments = append(arguments, c.networkConfig...)
+	}
+	arguments = append(arguments,
+		"clone", "--origin", "origin", "--no-tags", "--no-recurse-submodules", "--single-branch", "--template=", "--", location, destination,
+	)
 	command := exec.CommandContext(ctx, git, arguments...)
 	command.Env = isolatedEnvironment(os.Environ())
 	var stderr bytes.Buffer
@@ -1111,7 +1130,7 @@ func runClone(ctx context.Context, location, destination string) error {
 		if ctx.Err() != nil {
 			return typed(ErrorCancelled, "clone repository", ctx.Err())
 		}
-		return typed(ErrorNetwork, "clone repository", fmt.Errorf("%w: %s", err, bounded(stderr.Bytes())))
+		return typed(ErrorNetwork, "clone repository", fmt.Errorf("%w: %s", err, bounded(credential.Redact(stderr.Bytes()))))
 	}
 	return nil
 }
@@ -1267,7 +1286,7 @@ func isolatedEnvironment(environment []string) []string {
 	}
 	return append(result,
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_COUNT=0",
-		"GIT_NO_LAZY_FETCH=1", "GIT_OPTIONAL_LOCKS=0", "GIT_PAGER=cat",
+		"GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "GIT_PAGER=cat",
 	)
 }
 

@@ -1,8 +1,49 @@
-# engram 1.0.0-rc.5 release notes
+# engram 1.0.0-rc.7 release notes
 
-This prerelease adds a canonical skill for designing and restructuring stores,
-and a set of reusable memory packages. The store format and command surface are
-unchanged.
+This prerelease lets a host without SSH reach a private store over HTTPS with
+an explicitly granted token, and bounds `doctor` to the current accepted state
+by default. It also carries the rc.5 skill and packages, which were not
+published as a separate release. The store format is unchanged.
+
+## HTTPS credentials
+
+- Set `ENGRAM_HTTPS_TOKEN_ENV` to the name of the environment variable that
+  holds a token, and optionally `ENGRAM_HTTPS_USERNAME` (default
+  `x-access-token`). `clone`, setup acquisition, `pull`, and `push` then
+  authenticate to an `https://` remote's exact host. Without the variable,
+  behavior is unchanged and HTTPS remains anonymous.
+
+  ```sh
+  ENGRAM_HTTPS_TOKEN_ENV=MEMORY_TOKEN engram clone https://github.com/owner/memory.git ~/memory
+  ```
+
+- The token reaches Git only through the inherited environment and a
+  host-scoped inline credential helper that names the variable. It is never
+  placed in Git's argument list, `.git/config`, temporary files, or results,
+  redirects are refused while the grant is active, and diagnostics are
+  redacted. A misconfigured grant is a `usage` error before network access
+  that names the variable, never its value. For GitHub, use a fine-grained
+  token limited to the memory repository with `Contents: Read and write`.
+- Repository URLs with an embedded password or token are now rejected
+  everywhere a location is accepted. If an existing checkout's `origin` embeds
+  one, `pull` and `push` refuse it: reset the URL with
+  `git remote set-url origin https://host/owner/memory.git` and use the grant.
+- `clone` now carries the network hardening of `pull` and `push`, including no
+  terminal prompt.
+
+See [CLI §2.2](cli/README.md#22-https-credentials) and the
+[operator guide](operator-guide.md#https-with-a-token).
+
+## Bounded doctor and diff
+
+- `doctor` validates the current accepted state by default and reports
+  `validation_scope`; `doctor --check-history` restores the complete lineage
+  audit.
+- `diff --since REV` reports the paths changed from `REV` to accepted `HEAD`.
+- Canonical skills skip history audits and runtime diagnostics during routine
+  orientation, retrieval, and bounded writes.
+
+## Carried from rc.5
 
 - The new canonical `engram-design` skill initializes a store or restructures an
   existing one through an interview with the human. It inventories the current
@@ -18,7 +59,7 @@ unchanged.
   settings its host supplies. An [examples index](../examples/README.md)
   describes every bundled example, and release archives include both.
 
-Stores created with rc.3 or rc.4 need no change. The inherited rc.3 format and
+Stores created with rc.3 or later need no change. The inherited rc.3 format and
 upgrade notes follow.
 
 ## Explicit schema references from rc.3

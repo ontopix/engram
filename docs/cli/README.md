@@ -178,6 +178,53 @@ does not authorize synchronization. These boundaries follow
 [core §8.5](../spec/README.md#85-trust-and-executor-conformance) and
 [Git annex §7](../spec/annex-git.md#7-synchronizer-profile).
 
+### 2.2 HTTPS credentials
+
+Repository-network Git runs without global or system Git configuration,
+credential helpers, askpass programs, or terminal prompts, so an `https://`
+remote is anonymous unless the operator grants one token explicitly through
+the environment:
+
+| Variable | Meaning |
+|---|---|
+| `ENGRAM_HTTPS_TOKEN_ENV` | Name of the environment variable that holds the token. Unset or empty disables the grant. |
+| `ENGRAM_HTTPS_USERNAME` | Username sent with the token. Default `x-access-token`. |
+
+The grant applies to `clone`, setup acquisition, `pull`, and `push`, including
+their remote observations, and only when the selected URL is `https://`.
+`ssh://`, scp-form, and `file://` remotes behave exactly as without it. Git is
+offered the token only for the URL's exact scheme, host, and port, and HTTP
+redirects are refused while the grant is active, so the token never follows a
+redirect to another origin.
+
+Engram passes Git a host-scoped inline credential helper that names the
+variable. The token value travels only in the inherited process environment:
+it never appears in Git's argument list, in repository configuration, where
+`origin` stays the plain URL, in temporary files, or in results, and Git output
+used in a diagnostic is redacted. The variable name uses uppercase letters,
+digits, and underscores and cannot start with `GIT_` or `ENGRAM_`, which
+engram removes from Git's environment. A configured grant whose variable is
+malformed, unset, or empty is a `usage` error before any network access; the
+message names the variable, never its value.
+
+A location that embeds a password or token, such as
+`https://user:secret@example.test/memory.git`, is rejected wherever a
+repository URL is accepted, because Git would store it in remote
+configuration and repeat it in diagnostics.
+
+```sh
+ENGRAM_HTTPS_TOKEN_ENV=MEMORY_TOKEN \
+  engram clone https://github.com/owner/memory.git ~/memory
+```
+
+The grant is opt-in because the default isolation keeps ambient credentials,
+such as keychains, global helpers, and agent-managed logins, out of every Git
+process engram starts: a store, a remote, or a trusted hook cannot cause a
+credential to be used that the invocation did not name. Like any environment
+secret, the token is visible to same-user processes that can read the
+environment of engram, its Git children, and trusted preparation hooks run
+during a pull replay. Set it only for the invocations that need it.
+
 ## 3. JSON protocol and exit status
 
 With `--format json`, every invocation that reaches protocol output emits one
@@ -518,7 +565,8 @@ Obtains and verifies a managed store before publishing its checkout. Protocol
 v1 accepts lowercase `https://`, `ssh://`, and `file://` URLs plus Git's
 `[USER@]HOST:PATH` form. It rejects plaintext `http://`/`git://`, `ext::`,
 unknown helpers, control characters, and option-like locations before Git
-starts. Local paths use `file://`.
+starts. A URL carrying a password or token is rejected under
+[§2.2](#22-https-credentials). Local paths use `file://`.
 
 An explicit relative `PATH` is resolved from the current directory and its
 parent must exist. With no `PATH`, the destination is
@@ -540,7 +588,8 @@ commit. An invalid or indeterminate lineage is reported without publishing a
 fresh destination.
 
 The command and declarative `setup` are the only acquisition operations and
-therefore require explicit network and credential authority. Clone follows
+therefore require explicit network and credential authority. An `https://`
+location authenticates only through [§2.2](#22-https-credentials). Clone follows
 [Git annex §§3 and 7](../spec/annex-git.md#3-accepted-history) and the same
 atomic publication/recovery guarantees as Appendix B.
 
@@ -1127,7 +1176,8 @@ the state currently named by `HEAD`, including a private replay branch.
 lineage; `replayed` counts source changesets successfully processed. Candidate
 fields are populated only for a currently evaluated rejected candidate.
 
-Pull requires explicit network/credential authority. Incoming validation,
+Pull requires explicit network/credential authority; HTTPS credentials follow
+[§2.2](#22-https-credentials). Incoming validation,
 exact replay, compare-and-swap, active replay, atomicity, and recovery follow
 [Git annex §7](../spec/annex-git.md#7-synchronizer-profile) and Appendix B.
 
@@ -1153,7 +1203,8 @@ cannot establish whether the remote update succeeded, the complete result is
 remote afresh.
 
 Push requires separate credential and publication authority. Local write or
-pull authority does not imply it. Remote updates follow
+pull authority does not imply it; HTTPS credentials follow
+[§2.2](#22-https-credentials). Remote updates follow
 [Git annex §7.3](../spec/annex-git.md#73-local-and-remote-updates).
 
 ## 11. Advisory and runtime commands
