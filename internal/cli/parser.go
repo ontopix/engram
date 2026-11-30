@@ -292,6 +292,9 @@ func validateDiff(invocation *Invocation) *ProtocolError {
 	if invocation.Options.Has("staged") && len(invocation.Arguments) != 0 {
 		return usageError("--staged cannot be combined with revisions")
 	}
+	if invocation.Options.Has("since") && (invocation.Options.Has("staged") || len(invocation.Arguments) != 0) {
+		return usageError("--since cannot be combined with --staged or positional revisions")
+	}
 	if invocation.Options.Has("stat") && invocation.Options.Has("name-only") {
 		return usageError("--stat and --name-only are mutually exclusive")
 	}

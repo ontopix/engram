@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Changed `doctor` to validate the current accepted state by default, added
+  `doctor --check-history` for explicit complete lineage diagnostics, and now
+  report `validation_scope` in its closed result. Canonical skills, including
+  `engram-design`, avoid routine validation and doctor or history passes during
+  orientation, retrieval, and bounded writes.
+- Added `diff --since REV` for an accepted-HEAD changed-path view and made
+  revision diff resolution walk only commit objects to the oldest selected
+  endpoint instead of projecting the complete accepted lineage.
+
 ## 1.0.0-rc.5 — 2026-11-30
 
 - Added the canonical `engram-design` skill. It initializes a store or

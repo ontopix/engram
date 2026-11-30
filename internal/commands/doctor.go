@@ -58,8 +58,9 @@ func runDoctor(ctx context.Context, invocation *cli.Invocation, recovery doctor.
 		}
 	}
 	result, err := doctor.Inspect(ctx, target, doctor.Options{
-		Recover:  invocation.Options.Has("recover"),
-		Recovery: recovery,
+		Recover:      invocation.Options.Has("recover"),
+		CheckHistory: invocation.Options.Has("check-history"),
+		Recovery:     recovery,
 	})
 	if err != nil {
 		return doctorFailure(err, "inspect managed integration")

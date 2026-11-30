@@ -176,6 +176,29 @@ func TestAuditLinearHistoryIsRootToTip(t *testing.T) {
 	}
 }
 
+func TestFindLinearCommitStopsAtTargetWithoutReadingTreesOrOlderParents(t *testing.T) {
+	t.Parallel()
+	rootCommit := mustOID(t, SHA1, '1')
+	targetCommit := mustOID(t, SHA1, '2')
+	tipCommit := mustOID(t, SHA1, '3')
+	rootTree := mustOID(t, SHA1, '4')
+	targetTree := mustOID(t, SHA1, '5')
+	tipTree := mustOID(t, SHA1, '6')
+	reader := &memoryReader{objects: map[OID]Object{
+		rootCommit:   {OID: rootCommit, Type: TypeCommit, Data: rawCommit(rootTree)},
+		targetCommit: {OID: targetCommit, Type: TypeCommit, Data: rawCommit(targetTree, rootCommit)},
+		tipCommit:    {OID: tipCommit, Type: TypeCommit, Data: rawCommit(tipTree, targetCommit)},
+	}}
+
+	commit, found, err := findLinearCommit(context.Background(), reader, tipCommit, targetCommit)
+	if err != nil || !found || commit == nil || !commit.Tree.Equal(targetTree) {
+		t.Fatalf("find = %#v, %t, %v", commit, found, err)
+	}
+	if len(reader.reads) != 2 || !reader.reads[0].Equal(tipCommit) || !reader.reads[1].Equal(targetCommit) {
+		t.Fatalf("reads = %v, want only tip and target commits", reader.reads)
+	}
+}
+
 func mustOID(t *testing.T, format ObjectFormat, fill byte) OID {
 	t.Helper()
 	oid, err := ParseOID(format, strings.Repeat(string(fill), format.HexWidth()))

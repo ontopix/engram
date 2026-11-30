@@ -28,6 +28,7 @@ type recoveryApproval struct {
 
 type recoveryProof struct {
 	approval recoveryApproval
+	scope    ValidationScope
 }
 
 func lifecycleRecoveryApproval(observation lifecycleObservation) (recoveryApproval, error) {
@@ -95,7 +96,7 @@ func newRecoveryRequest(current inspection) (RecoveryRequest, bool) {
 	approval := cloneRecoveryApproval(current.recoveryPlan.approvals[0])
 	return RecoveryRequest{
 		Target: current.target, Repository: current.repository, Binding: approval.binding,
-		proof: &recoveryProof{approval: approval},
+		proof: &recoveryProof{approval: approval, scope: current.scope},
 	}, true
 }
 
@@ -112,7 +113,7 @@ func (request RecoveryRequest) Revalidate(ctx context.Context) error {
 	if request.proof == nil || request.Target == "" || request.Binding != request.proof.approval.binding || !validRecoveryBinding(request.Binding) {
 		return fail(FailureOperational, "revalidate doctor recovery approval", errors.New("recovery request lacks an authentic closed approval"))
 	}
-	current, err := inspectOnce(ctx, request.Target, true)
+	current, err := inspectOnce(ctx, request.Target, true, request.proof.scope)
 	if err != nil {
 		return err
 	}

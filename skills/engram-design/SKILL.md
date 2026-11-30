@@ -38,6 +38,10 @@ follow engram-maintain.
    evidence; if the outcome is unknown, surface it without assuming either
    success or safe retry. Preserve unrelated draft bytes. A local commit never
    implies push.
+7. Routine work does not require a historical audit or runtime diagnostic pass.
+   Inspect the exact changed-path set to keep the operation bounded. Use a
+   staged candidate check only when early feedback is useful; the managed
+   transaction's complete final-candidate validation remains authoritative.
 
 ## Understand the starting point
 

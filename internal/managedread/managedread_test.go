@@ -350,6 +350,30 @@ func TestAcceptedProjectionIncludesHierarchicalHooks(t *testing.T) {
 	}
 }
 
+func TestRevisionDiffDoesNotReadHistoryOlderThanSelectedEndpoint(t *testing.T) {
+	root := newGitRepository(t, gitraw.SHA1, true)
+	oldest := strings.TrimSpace(runGit(t, root, nil, "rev-parse", "HEAD"))
+	modifyFile(t, filepath.Join(root, "topics", "why-files.md"), "\nMiddle revision.\n")
+	commitAll(t, root, "middle")
+	middle := strings.TrimSpace(runGit(t, root, nil, "rev-parse", "HEAD"))
+	modifyFile(t, filepath.Join(root, "topics", "why-files.md"), "\nTip revision.\n")
+	commitAll(t, root, "tip")
+	tip := strings.TrimSpace(runGit(t, root, nil, "rev-parse", "HEAD"))
+
+	oldestObject := filepath.Join(root, ".git", "objects", oldest[:2], oldest[2:])
+	if err := os.Remove(oldestObject); err != nil {
+		t.Fatalf("remove older commit object: %v", err)
+	}
+
+	diff, err := openStore(t, root).Diff(context.Background(), RevisionSelector(middle), RevisionSelector(tip))
+	if err != nil {
+		t.Fatalf("bounded revision diff: %v", err)
+	}
+	if len(diff.Changes) != 1 || diff.Changes[0].Path != "topics/why-files.md" || diff.Changes[0].Operation != changeset.Modified {
+		t.Fatalf("diff = %#v", diff)
+	}
+}
+
 func TestRoutineDeclarationsProjectThroughManagedStates(t *testing.T) {
 	root := newGitRepository(t, gitraw.SHA1, true)
 	routine := filepath.Join(root, "topics", ".engram", "routines", "daily-journal.md")

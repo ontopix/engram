@@ -136,7 +136,7 @@ func TestExecutableRealCommandSurface(t *testing.T) {
 	run("log", "ok", 0,
 		[]string{"--store", store, "log", "-n", "1", "--format", "json"}, "commits")
 	run("doctor", "ok", 0,
-		[]string{"doctor", store, "--format", "json"}, "checks", "recovery")
+		[]string{"doctor", store, "--format", "json"}, "checks", "recovery", "validation_scope")
 
 	project := filepath.Join(workspace, "project")
 	if err := os.Mkdir(project, 0o755); err != nil {

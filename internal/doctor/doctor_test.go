@@ -30,6 +30,9 @@ func TestInspectHealthyStoreEmitsRequiredChecksOnceInOrder(t *testing.T) {
 	if result.Recovery.Requested || result.Recovery.Needed || result.Recovery.Performed || result.Recovery.Accepted == nil {
 		t.Fatalf("recovery = %#v", result.Recovery)
 	}
+	if result.ValidationScope != ValidationCurrent {
+		t.Fatalf("validation scope = %q", result.ValidationScope)
+	}
 	if len(result.Checks) < len(requiredNames) {
 		t.Fatalf("checks = %#v", result.Checks)
 	}
@@ -48,6 +51,45 @@ func TestInspectHealthyStoreEmitsRequiredChecksOnceInOrder(t *testing.T) {
 	}
 	if result.HasRequiredErrors() {
 		t.Fatal("healthy result has required errors")
+	}
+}
+
+func TestInspectHistoryScopeIsExplicitAndCurrentDoesNotReadParent(t *testing.T) {
+	root := healthyStore(t)
+	parent := strings.TrimSpace(runTestGit(t, root, "rev-parse", "HEAD"))
+	name := filepath.Join(root, "topics", "why-files.md")
+	file, err := os.OpenFile(name, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.WriteString("\nCurrent doctor state.\n"); err != nil {
+		file.Close()
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, root, "add", "topics/why-files.md")
+	runTestGit(t, root, "commit", "--no-verify", "-m", "current state")
+	parentObject := filepath.Join(root, ".git", "objects", parent[:2], parent[2:])
+	if err := os.Remove(parentObject); err != nil {
+		t.Fatalf("remove parent object: %v", err)
+	}
+
+	current, err := Inspect(context.Background(), root, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.ValidationScope != ValidationCurrent || findCheck(t, current, "repository.shape").Status != OK {
+		t.Fatalf("current doctor = %#v", current)
+	}
+
+	history, err := Inspect(context.Background(), root, Options{CheckHistory: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if history.ValidationScope != ValidationHistory || findCheck(t, history, "repository.shape").Status != Error {
+		t.Fatalf("history doctor = %#v", history)
 	}
 }
 
