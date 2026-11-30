@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.0-rc.7 — 2026-11-30
+## 1.0.0-rc.6 — 2026-11-30
 
 - Added an opt-in HTTPS credential for repository-network Git.
   `ENGRAM_HTTPS_TOKEN_ENV` names the environment variable that holds a token,

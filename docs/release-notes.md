@@ -1,4 +1,4 @@
-# engram 1.0.0-rc.7 release notes
+# engram 1.0.0-rc.6 release notes
 
 This prerelease lets a host without SSH reach a private store over HTTPS with
 an explicitly granted token, and bounds `doctor` to the current accepted state
