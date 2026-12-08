@@ -11,31 +11,44 @@ import (
 
 var errRoutineDeclaration = errors.New("invalid routine declaration")
 
-// validateRoutineDeclaration checks the closed v1 routine declaration profile.
+// parseRoutineDeclaration checks the closed v1 routine declaration profile.
 // It deliberately has no scheduler, clock, or runtime dependency: eligibility
 // is configuration that can be validated from the declaration bytes alone.
-func validateRoutineDeclaration(data []byte) error {
+//
+// It also returns the execution-state name the declaration declares, or ""
+// when it declares none. A conforming name is returned even with an error:
+// annex-routines §3 compares declared names across a snapshot whether or not
+// their declarations are otherwise valid.
+func parseRoutineDeclaration(data []byte) (string, error) {
 	document, err := documentprofile.Parse(data)
 	if err != nil {
-		return errRoutineDeclaration
+		return "", errRoutineDeclaration
 	}
 
 	root := document.YAML.Root
-	if unknownKeys(root, map[string]struct{}{"engram": {}, "cron": {}}) {
-		return errRoutineDeclaration
+	state := ""
+	if node, declared := root.Lookup("state"); declared {
+		name, ok := nodeString(node, declared)
+		if !ok || !documentprofile.ValidTypeSlug(name) {
+			return "", errRoutineDeclaration
+		}
+		state = name
+	}
+	if unknownKeys(root, map[string]struct{}{"engram": {}, "cron": {}, "state": {}}) {
+		return state, errRoutineDeclaration
 	}
 	engram, ok := stringField(root, "engram")
 	if !ok || engram != "routine/v1" {
-		return errRoutineDeclaration
+		return state, errRoutineDeclaration
 	}
 	cron, ok := stringField(root, "cron")
 	if !ok || !validRoutineCron(cron) {
-		return errRoutineDeclaration
+		return state, errRoutineDeclaration
 	}
 	if len(bytes.Trim(document.BodyBytes(), " \t\n\r")) == 0 {
-		return errRoutineDeclaration
+		return state, errRoutineDeclaration
 	}
-	return nil
+	return state, nil
 }
 
 // validRoutineCron implements annex-routines §4's closed five-field UTC

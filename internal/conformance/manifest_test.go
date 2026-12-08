@@ -21,8 +21,8 @@ func TestLoadRepositoryManifest(t *testing.T) {
 	}
 
 	ids := manifest.SortedCaseIDs()
-	if len(ids) != 62 || !sort.StringsAreSorted(ids) {
-		t.Fatalf("case IDs = %q, want 62 sorted IDs", ids)
+	if len(ids) != 65 || !sort.StringsAreSorted(ids) {
+		t.Fatalf("case IDs = %q, want 65 sorted IDs", ids)
 	}
 
 	var snapshots, changesets, managed int
@@ -36,8 +36,8 @@ func TestLoadRepositoryManifest(t *testing.T) {
 			managed++
 		}
 	}
-	if snapshots != 43 || changesets != 16 || managed != 3 {
-		t.Fatalf("kind counts = snapshot:%d changeset:%d managed:%d, want 43, 16, and 3", snapshots, changesets, managed)
+	if snapshots != 46 || changesets != 16 || managed != 3 {
+		t.Fatalf("kind counts = snapshot:%d changeset:%d managed:%d, want 46, 16, and 3", snapshots, changesets, managed)
 	}
 }
 

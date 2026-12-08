@@ -21,8 +21,8 @@ const (
 	acceptedAuditCoreSHA256       = "2e41e89da5f17e56039be77b9b344b95e6ed6b9a1c6432f0514d49044bf72496"
 	acceptedAuditGitRevision      = "2026-11-11"
 	acceptedAuditGitSHA256        = "ae33d291978acf77ce7c6e72d8b9ffe3bccd19a3abb24837b00f56d1d905ee94"
-	acceptedAuditRoutinesRevision = "2026-08-13"
-	acceptedAuditRoutinesSHA256   = "812421a50a82cdfe509ee5cd443d767f32a9a0f97d43ec30d759821ec17f60ad"
+	acceptedAuditRoutinesRevision = "2026-12-08"
+	acceptedAuditRoutinesSHA256   = "40db4b3942ef6c22846e6ea7600d46ee4e45aeaf1a845403ca122667750d83d7"
 
 	acceptedAuditRuleSetIdentity = "core/v1@" + acceptedAuditCoreRevision + "@sha256:" + acceptedAuditCoreSHA256 +
 		";annex-git/v1@" + acceptedAuditGitRevision + "@sha256:" + acceptedAuditGitSHA256 +

@@ -101,7 +101,9 @@ runtime prose.
   rewrite inbound links.
 - **No embedded memory service or scheduler.** The routine-declarations annex
   can state portable UTC eligibility and instructions, but chooses neither a
-  daemon, scheduler, database, nor runtime.
+  daemon, scheduler, database, nor runtime. A declaration can name the state
+  it carries between runs; the name is logical, so the state survives a move,
+  and the state itself stays with the controller, outside the store.
 - **No universal bookkeeping timestamps.** Git records file history;
   schemas add dates only when time has domain meaning.
 - **No mandated retrieval stack.** Retrieval improves downstream of the

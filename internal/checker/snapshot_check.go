@@ -56,6 +56,9 @@ type snapshotAnalysis struct {
 	records   map[string]*Record
 	maps      map[string]*Map
 	schemas   map[string]*Schema
+	// routineStates maps each declared execution-state name to the routine
+	// declarations that declare it.
+	routineStates map[string][]string
 }
 
 func (a *snapshotAnalysis) run() error {
@@ -69,6 +72,7 @@ func (a *snapshotAnalysis) run() error {
 		return err
 	}
 	a.parseDocuments()
+	a.checkRoutineStates()
 	a.compileSchemas()
 	a.checkShadowing()
 	a.resolveRecords()
@@ -171,8 +175,30 @@ func (a *snapshotAnalysis) parseDocuments() {
 }
 
 func (a *snapshotAnalysis) parseRoutine(file snapshot.File) {
-	if err := validateRoutineDeclaration(file.Data); err != nil {
+	state, err := parseRoutineDeclaration(file.Data)
+	if err != nil {
 		a.findings.add("E309", file.Path, "invalid routine declaration")
+	}
+	if state == "" {
+		return
+	}
+	if a.routineStates == nil {
+		a.routineStates = make(map[string][]string)
+	}
+	a.routineStates[state] = append(a.routineStates[state], file.Path)
+}
+
+// checkRoutineStates enforces annex-routines §3: one snapshot declares each
+// execution-state name at most once. Every declaration of a repeated name is
+// reported, so the result does not depend on traversal order.
+func (a *snapshotAnalysis) checkRoutineStates() {
+	for _, declarations := range a.routineStates {
+		if len(declarations) < 2 {
+			continue
+		}
+		for _, name := range declarations {
+			a.findings.add("E309", name, "routine state name is declared more than once")
+		}
 	}
 }
 
