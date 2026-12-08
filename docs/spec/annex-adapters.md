@@ -2,7 +2,7 @@
 
 **Version:** v1
 **Status:** Draft
-**Revision:** 2026-11-11
+**Revision:** 2026-12-08
 **Normative status:** Non-normative
 
 This annex describes optional bindings between engram and agent runtimes. An
@@ -29,7 +29,7 @@ A runtime integration may provide any subset of these surfaces:
 | Canonical skills | Package the runtime-neutral operating disciplines | Skills annex |
 | Managed-write binding | Coordinate a working draft, declare its initial candidate, and delegate preparation and acceptance | Git annex §§4–5 |
 | Hook execution | Act as the one executor for `prepare-changeset` | Core §8 |
-| Routine binding | Bind an accepted routine declaration to a host scheduler | Routine declarations annex §5; Git annex §§4–5 |
+| Routine binding | Bind an accepted routine declaration to a host scheduler and keep its named execution state | Routine declarations annex §§5–6; Git annex §§4–5 |
 | Validation feedback | Return deterministic findings during editing and acceptance | Core §9 |
 
 Each surface is optional. Installing skills or attachments does not make the
@@ -137,6 +137,13 @@ independently owned store checkout.
   change from accepted state in an isolated worktree or clone. The resulting
   proposal follows the ordinary managed-write path; the binding never treats a
   routine declaration as authority to write or publish.
+- When a routine declaration has a `state` field, the binding keeps that
+  routine's execution state under the declared name, keyed with the store's
+  identity, and tells each run where it is. A filesystem host can use one
+  directory per store and name, such as `<state root>/<store>/<name>/`, and
+  pass its path to the run in the prompt or environment. The directory stays
+  outside the store and its checkouts, and survives a rename or move of the
+  declaration. A binding that cannot keep it declines the declaration.
 - Deployments that partition stores by writability enforce that policy with
   host permissions or mounts. Engram defines no ACL system.
 - Unattended integrations surface validation, hook, and recovery failures on a

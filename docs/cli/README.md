@@ -16,9 +16,11 @@ or runtime integration. Ordinary reading and content search remain filesystem
 operations.
 
 This CLI validates the static `.engram/routines/` declaration format,
-including E309 and managed Git projection. It does not bind, schedule, or
-execute routines; those controller responsibilities remain external under the
-routine declarations annex.
+including E309 and managed Git projection. That validation covers a
+declaration's optional `state` name and its uniqueness within the snapshot.
+The CLI does not bind, schedule, or execute routines, and it neither keeps,
+locates, nor reads their execution state; those controller responsibilities
+remain external under the routine declarations annex.
 
 ## 1. Command model
 

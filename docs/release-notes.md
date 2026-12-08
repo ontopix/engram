@@ -1,9 +1,39 @@
-# engram 1.0.0-rc.6 release notes
+# engram 1.0.0-rc.7 release notes
 
-This prerelease lets a host without SSH reach a private store over HTTPS with
-an explicitly granted token, and bounds `doctor` to the current accepted state
-by default. It also carries the rc.5 skill and packages, which were not
-published as a separate release. The store format is unchanged.
+This prerelease lets a routine declaration name the execution state that its
+host keeps between runs. It also carries the rc.6 HTTPS credential and bounded
+`doctor`, and the rc.5 skill and packages, none of which was published as a
+separate release. The only store-format change is the new optional routine
+field; stores that do not use it need no change.
+
+## Named routine state
+
+- A routine declaration can add an optional `state` field to its frontmatter:
+
+  ```markdown
+  ---
+  engram: routine/v1
+  cron: "17 2 * * *"
+  state: daily-journal
+  ---
+  ```
+
+  It names the state the routine carries from one run to the next, such as a
+  source cursor, the last accepted change, or a record of effects already
+  delivered.
+- The name is a slug of 1–64 characters from `[a-z0-9-]`, not a path, and it
+  need not equal the declaration's filename. A snapshot may declare each name
+  in one routine declaration only. `check` and managed acceptance report E309
+  for an invalid name and at every declaration of a repeated name.
+- The state stays with the host, outside the store. A host keys it by the
+  store's identity and the name, so it can continue after the declaration is
+  renamed or moved and authorized again. A host that cannot keep named state
+  declines the declaration. The CLI does not keep, locate, or read it.
+- Earlier CLI versions reject a declaration with `state` as an unknown field.
+  Upgrade every writer and validator of a store before adding the field.
+
+See the [routine declarations annex](spec/annex-routines.md#6-execution-state)
+and the [adapters annex](spec/annex-adapters.md#5-operational-guidance).
 
 ## HTTPS credentials
 

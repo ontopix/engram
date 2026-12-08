@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.0.0-rc.7 — 2026-12-08
+
+- Routine declarations may now name their execution state. The routine
+  declarations annex (revision 2026-12-08) adds the optional frontmatter field
+  `state`: a logical name with the type-slug grammar, not a path, that a
+  controller uses together with the store's identity to keep the state a
+  routine carries between runs. Within one snapshot a state name may be
+  declared by one routine declaration only; an invalid name, or every
+  declaration of a repeated name, produces E309. The state itself stays
+  controller-owned and outside the store, a controller that cannot keep it
+  declines the declaration, and the name carries no authority. Because the
+  name is independent of the declaration's path, the state can continue after
+  a rename or move once the changed declaration is authorized again.
+- `check` and every managed acceptance path validate the field. Declarations
+  without `state` are unaffected; a declaration with `state` is rejected by
+  earlier CLI versions as an unknown field. The CLI still does not bind,
+  schedule, or execute routines, and it does not keep, locate, or read
+  execution state.
+- Added conformance cases `routine-valid-state`, `routine-invalid-state-name`,
+  and `routine-duplicate-state`.
+
 ## 1.0.0-rc.6 — 2026-11-30
 
 - Added an opt-in HTTPS credential for repository-network Git.

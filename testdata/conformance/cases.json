@@ -1093,6 +1093,72 @@
       }
     },
     {
+      "id": "routine-valid-state",
+      "description": "A routine declaration may name its execution state; the name need not equal the filename, and an equally named declaration elsewhere that declares no state does not collide.",
+      "kind": "snapshot",
+      "snapshot": {
+        "operations": [
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/daily-journal.md",
+            "source": "testdata/conformance/files/valid-routine-state.md"
+          },
+          {
+            "operation": "write_text",
+            "path": "topics/.engram/routines/daily-journal.md",
+            "source": "testdata/conformance/files/valid-routine.md"
+          }
+        ]
+      },
+      "expected": {
+        "findings": []
+      }
+    },
+    {
+      "id": "routine-invalid-state-name",
+      "description": "A state name outside the slug grammar, such as a path, produces E309 at the declaration.",
+      "kind": "snapshot",
+      "snapshot": {
+        "operations": [
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/invalid-state.md",
+            "source": "testdata/conformance/files/invalid-routine-state.md"
+          }
+        ]
+      },
+      "expected": {
+        "findings": [
+          {"code": "E309", "path": ".engram/routines/invalid-state.md"}
+        ]
+      }
+    },
+    {
+      "id": "routine-duplicate-state",
+      "description": "Routine declarations in different directories that declare the same state name each produce E309.",
+      "kind": "snapshot",
+      "snapshot": {
+        "operations": [
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/daily-journal.md",
+            "source": "testdata/conformance/files/valid-routine-state.md"
+          },
+          {
+            "operation": "write_text",
+            "path": "topics/.engram/routines/daily-capture.md",
+            "source": "testdata/conformance/files/valid-routine-state.md"
+          }
+        ]
+      },
+      "expected": {
+        "findings": [
+          {"code": "E309", "path": ".engram/routines/daily-journal.md"},
+          {"code": "E309", "path": "topics/.engram/routines/daily-capture.md"}
+        ]
+      }
+    },
+    {
       "id": "typed-link-type-mismatch",
       "description": "An existing typed-link target whose record type is not admitted produces E402 at the source.",
       "kind": "snapshot",
