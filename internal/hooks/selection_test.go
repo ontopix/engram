@@ -226,7 +226,15 @@ func TestSelectTreeForChangesUsesHierarchicalScopesAndStableOrder(t *testing.T) 
 		},
 		{
 			name:    "routine declaration affects containing scope",
-			changes: []changeset.Change{{Operation: changeset.Modified, Path: "journal/.engram/routines/daily-journal.md"}},
+			changes: []changeset.Change{{Operation: changeset.Modified, Path: "journal/.engram/routines/daily-journal/ROUTINE.md"}},
+			want: []string{
+				"journal/.engram/hooks/prepare-changeset/10-journal.sh",
+				".engram/hooks/prepare-changeset/90-global.sh",
+			},
+		},
+		{
+			name:    "routine support file affects containing scope",
+			changes: []changeset.Change{{Operation: changeset.Added, Path: "journal/.engram/routines/daily-journal/scripts/lib/collect.sh"}},
 			want: []string{
 				"journal/.engram/hooks/prepare-changeset/10-journal.sh",
 				".engram/hooks/prepare-changeset/90-global.sh",

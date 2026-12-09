@@ -1,5 +1,7 @@
 ---
-engram: routine/v1
+engram: routine/v2
+name: weekly-review
+description: "Assesses the most recent fully closed ISO week from the accepted daily records."
 cron: "15 20 * * 1"
 ---
 # Weekly activity review

@@ -153,7 +153,8 @@ type CatalogRegion struct {
 	Closing markdownprofile.Span
 }
 
-// CatalogDetection records every exact whole-line marker occurrence.
+// CatalogDetection records every exact whole-line marker occurrence of one
+// generated region: the catalog, or the routine listing.
 type CatalogDetection struct {
 	Openings []markdownprofile.Span
 	Closings []markdownprofile.Span
@@ -162,7 +163,14 @@ type CatalogDetection struct {
 // DetectCatalog scans marker lines byte-exactly. Marker-like substrings,
 // indented lines, and lines with trailing bytes are ignored.
 func DetectCatalog(body []byte) CatalogDetection {
+	return detectRegion(body, CatalogOpenMarker, CatalogCloseMarker)
+}
+
+// detectRegion records every exact whole-line occurrence of one generated
+// region's opening and closing markers.
+func detectRegion(body []byte, openMarker, closeMarker string) CatalogDetection {
 	var detection CatalogDetection
+	opening, closing := []byte(openMarker+"\n"), []byte(closeMarker+"\n")
 	for start := 0; start < len(body); {
 		relativeLF := bytes.IndexByte(body[start:], '\n')
 		if relativeLF < 0 {
@@ -171,9 +179,9 @@ func DetectCatalog(body []byte) CatalogDetection {
 		end := start + relativeLF + 1
 		line := body[start:end]
 		switch {
-		case bytes.Equal(line, []byte(CatalogOpenMarker+"\n")):
+		case bytes.Equal(line, opening):
 			detection.Openings = append(detection.Openings, markdownprofile.Span{Start: start, End: end})
-		case bytes.Equal(line, []byte(CatalogCloseMarker+"\n")):
+		case bytes.Equal(line, closing):
 			detection.Closings = append(detection.Closings, markdownprofile.Span{Start: start, End: end})
 		}
 		start = end
@@ -186,7 +194,7 @@ func (d CatalogDetection) HasMarkers() bool {
 	return len(d.Openings) != 0 || len(d.Closings) != 0
 }
 
-// Region returns the sole correctly ordered catalog region.
+// Region returns the sole correctly ordered region.
 func (d CatalogDetection) Region() (CatalogRegion, bool) {
 	if len(d.Openings) != 1 || len(d.Closings) != 1 || d.Openings[0].Start >= d.Closings[0].Start {
 		return CatalogRegion{}, false
@@ -223,10 +231,13 @@ func (d CatalogDetection) RegionMatches(body, generated []byte) bool {
 // every unrelated body byte untouched. It deliberately does not repair marker
 // grammar. changed reports whether returned bytes differ.
 func ReplaceCatalog(body, generated []byte) (result []byte, changed bool, err error) {
-	detection := DetectCatalog(body)
+	return replaceRegion(DetectCatalog(body), body, generated, ErrCatalogMarkerShape)
+}
+
+func replaceRegion(detection CatalogDetection, body, generated []byte, shape error) (result []byte, changed bool, err error) {
 	region, ok := detection.Region()
 	if !ok {
-		return nil, false, ErrCatalogMarkerShape
+		return nil, false, shape
 	}
 	if bytes.Equal(body[region.Span.Start:region.Span.End], generated) {
 		return append([]byte(nil), body...), false, nil

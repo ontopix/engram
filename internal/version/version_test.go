@@ -20,11 +20,14 @@ func TestProviderInfo(t *testing.T) {
 	gitVersion := "git version test"
 	provider := Provider{Git: staticGitProber{capability: GitCapability{Version: &gitVersion, Supported: true}}}
 	info := provider.Info(context.Background())
-	if info.CLIVersion != "1.0.0-rc.7" || len(info.CoreVersions) != 1 || len(info.AnnexVersions) != 2 {
+	if info.CLIVersion != "1.0.0-rc.8" || len(info.CoreVersions) != 1 || len(info.AnnexVersions) != 2 {
 		t.Fatalf("info = %#v", info)
 	}
 	if info.CoreVersions[0].ID != "core" || info.AnnexVersions[0].ID != "git" || info.AnnexVersions[1].ID != "routines" {
 		t.Fatalf("specifications = %#v %#v", info.CoreVersions, info.AnnexVersions)
+	}
+	if info.CoreVersions[0].Version != "v1" || info.AnnexVersions[0].Version != "v1" || info.AnnexVersions[1].Version != "v2" {
+		t.Fatalf("specification versions = %#v %#v", info.CoreVersions, info.AnnexVersions)
 	}
 	if !info.Git.Supported || info.Git.Version == nil || *info.Git.Version != gitVersion {
 		t.Fatalf("git = %#v", info.Git)

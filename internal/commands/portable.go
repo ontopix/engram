@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -32,6 +33,7 @@ func RegisterPortable(app *cli.App) {
 		app.Handlers = make(map[cli.CommandName]cli.Handler)
 	}
 	app.Handlers[cli.CommandCheck] = cli.HandlerFunc(runCheck)
+	app.Handlers[cli.CommandRoutines] = cli.HandlerFunc(runRoutines)
 	app.Handlers[cli.CommandSchemaInventory] = cli.HandlerFunc(runSchemaInventory)
 	app.Handlers[cli.CommandSchemaList] = cli.HandlerFunc(runSchemaList)
 	app.Handlers[cli.CommandSchemaShow] = cli.HandlerFunc(runSchemaShow)
@@ -99,6 +101,80 @@ func runCheck(ctx context.Context, invocation *cli.Invocation) cli.Result {
 		return failure(err, cli.ErrorIO, "check snapshot")
 	}
 	return validationResult(checked.Validation)
+}
+
+// routinesResult is the closed protocol result of `routines`. Unlistable
+// names every routine directory that is present but cannot be listed; the
+// reason for each is a finding of `check`. Retired names every retired
+// single-file declaration: it is ignored, not a routine, and reported by
+// `check` as an advisory, so it never changes the outcome.
+type routinesResult struct {
+	Routines   []checker.RoutineDescription `json:"routines"`
+	Unlistable []string                     `json:"unlistable"`
+	Retired    []string                     `json:"retired"`
+}
+
+// runRoutines lists the routines of the selected snapshot. Like the default
+// `check` it reads plain files only and needs no managed store.
+func runRoutines(ctx context.Context, invocation *cli.Invocation) cli.Result {
+	if result := cancellation(ctx); result != nil {
+		return *result
+	}
+	if invocation == nil {
+		return commandError(cli.ErrorInternal, "routines invocation is nil")
+	}
+	root, err := selectedStore(invocation)
+	if err != nil {
+		return failure(err, cli.ErrorRepository, "select store")
+	}
+	checked, err := checker.CheckFS(root)
+	if err != nil {
+		return failure(err, cli.ErrorIO, "inspect store")
+	}
+	if result := cancellation(ctx); result != nil {
+		return *result
+	}
+	listable, unlistable := checked.ListRoutines()
+	retired := checked.ListRetiredRoutines()
+	outcome := cli.OutcomeOK
+	if len(unlistable) != 0 {
+		outcome = cli.OutcomeIssues
+	}
+	return cli.Result{
+		Outcome: outcome,
+		Value:   routinesResult{Routines: listable, Unlistable: unlistable, Retired: retired},
+		Text: cli.TextRendererFunc(func(output io.Writer) error {
+			return writeRoutinesText(output, listable, unlistable, retired)
+		}),
+	}
+}
+
+// writeRoutinesText writes one tab-separated line per listable routine:
+// directory path, cron, state name or "-", and description. None of those
+// values can contain a tab. Directories that cannot be listed follow, one
+// per line, and then the retired single-file declarations, so that a reader
+// of the text is told to run `check` and sees why a routine is absent.
+func writeRoutinesText(output io.Writer, listable []checker.RoutineDescription, unlistable, retired []string) error {
+	for _, routine := range listable {
+		state := "-"
+		if routine.State != nil {
+			state = *routine.State
+		}
+		if _, err := fmt.Fprintf(output, "%s\t%s\t%s\t%s\n", routine.Path, routine.Cron, state, routine.Description); err != nil {
+			return err
+		}
+	}
+	for _, directory := range unlistable {
+		if _, err := fmt.Fprintf(output, "not listable: %s (run `engram check`)\n", directory); err != nil {
+			return err
+		}
+	}
+	for _, declaration := range retired {
+		if _, err := fmt.Fprintf(output, "retired: %s (run `engram check`)\n", declaration); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type schemaListResult struct {

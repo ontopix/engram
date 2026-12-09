@@ -374,26 +374,67 @@ func TestRevisionDiffDoesNotReadHistoryOlderThanSelectedEndpoint(t *testing.T) {
 	}
 }
 
-func TestRoutineDeclarationsProjectThroughManagedStates(t *testing.T) {
+const routineTestDirectory = "topics/.engram/routines/daily-journal"
+
+// writeRoutineDirectory adds one routine with a support document, a binary
+// asset, and a program to the minimal snapshot, and lists it in the map of
+// `topics/`.
+func writeRoutineDirectory(t *testing.T, root string) (binary []byte) {
+	t.Helper()
+	directory := filepath.Join(root, filepath.FromSlash(routineTestDirectory))
+	writeFile(t, filepath.Join(directory, "ROUTINE.md"), []byte("---\nengram: routine/v2\nname: daily-journal\ndescription: Proposes a grounded journal update.\ncron: \"17 2 * * *\"\n---\n\n# Daily journal\n\nFollow [the coverage rules](references/coverage.md) and run [the collector](scripts/collect.sh).\n"), 0o644)
+	writeFile(t, filepath.Join(directory, "references", "coverage.md"), []byte("# Coverage\n\nSee [[topics/why-files]] and [the declaration](../ROUTINE.md).\n"), 0o644)
+	binary = []byte{0xff, 0xfe, 0x00, '\r', '\n', 0x80}
+	writeFile(t, filepath.Join(directory, "assets", "data.bin"), binary, 0o644)
+	writeFile(t, filepath.Join(directory, "scripts", "collect.sh"), []byte("#!/bin/sh\necho collect\n"), 0o644)
+	modifyFile(t, filepath.Join(root, "topics", "README.md"),
+		"\n<!-- engram:routines -->\n- daily-journal — `17 2 * * *` UTC — Proposes a grounded journal update.\n<!-- /engram:routines -->\n")
+	return binary
+}
+
+func assertRoutineProjection(t *testing.T, projected *checker.Snapshot, binary []byte) {
+	t.Helper()
+	if projected == nil || projected.Tree == nil {
+		t.Fatal("routine snapshot is not projected")
+	}
+	for name, role := range map[string]snapshot.FileRole{
+		routineTestDirectory + "/ROUTINE.md":             snapshot.RoleRoutine,
+		routineTestDirectory + "/references/coverage.md": snapshot.RoleRoutineMarkdown,
+		routineTestDirectory + "/assets/data.bin":        snapshot.RoleRoutineSupport,
+		routineTestDirectory + "/scripts/collect.sh":     snapshot.RoleRoutineSupport,
+	} {
+		if file, exists := projected.Tree.Files[name]; !exists || file.Role != role {
+			t.Fatalf("%s = role %d, exists %t; want role %d", name, file.Role, exists, role)
+		}
+	}
+	if got := projected.Tree.Files[routineTestDirectory+"/assets/data.bin"].Data; !bytes.Equal(got, binary) {
+		t.Fatalf("binary support file = %x, want %x", got, binary)
+	}
+	listable, unlistable := projected.ListRoutines()
+	if len(listable) != 1 || listable[0].Path != routineTestDirectory || listable[0].Cron != "17 2 * * *" || len(unlistable) != 0 {
+		t.Fatalf("routines = %#v, unlistable = %q", listable, unlistable)
+	}
+}
+
+func TestRoutineDirectoriesProjectThroughManagedStates(t *testing.T) {
 	root := newGitRepository(t, gitraw.SHA1, true)
-	routine := filepath.Join(root, "topics", ".engram", "routines", "daily-journal.md")
-	writeFile(t, routine, []byte("---\nengram: routine/v1\ncron: \"17 2 * * *\"\n---\n\n# Daily journal\n\nPropose a grounded update.\n"), 0o644)
-	runGit(t, root, nil, "add", "topics/.engram/routines/daily-journal.md")
+	binary := writeRoutineDirectory(t, root)
+	runGit(t, root, nil, "add", "--all")
 
 	store := openStore(t, root)
 	staged, err := store.Staged(context.Background())
 	if err != nil {
 		t.Fatalf("Staged: %v", err)
 	}
-	logicalPath := "topics/.engram/routines/daily-journal.md"
-	if staged.Snapshot == nil || staged.Snapshot.Validation.HasErrors() || staged.Snapshot.Tree.Files[logicalPath].Role != snapshot.RoleRoutine {
-		t.Fatalf("staged routine projection = %#v", staged)
+	if staged.Snapshot == nil || len(staged.Snapshot.Validation.Findings) != 0 {
+		t.Fatalf("staged routine projection = %#v", staged.Snapshot)
 	}
+	assertRoutineProjection(t, staged.Snapshot, binary)
 	if validation, _, err := store.CheckStaged(context.Background()); err != nil || validation.Status != checker.StatusComplete || validation.HasErrors() {
 		t.Fatalf("CheckStaged = %#v, %v", validation, err)
 	}
 
-	commitAll(t, root, "add routine declaration")
+	commitAll(t, root, "add routine directory")
 	audit, err := openStore(t, root).AuditAccepted(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -401,9 +442,210 @@ func TestRoutineDeclarationsProjectThroughManagedStates(t *testing.T) {
 	if audit.Validation.Status != checker.StatusComplete || audit.Validation.HasErrors() {
 		t.Fatalf("managed validation = %#v", audit.Validation)
 	}
-	tip := audit.Snapshots[audit.Tip]
-	if tip == nil || tip.Tree.Files[logicalPath].Role != snapshot.RoleRoutine {
-		t.Fatalf("accepted routine was not projected: %#v", tip)
+	assertRoutineProjection(t, audit.Snapshots[audit.Tip], binary)
+}
+
+// An accepted support program may be executable. Both regular-file modes are
+// read from accepted history, and a surviving file keeps its accepted mode;
+// like a hook program, a newly staged file must be 100644.
+func TestRoutineSupportProgramModes(t *testing.T) {
+	const program = routineTestDirectory + "/scripts/collect.sh"
+	root := newGitRepository(t, gitraw.SHA1, true)
+	binary := writeRoutineDirectory(t, root)
+	commitAll(t, root, "add routine directory")
+	if err := os.Chmod(filepath.Join(root, filepath.FromSlash(program)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, root, nil, "update-index", "--chmod=+x", program)
+	runGit(t, root, nil, "commit", "--no-gpg-sign", "-m", "make the collector executable")
+
+	audit, err := openStore(t, root).AuditAccepted(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if audit.Validation.Status != checker.StatusComplete || audit.Validation.HasErrors() {
+		t.Fatalf("managed validation = %#v", audit.Validation)
+	}
+	assertRoutineProjection(t, audit.Snapshots[audit.Tip], binary)
+
+	modifyFile(t, filepath.Join(root, filepath.FromSlash(program)), "echo more\n")
+	runGit(t, root, nil, "add", program)
+	runGit(t, root, nil, "update-index", "--chmod=+x", program)
+	staged, err := openStore(t, root).Staged(context.Background())
+	if err != nil {
+		t.Fatalf("Staged with a surviving executable support file: %v", err)
+	}
+	if staged.Modes[program] != gitraw.ModeExecutable || staged.Snapshot.Validation.HasErrors() {
+		t.Fatalf("mode = %q, validation = %#v", staged.Modes[program], staged.Snapshot.Validation)
+	}
+	if got := string(staged.Snapshot.Tree.Files[program].Data); got != "#!/bin/sh\necho collect\necho more\n" {
+		t.Fatalf("staged program = %q", got)
+	}
+
+	added := routineTestDirectory + "/scripts/new.sh"
+	writeFile(t, filepath.Join(root, filepath.FromSlash(added)), []byte("#!/bin/sh\n"), 0o755)
+	runGit(t, root, nil, "add", added)
+	runGit(t, root, nil, "update-index", "--chmod=+x", added)
+	_, err = openStore(t, root).Staged(context.Background())
+	assertIndexError(t, err, IndexMode, added)
+}
+
+func TestRoutineDirectoriesRejectLinksInManagedStates(t *testing.T) {
+	root := newGitRepository(t, gitraw.SHA1, true)
+	writeRoutineDirectory(t, root)
+	commitAll(t, root, "add routine directory")
+
+	link := filepath.Join(root, filepath.FromSlash(routineTestDirectory), "scripts", "link.sh")
+	if err := os.Symlink("collect.sh", link); err != nil {
+		t.Skipf("symbolic links are unavailable: %v", err)
+	}
+	runGit(t, root, nil, "add", routineTestDirectory+"/scripts/link.sh")
+	tip := strings.TrimSpace(runGit(t, root, nil, "rev-parse", "HEAD"))
+	runGit(t, root, nil, "update-index", "--add", "--cacheinfo", "160000,"+tip+","+routineTestDirectory+"/vendor")
+
+	store := openStore(t, root)
+	staged, err := store.Staged(context.Background())
+	if err != nil {
+		t.Fatalf("Staged: %v", err)
+	}
+	// The gitlink is reported at its containing directory and the symbolic
+	// link at its own path, as core §2.4 orders them. The routine is then not
+	// listable, so the region its map still carries is reported too.
+	findings := staged.Snapshot.Validation.Findings
+	wantFindings := []checker.Finding{
+		{Code: "E309", Path: routineTestDirectory},
+		{Code: "E103", Path: routineTestDirectory + "/scripts/link.sh"},
+		{Code: "E406", Path: "topics/README.md"},
+	}
+	if len(findings) != len(wantFindings) {
+		t.Fatalf("staged findings = %#v", findings)
+	}
+	for index, want := range wantFindings {
+		if findings[index].Code != want.Code || findings[index].Path != want.Path {
+			t.Fatalf("staged finding %d = %#v, want %s at %s", index, findings[index], want.Code, want.Path)
+		}
+	}
+	if _, exists := staged.Snapshot.Tree.Files[routineTestDirectory+"/scripts/link.sh"]; exists {
+		t.Fatal("symbolic link was projected as a routine file")
+	}
+	if listable, unlistable := staged.Snapshot.ListRoutines(); len(listable) != 0 || len(unlistable) != 1 {
+		t.Fatalf("routines = %#v, unlistable = %q", listable, unlistable)
+	}
+
+	// The same entries in accepted history are reported by the audit rather
+	// than read through.
+	runGit(t, root, nil, "commit", "--no-gpg-sign", "-m", "add links")
+	audit, err := openStore(t, root).AuditAccepted(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasFinding(audit.Validation.Findings, "E309", routineTestDirectory) || !hasFinding(audit.Validation.Findings, "E103", routineTestDirectory+"/scripts/link.sh") {
+		t.Fatalf("audit findings = %#v", audit.Validation.Findings)
+	}
+	if hasFinding(audit.Validation.Findings, "E603", ".") || hasFinding(audit.Validation.Findings, "E309", routineTestDirectory+"/scripts") {
+		t.Fatalf("audit findings = %#v", audit.Validation.Findings)
+	}
+}
+
+// An empty support directory can only reach accepted history as an entry
+// that names the empty tree. It is still a traversed directory there.
+// A retired declaration is an ordinary opaque file of the logical tree in
+// every managed state: accepted history that holds one stays conforming, its
+// exact bytes are projected without being decoded, and one changeset replaces
+// it by a routine directory.
+func TestRetiredRoutineDeclarationInManagedStates(t *testing.T) {
+	const retired = "topics/.engram/routines/daily-journal.md"
+	root := newGitRepository(t, gitraw.SHA1, true)
+	undecodable := []byte{0xff, 0xfe, 0x00, '\r', '\n'}
+	writeFile(t, filepath.Join(root, filepath.FromSlash(retired)), undecodable, 0o644)
+	commitAll(t, root, "add a single-file routine")
+	modifyFile(t, filepath.Join(root, "topics", "why-files.md"), "\nA later revision.\n")
+	commitAll(t, root, "later revision")
+
+	audit, err := openStore(t, root).AuditAccepted(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if audit.Validation.Status != checker.StatusComplete || audit.Validation.HasErrors() {
+		t.Fatalf("managed validation = %#v", audit.Validation)
+	}
+	if len(audit.Validation.Findings) != 1 || !hasFinding(audit.Validation.Findings, "W905", retired) {
+		t.Fatalf("audit findings = %#v, want only W905 at %s", audit.Validation.Findings, retired)
+	}
+	holding := 0
+	for _, accepted := range audit.Snapshots {
+		file, exists := accepted.Tree.Files[retired]
+		if !exists {
+			continue
+		}
+		holding++
+		if file.Role != snapshot.RoleRetiredRoutine || !bytes.Equal(file.Data, undecodable) {
+			t.Fatalf("accepted retired declaration = %#v", file)
+		}
+		if listable, unlistable := accepted.ListRoutines(); len(listable)+len(unlistable) != 0 {
+			t.Fatalf("routines = %#v, %q; a retired declaration is not a routine", listable, unlistable)
+		}
+	}
+	if holding != 2 {
+		t.Fatalf("%d accepted snapshots hold the retired declaration, want 2", holding)
+	}
+
+	// The conversion is an ordinary changeset: the file is removed and the
+	// routine directory and its listing are added.
+	runGit(t, root, nil, "rm", "--quiet", retired)
+	binary := writeRoutineDirectory(t, root)
+	runGit(t, root, nil, "add", "--all")
+	store := openStore(t, root)
+	staged, err := store.Staged(context.Background())
+	if err != nil {
+		t.Fatalf("Staged: %v", err)
+	}
+	if staged.Snapshot == nil || len(staged.Snapshot.Validation.Findings) != 0 {
+		t.Fatalf("staged conversion = %#v", staged.Snapshot)
+	}
+	if _, exists := staged.Snapshot.Tree.Files[retired]; exists {
+		t.Fatal("the removed retired declaration is still projected")
+	}
+	assertRoutineProjection(t, staged.Snapshot, binary)
+	if validation, _, err := store.CheckStaged(context.Background()); err != nil || validation.Status != checker.StatusComplete || len(validation.Findings) != 0 {
+		t.Fatalf("CheckStaged = %#v, %v", validation, err)
+	}
+
+	commitAll(t, root, "convert to a routine directory")
+	audit, err = openStore(t, root).AuditAccepted(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if audit.Validation.Status != checker.StatusComplete || audit.Validation.HasErrors() {
+		t.Fatalf("managed validation after conversion = %#v", audit.Validation)
+	}
+	assertRoutineProjection(t, audit.Snapshots[audit.Tip], binary)
+	if retiredNow := audit.Snapshots[audit.Tip].ListRetiredRoutines(); len(retiredNow) != 0 {
+		t.Fatalf("retired after conversion = %q", retiredNow)
+	}
+}
+
+func TestMemorySourceKeepsEmptyRoutineSupportDirectory(t *testing.T) {
+	tree := &snapshot.Tree{
+		Directories: []string{"."},
+		Files: map[string]snapshot.File{
+			".engram/routines/sweep/ROUTINE.md": {Path: ".engram/routines/sweep/ROUTINE.md", Role: snapshot.RoleRoutine, Data: []byte("routine\n")},
+		},
+		Boundaries: map[string]snapshot.Kind{
+			".engram":                           snapshot.KindDirectory,
+			".engram/routines":                  snapshot.KindDirectory,
+			".engram/routines/sweep":            snapshot.KindDirectory,
+			".engram/routines/sweep/ROUTINE.md": snapshot.KindRegular,
+			".engram/routines/sweep/empty":      snapshot.KindDirectory,
+		},
+	}
+	projected, err := snapshot.Load(newMemorySource(tree))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	want := []string{".engram/routines/sweep", ".engram/routines/sweep/empty"}
+	if len(projected.Routines) != 1 || !reflect.DeepEqual(projected.Routines[0].Directories, want) || !projected.Routines[0].LayoutValid {
+		t.Fatalf("routines = %#v", projected.Routines)
 	}
 }
 

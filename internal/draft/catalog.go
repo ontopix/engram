@@ -119,7 +119,129 @@ func (p *planner) planCatalogMutation(directory, removal string, addition *catal
 	return logicalPath, updated, !bytes.Equal(updated, file.Data), nil
 }
 
-// PlanFmt computes exact catalog-only edits without publishing them.
+// planRoutineListing regenerates the routines region of one README from the
+// listable routines of its directory. Like planCatalogMutation it replaces
+// only the content of an existing, structurally valid region and never
+// repairs marker grammar: a README whose markers do not fit its directory is
+// a conflict that names what the author must add or remove. data is the
+// README image to edit, which may already carry a regenerated catalog.
+func (p *planner) planRoutineListing(directory, logicalPath string, data []byte) (updated []byte, changed bool, err error) {
+	routinesDirectory, captureErr := p.captureRoutineBoundary(directory)
+	if captureErr != nil {
+		return nil, false, captureErr
+	}
+	entries := make([]documentprofile.RoutineListingEntry, 0)
+	for _, routine := range p.checked.Routines {
+		if routine.Scope != directory {
+			continue
+		}
+		if routine.Undetermined {
+			return nil, false, typed(ErrorRepository, p.plan.operation, routine.Declaration, errors.New("routine declaration is unavailable"))
+		}
+		if routine.Listable {
+			entries = append(entries, documentprofile.RoutineListingEntry{
+				Name: routine.Name, Description: routine.Description, Cron: routine.Cron,
+			})
+		}
+	}
+	if routinesDirectory != "" {
+		if err := p.captureRoutineTrees(routinesDirectory); err != nil {
+			return nil, false, err
+		}
+	}
+
+	document, parseErr := documentprofile.Parse(data)
+	if parseErr != nil {
+		return nil, false, typed(ErrorRepository, p.plan.operation, logicalPath, parseErr)
+	}
+	detection := documentprofile.DetectRoutineListing(document.BodyBytes())
+	const markers = "`" + documentprofile.RoutinesOpenMarker + "` and `" + documentprofile.RoutinesCloseMarker + "`"
+	if len(entries) == 0 {
+		if detection.HasMarkers() {
+			return nil, false, typed(ErrorConflict, p.plan.operation, logicalPath,
+				fmt.Errorf("%w: the directory declares no listable routine, remove the %s lines and every line between them", documentprofile.ErrRoutinesMarkerShape, markers))
+		}
+		return append([]byte(nil), data...), false, nil
+	}
+	if _, ok := detection.Region(); !ok {
+		return nil, false, typed(ErrorConflict, p.plan.operation, logicalPath,
+			fmt.Errorf("%w: the directory declares routines, add one %s line pair, in that order", documentprofile.ErrRoutinesMarkerShape, markers))
+	}
+	generated, generateErr := documentprofile.GenerateRoutineListing(entries)
+	if generateErr != nil {
+		return nil, false, typed(ErrorRepository, p.plan.operation, logicalPath, generateErr)
+	}
+	body, bodyChanged, replaceErr := documentprofile.ReplaceRoutineListing(document.BodyBytes(), generated)
+	if replaceErr != nil {
+		return nil, false, typed(ErrorConflict, p.plan.operation, logicalPath, replaceErr)
+	}
+	if !bodyChanged {
+		return append([]byte(nil), data...), false, nil
+	}
+	updated = make([]byte, 0, document.Body.Start+len(body))
+	updated = append(updated, data[:document.Body.Start]...)
+	updated = append(updated, body...)
+	return updated, true, nil
+}
+
+// captureRoutineBoundary captures the boundary sequence that decides whether
+// one content directory declares routines. It returns the routines directory
+// when that directory is a real one, and "" otherwise.
+func (p *planner) captureRoutineBoundary(directory string) (string, error) {
+	config := joinLogical(directory, ".engram")
+	configKind, configExists := p.checked.Tree.Boundaries[config]
+	if !configExists {
+		_, err := p.captureAbsent(config)
+		return "", err
+	}
+	if _, err := p.captureKind(config, snapshotKind(configKind)); err != nil {
+		return "", err
+	}
+	if configKind != snapshot.KindDirectory {
+		return "", nil
+	}
+	routinesDirectory := joinLogical(config, "routines")
+	routinesKind, routinesExists := p.checked.Tree.Boundaries[routinesDirectory]
+	if !routinesExists {
+		_, err := p.captureAbsent(routinesDirectory)
+		return "", err
+	}
+	if routinesKind != snapshot.KindDirectory {
+		_, err := p.captureKind(routinesDirectory, snapshotKind(routinesKind))
+		return "", err
+	}
+	if _, err := p.captureDirectory(routinesDirectory); err != nil {
+		return "", err
+	}
+	return routinesDirectory, nil
+}
+
+// captureRoutineTrees captures every directory entry set and every routine
+// Markdown file of the routines declared in one routines directory: the
+// complete input of their layout, their declarations, and their links.
+func (p *planner) captureRoutineTrees(routinesDirectory string) error {
+	for _, routine := range p.checked.Tree.Routines {
+		if parentLogical(routine.Path) != routinesDirectory {
+			continue
+		}
+		for _, directory := range routine.Directories {
+			if _, err := p.captureDirectory(directory); err != nil {
+				return err
+			}
+			for _, role := range []snapshot.FileRole{snapshot.RoleRoutine, snapshot.RoleRoutineMarkdown} {
+				for _, name := range treeFilePaths(p.checked.Tree, role, directory) {
+					if _, err := p.captureFile(name, p.checked.Tree.Files[name].Data); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// PlanFmt computes exact generated-region edits, the catalog and the routine
+// listing of each selected README, without publishing them.
 func PlanFmt(ctx context.Context, root string, options FmtOptions) (*Plan, FmtResult, error) {
 	const operation = "fmt"
 	p, err := openPlanner(ctx, operation, root)
@@ -142,7 +264,11 @@ func PlanFmt(ctx context.Context, root string, options FmtOptions) (*Plan, FmtRe
 		if err != nil {
 			return nil, FmtResult{}, err
 		}
-		if !changed {
+		content, listingChanged, err := p.planRoutineListing(directory, logicalPath, content)
+		if err != nil {
+			return nil, FmtResult{}, err
+		}
+		if !changed && !listingChanged {
 			continue
 		}
 		before := p.plan.captures[logicalPath]
@@ -160,7 +286,7 @@ func PlanFmt(ctx context.Context, root string, options FmtOptions) (*Plan, FmtRe
 }
 
 // Fmt plans and, unless --check or --dry-run semantics were requested,
-// publishes catalog-only updates.
+// publishes generated-region updates.
 func Fmt(ctx context.Context, root string, options FmtOptions) (FmtResult, error) {
 	plan, result, err := PlanFmt(ctx, root, options)
 	if err != nil {

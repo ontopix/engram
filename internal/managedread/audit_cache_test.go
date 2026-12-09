@@ -329,8 +329,45 @@ func TestAcceptedAuditRuleSetIdentityMatchesNormativeSources(t *testing.T) {
 	}
 	wantIdentity := "core/v1@" + acceptedAuditCoreRevision + "@sha256:" + acceptedAuditCoreSHA256 +
 		";annex-git/v1@" + acceptedAuditGitRevision + "@sha256:" + acceptedAuditGitSHA256 +
-		";annex-routines/v1@" + acceptedAuditRoutinesRevision + "@sha256:" + acceptedAuditRoutinesSHA256
+		";annex-routines/v2@" + acceptedAuditRoutinesRevision + "@sha256:" + acceptedAuditRoutinesSHA256
 	if acceptedAuditRuleSetIdentity != wantIdentity {
 		t.Fatalf("accepted audit rule-set identity = %q, want %q", acceptedAuditRuleSetIdentity, wantIdentity)
+	}
+}
+
+func TestCloneCheckerSnapshotDoesNotAliasRoutines(t *testing.T) {
+	state := "cursor"
+	source := &checker.Snapshot{
+		Tree: &snapshot.Tree{
+			Routines: []snapshot.Routine{{
+				Path: ".engram/routines/sweep", Declared: true, LayoutValid: true,
+				Directories: []string{".engram/routines/sweep", ".engram/routines/sweep/scripts"},
+			}},
+		},
+		Routines: []*checker.Routine{{
+			Path: ".engram/routines/sweep", Declaration: ".engram/routines/sweep/ROUTINE.md", Scope: ".",
+			Name: "sweep", Description: "Sweeps the store.", Cron: "0 3 * * *", State: &state, Listable: true,
+		}},
+	}
+	clone := cloneCheckerSnapshot(source)
+	if !reflect.DeepEqual(clone.Routines, source.Routines) || !reflect.DeepEqual(clone.Tree.Routines, source.Tree.Routines) {
+		t.Fatalf("clone = %#v / %#v", clone.Routines[0], clone.Tree.Routines)
+	}
+
+	clone.Routines[0].Name = "caller mutation"
+	*clone.Routines[0].State = "caller mutation"
+	clone.Routines[0] = nil
+	clone.Tree.Routines[0].Directories[1] = "caller mutation"
+	clone.Tree.Routines[0].LayoutValid = false
+	if source.Routines[0] == nil || source.Routines[0].Name != "sweep" || *source.Routines[0].State != "cursor" {
+		t.Fatalf("caller mutation reached the cached routine: %#v", source.Routines[0])
+	}
+	if got := source.Tree.Routines[0]; !got.LayoutValid || got.Directories[1] != ".engram/routines/sweep/scripts" {
+		t.Fatalf("caller mutation reached the cached routine tree: %#v", got)
+	}
+
+	// A snapshot without routines keeps exactly what it had.
+	if empty := cloneCheckerSnapshot(&checker.Snapshot{Tree: &snapshot.Tree{}}); empty.Routines != nil || empty.Tree.Routines != nil {
+		t.Fatalf("empty clone = %#v / %#v", empty.Routines, empty.Tree.Routines)
 	}
 }

@@ -19,6 +19,35 @@ type Snapshot struct {
 	Records    map[string]*Record
 	Schemas    map[string]*Schema
 	Maps       map[string]*Map
+	// Routines holds every traversed routine directory, ordered by the UTF-8
+	// bytes of its path.
+	Routines []*Routine
+	// RetiredRoutines holds the logical path of every retired declaration, a
+	// direct regular `<slug>.md` of a `.engram/routines` directory, ordered
+	// by its UTF-8 bytes. None is a routine.
+	RetiredRoutines []string
+}
+
+// Routine is one traversed routine directory. Name, Description, Cron, and
+// State are set only when Listable is true.
+type Routine struct {
+	// Path is the complete logical path of the routine directory.
+	Path string
+	// Declaration is the logical path at which its ROUTINE.md is required.
+	Declaration string
+	// Scope is the content directory whose `.engram/routines` declares it.
+	Scope       string
+	Name        string
+	Description string
+	Cron        string
+	State       *string
+	// Listable follows the routine declarations annex §8: the directory
+	// satisfies the layout rules and its declaration is valid.
+	Listable bool
+	// Undetermined reports that the directory satisfies the layout rules but
+	// its declaration cannot be decoded (E108), so whether the routine is
+	// listable cannot be determined. Such a routine is never Listable.
+	Undetermined bool
 }
 
 type Record struct {

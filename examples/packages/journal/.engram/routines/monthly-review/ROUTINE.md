@@ -1,5 +1,7 @@
 ---
-engram: routine/v1
+engram: routine/v2
+name: monthly-review
+description: "Assesses the previous fully closed calendar month from the accepted daily records."
 cron: "30 20 1 * *"
 ---
 # Monthly activity review

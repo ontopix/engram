@@ -133,6 +133,8 @@ func TestExecutableRealCommandSurface(t *testing.T) {
 		[]string{"--store", store, "schema", "show", "note@v1", "--format", "json"}, "content", "schema")
 	run("check", "ok", 0,
 		[]string{"--store", store, "check", "--accepted", "--format", "json"}, "findings", "status", "target")
+	run("routines", "ok", 0,
+		[]string{"--store", store, "routines", "--format", "json"}, "routines", "unlistable", "retired")
 	run("log", "ok", 0,
 		[]string{"--store", store, "log", "-n", "1", "--format", "json"}, "commits")
 	run("doctor", "ok", 0,

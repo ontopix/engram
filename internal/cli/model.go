@@ -20,6 +20,7 @@ const (
 	CommandLog                    CommandName = "log"
 	CommandAdd                    CommandName = "add"
 	CommandCheck                  CommandName = "check"
+	CommandRoutines               CommandName = "routines"
 	CommandFmt                    CommandName = "fmt"
 	CommandNew                    CommandName = "new"
 	CommandMove                   CommandName = "mv"
@@ -136,7 +137,7 @@ func DefaultModel() *Model {
 		},
 		HelpCategories: []HelpCategorySpec{
 			{Title: "Create, obtain, and connect stores", Commands: []string{"init", "clone", "attach", "detach", "setup", "config"}},
-			{Title: "Inspect state", Commands: []string{"status", "diff", "log", "check"}},
+			{Title: "Inspect state", Commands: []string{"status", "diff", "log", "check", "routines"}},
 			{Title: "Work on the current draft", Commands: []string{"add", "fmt", "new", "mv", "schema"}},
 			{Title: "Accept and undo changes", Commands: []string{"commit", "revert"}},
 			{Title: "Manage hooks and trust", Commands: []string{"hooks"}},
@@ -166,7 +167,8 @@ func DefaultModel() *Model {
 			{Name: CommandLog, Path: []string{"log"}, Usage: "engram log [-n COUNT] [--oneline]", Summary: "Show accepted store history", Positionals: positionals(0, 0), Options: []OptionSpec{value("count", "COUNT", "-n"), flag("oneline", "--oneline")}, Store: StoreAllowed, Validate: validateLog},
 			{Name: CommandAdd, Path: []string{"add"}, Usage: "engram add PATH...\nengram add --all", Summary: "Add working draft changes to the initial candidate", Positionals: positionals(0, -1, "PATH"), Options: []OptionSpec{flag("all", "--all")}, Store: StoreAllowed, Validate: validateAdd},
 			{Name: CommandCheck, Path: []string{"check"}, Usage: "engram check [PATH]\nengram check --accepted\nengram check --history\nengram check --staged\nengram check --base BASE --candidate CANDIDATE", Summary: "Validate a snapshot, candidate, or transition", Positionals: positionals(0, 1, "PATH"), Options: []OptionSpec{flag("accepted", "--accepted"), flag("history", "--history"), flag("staged", "--staged"), value("base", "BASE", "--base"), value("candidate", "CANDIDATE", "--candidate")}, Store: StoreConditional, Validate: validateCheck},
-			{Name: CommandFmt, Path: []string{"fmt"}, Usage: "engram fmt [PATH...] [--check] [--dry-run]", Summary: "Regenerate catalog marker regions", Positionals: positionals(0, -1, "PATH"), Options: []OptionSpec{flag("check", "--check"), dryRun}, Store: StoreAllowed},
+			{Name: CommandRoutines, Path: []string{"routines"}, Usage: "engram routines", Summary: "List the routines a store declares", Positionals: positionals(0, 0), Store: StoreAllowed},
+			{Name: CommandFmt, Path: []string{"fmt"}, Usage: "engram fmt [PATH...] [--check] [--dry-run]", Summary: "Regenerate catalog and routine listing regions", Positionals: positionals(0, -1, "PATH"), Options: []OptionSpec{flag("check", "--check"), dryRun}, Store: StoreAllowed},
 			{Name: CommandNew, Path: []string{"new"}, Usage: "engram new TYPE_REF PATH --description TEXT [--fields FILE] [--body FILE|-] [--title TEXT] [--dry-run]", Summary: "Create one typed record and update its catalog", Positionals: positionals(2, 2, "TYPE_REF", "PATH"), Options: []OptionSpec{value("description", "TEXT", "--description"), value("fields", "FILE", "--fields"), value("body", "FILE|-", "--body"), value("title", "TEXT", "--title"), dryRun}, Store: StoreAllowed, Validate: validateNew},
 			{Name: CommandMove, Path: []string{"mv"}, Usage: "engram mv FROM TO [--dry-run]", Summary: "Move one record and preserve link meaning", Positionals: positionals(2, 2, "FROM", "TO"), Options: []OptionSpec{dryRun}, Store: StoreAllowed},
 			{Name: CommandSchemaInventory, Path: []string{"schema", "inventory"}, Usage: "engram schema inventory", Summary: "List schemas bundled with the CLI", Positionals: positionals(0, 0), Store: StoreForbidden},

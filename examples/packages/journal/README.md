@@ -335,8 +335,16 @@ collections retain their own schemas outside this package.
 
 ## Routines and changes
 
-The procedures are `.engram/routines/daily-journal.md`, `weekly-review.md` and
-`monthly-review.md`, relative to this directory. Their UTC crons are authoritative;
+This directory declares three routines:
+
+<!-- engram:routines -->
+- daily-journal — `0 20 * * *` UTC — Consolidates the day's evidence from the authorized sources into one daily journal log.
+- monthly-review — `30 20 1 * *` UTC — Assesses the previous fully closed calendar month from the accepted daily records.
+- weekly-review — `15 20 * * 1` UTC — Assesses the most recent fully closed ISO week from the accepted daily records.
+<!-- /engram:routines -->
+
+Each is a directory under `.engram/routines/`, relative to this directory, whose
+declaration is its `ROUTINE.md`. Their UTC crons are authoritative;
 the host's scheduler derives its triggers from them. Review these default UTC schedules
 against the configured local calendar before activation. Change a schedule in its
 routine declaration, then regenerate the host's trigger. Period boundaries remain

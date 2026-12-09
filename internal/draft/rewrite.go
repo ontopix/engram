@@ -25,8 +25,47 @@ type byteReplacement struct {
 	value []byte
 }
 
-func rewriteMoveDocument(sourcePath, finalPath string, source []byte, recordFrontmatter bool, from, to string) ([]byte, bool, error) {
+// moveLayout says where the links of one Markdown-bearing file are.
+type moveLayout uint8
+
+const (
+	// moveRecord is a frontmatter-bearing record: links occur in its body
+	// and as wikilinks in its frontmatter strings.
+	moveRecord moveLayout = iota
+	// moveFramed is any other frontmatter-bearing document, a map, a schema,
+	// or a routine declaration: links occur in its body only.
+	moveFramed
+	// moveBare is a routine support document: it has no frontmatter and its
+	// complete bytes are its Markdown body.
+	moveBare
+)
+
+// moveSource is one parsed link-bearing file. Markdown spans are relative to
+// body, which starts at bodyStart in the complete source.
+type moveSource struct {
+	markdown  markdownprofile.Document
+	body      []byte
+	bodyStart int
+	// framed is nil for a bare document.
+	framed *documentprofile.Document
+}
+
+func parseMoveSource(source []byte, layout moveLayout) (moveSource, error) {
+	if layout == moveBare {
+		if err := documentprofile.ValidateText(source); err != nil {
+			return moveSource{}, err
+		}
+		return moveSource{markdown: markdownprofile.Parse(source), body: source}, nil
+	}
 	document, err := documentprofile.Parse(source)
+	if err != nil {
+		return moveSource{}, err
+	}
+	return moveSource{markdown: document.Markdown, body: document.BodyBytes(), bodyStart: document.Body.Start, framed: document}, nil
+}
+
+func rewriteMoveDocument(sourcePath, finalPath string, source []byte, layout moveLayout, from, to string) ([]byte, bool, error) {
+	document, err := parseMoveSource(source, layout)
 	if err != nil {
 		return nil, false, fmt.Errorf("parse document while locating inbound links: %w", err)
 	}
@@ -34,23 +73,23 @@ func rewriteMoveDocument(sourcePath, finalPath string, source []byte, recordFron
 	toTarget := strings.TrimSuffix(to, ".md")
 	var replacements []byteReplacement
 
-	for _, occurrence := range document.Markdown.Wikilinks {
+	for _, occurrence := range document.markdown.Wikilinks {
 		link, parseErr := documentprofile.ParseWikilink(occurrence.Raw)
 		if parseErr != nil || link.Target != fromTarget {
 			continue
 		}
-		span, ok := document.SourceSpan(occurrence.Span)
-		if !ok {
+		if occurrence.Span.Start < 0 || occurrence.Span.End < occurrence.Span.Start || occurrence.Span.End > len(document.body) {
 			return nil, false, errors.New("wikilink source span is unavailable")
 		}
+		start := document.bodyStart + occurrence.Span.Start + 2
 		replacements = append(replacements, byteReplacement{
-			start: span.Start + 2, end: span.Start + 2 + len(fromTarget), value: []byte(toTarget),
+			start: start, end: start + len(fromTarget), value: []byte(toTarget),
 		})
 	}
 
-	if recordFrontmatter {
-		frontmatter := document.FrontmatterBytes()
-		for _, occurrence := range documentprofile.YAMLWikilinks(document.YAML.Root) {
+	if layout == moveRecord {
+		frontmatter := document.framed.FrontmatterBytes()
+		for _, occurrence := range documentprofile.YAMLWikilinks(document.framed.YAML.Root) {
 			if occurrence.Err != nil || occurrence.Link.Target != fromTarget {
 				continue
 			}
@@ -59,20 +98,20 @@ func rewriteMoveDocument(sourcePath, finalPath string, source []byte, recordFron
 				return nil, false, fmt.Errorf("frontmatter %s: %w", occurrence.Pointer, locateErr)
 			}
 			replacements = append(replacements, byteReplacement{
-				start: document.Frontmatter.Start + replacement.start,
-				end:   document.Frontmatter.Start + replacement.end,
+				start: document.framed.Frontmatter.Start + replacement.start,
+				end:   document.framed.Frontmatter.Start + replacement.end,
 				value: replacement.value,
 			})
 		}
 	}
 
-	markdownEdits, err := markdownMoveReplacements(document.BodyBytes(), sourcePath, finalPath, from, to)
+	markdownEdits, err := markdownMoveReplacements(document.body, sourcePath, finalPath, from, to)
 	if err != nil {
 		return nil, false, err
 	}
 	for _, edit := range markdownEdits {
-		edit.start += document.Body.Start
-		edit.end += document.Body.Start
+		edit.start += document.bodyStart
+		edit.end += document.bodyStart
 		replacements = append(replacements, edit)
 	}
 	if len(replacements) == 0 {
@@ -82,21 +121,21 @@ func rewriteMoveDocument(sourcePath, finalPath string, source []byte, recordFron
 	if err != nil {
 		return nil, false, err
 	}
-	parsed, err := documentprofile.Parse(result)
+	parsed, err := parseMoveSource(result, layout)
 	if err != nil {
 		return nil, false, fmt.Errorf("rewritten document is not parseable: %w", err)
 	}
-	if err := verifyMarkdownMove(document.Markdown, parsed.Markdown, sourcePath, finalPath, from, to); err != nil {
+	if err := verifyMarkdownMove(document.markdown, parsed.markdown, sourcePath, finalPath, from, to); err != nil {
 		return nil, false, err
 	}
-	for _, occurrence := range parsed.Markdown.Wikilinks {
+	for _, occurrence := range parsed.markdown.Wikilinks {
 		link, parseErr := documentprofile.ParseWikilink(occurrence.Raw)
 		if parseErr == nil && link.Target == fromTarget {
 			return nil, false, errors.New("unsupported or ambiguous body wikilink presentation")
 		}
 	}
-	if recordFrontmatter {
-		for _, occurrence := range documentprofile.YAMLWikilinks(parsed.YAML.Root) {
+	if layout == moveRecord {
+		for _, occurrence := range documentprofile.YAMLWikilinks(parsed.framed.YAML.Root) {
 			if occurrence.Err == nil && occurrence.Link.Target == fromTarget {
 				return nil, false, errors.New("unsupported or ambiguous frontmatter wikilink presentation")
 			}

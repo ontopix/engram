@@ -9,17 +9,17 @@ import (
 )
 
 var (
-	CLIVersion    = "1.0.0-rc.7"
+	CLIVersion    = "1.0.0-rc.8"
 	BuildRevision = ""
 )
 
 const (
-	coreRevision     = "2026-11-11"
-	coreSHA256       = "2e41e89da5f17e56039be77b9b344b95e6ed6b9a1c6432f0514d49044bf72496"
+	coreRevision     = "2026-12-09"
+	coreSHA256       = "bfdd275701a5b8a0ee3d7216001aefd1b9bc5453ff9646f85723baa8e9195ea9"
 	gitRevision      = "2026-11-11"
 	gitSHA256        = "ae33d291978acf77ce7c6e72d8b9ffe3bccd19a3abb24837b00f56d1d905ee94"
-	routinesRevision = "2026-12-08"
-	routinesSHA256   = "40db4b3942ef6c22846e6ea7600d46ee4e45aeaf1a845403ca122667750d83d7"
+	routinesRevision = "2026-12-09"
+	routinesSHA256   = "f10f166d811c7a0c5ca126963c7bef105f008e1c2d22cfaf09fa7695b674a641"
 )
 
 type Specification struct {
@@ -94,7 +94,7 @@ func (p Provider) Info(ctx context.Context) Info {
 		AnnexVersions: []Specification{{
 			ID: "git", Version: "v1", Revision: gitRevision, SHA256: gitSHA256,
 		}, {
-			ID: "routines", Version: "v1", Revision: routinesRevision, SHA256: routinesSHA256,
+			ID: "routines", Version: "v2", Revision: routinesRevision, SHA256: routinesSHA256,
 		}},
 		Git: git,
 		Build: Build{

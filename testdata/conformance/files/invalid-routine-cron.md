@@ -1,5 +1,7 @@
 ---
-engram: routine/v1
+engram: routine/v2
+name: invalid-cron
+description: "Violates the closed day-of-month and day-of-week profile."
 cron: "0 0 1 * 1"
 ---
 

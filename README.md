@@ -21,7 +21,8 @@ its links, and its directory maps cannot be accepted as a partial update.
 > currently identifies itself as `1.0.0-rc.2`, but interfaces may still change
 > before `v1.0.0`. See the [changelog](CHANGELOG.md) for the accepted-state
 > retrieval and unattended capture improvements. The reference CLI validates
-> routine declarations' static format, but does not bind or execute routines.
+> and lists routines, each a directory with a `ROUTINE.md` declaration, but does
+> not bind or execute them.
 
 ## Start here
 
@@ -200,7 +201,7 @@ The CLI groups commands by the job they perform:
 | Workflow | Commands |
 |---|---|
 | Create, obtain, and connect stores | `init`, `clone`, `attach`, `detach`, `setup`, `config` |
-| Inspect state | `status`, `diff`, `log`, `check` |
+| Inspect state | `status`, `diff`, `log`, `check`, `routines` |
 | Work on the current draft | `add`, `fmt`, `new`, `mv`, `schema` |
 | Accept and undo changes | `commit`, `revert` |
 | Manage hooks and trust | `hooks` |
@@ -294,7 +295,7 @@ Start with the document that matches what you are trying to do:
 |---|---|
 | [Core specification](docs/spec/README.md) | Normative snapshot format, validation, transitions, and Agent Protocol |
 | [Managed Git annex](docs/spec/annex-git.md) | Normative accepted-history, transaction, synchronization, and recovery semantics |
-| [Routine declarations annex](docs/spec/annex-routines.md) | Normative portable scheduled-routine declarations and execution boundary |
+| [Routine declarations annex](docs/spec/annex-routines.md) | Normative portable scheduled-routine directories, their declarations, and the execution boundary |
 | [CLI contract](docs/cli/README.md) | Complete reference command grammar, output, exit status, and JSON protocol |
 | [Operator guide](docs/operator-guide.md) | Installation, trust, synchronization, recovery, backup, and upgrades |
 | [Rationale](docs/rationale.md) | Design reasoning, tradeoffs, and deliberate boundaries |
@@ -304,7 +305,7 @@ Start with the document that matches what you are trying to do:
 | [Examples index](examples/README.md) | What each bundled example demonstrates and where to start |
 | [Minimal example](examples/minimal/README.md) | A small conforming portable snapshot |
 | [Schema versions](examples/schema-versions/README.md) | Three journal contracts coexisting without rewriting old records |
-| [Journal example](examples/journal/README.md) | Daily evidence, linked weekly and monthly reviews, and a routine declaration |
+| [Journal example](examples/journal/README.md) | Daily evidence, linked weekly and monthly reviews, and a routine directory |
 | [Memory packages](examples/packages/README.md) | Reusable journal, project, and people packages to copy into a store |
 | [Agent integrations](examples/integrations/README.md) | Copyable runtime attachment, skill, retrieval, and write workflows |
 

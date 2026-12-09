@@ -1039,14 +1039,19 @@
     },
     {
       "id": "routine-valid-declaration",
-      "description": "A direct Markdown declaration with closed UTC cron frontmatter is a valid routine configuration file.",
+      "description": "A routine directory whose ROUTINE.md has the closed frontmatter, a name equal to the directory name, and a description is valid configuration, listed in the routines region of its directory map.",
       "kind": "snapshot",
       "snapshot": {
         "operations": [
           {
             "operation": "write_text",
-            "path": ".engram/routines/daily-journal.md",
+            "path": ".engram/routines/daily-journal/ROUTINE.md",
             "source": "testdata/conformance/files/valid-routine.md"
+          },
+          {
+            "operation": "write_text",
+            "path": "README.md",
+            "source": "testdata/conformance/files/root-readme-routines.md"
           }
         ]
       },
@@ -1056,32 +1061,278 @@
     },
     {
       "id": "routine-invalid-cron",
-      "description": "A cron expression that restricts both day-of-month and day-of-week produces E309 at the declaration.",
+      "description": "A cron expression that restricts both day-of-month and day-of-week produces E309 at the declaration; the routine is not listable, so its directory map carries no routines region.",
       "kind": "snapshot",
       "snapshot": {
         "operations": [
           {
             "operation": "write_text",
-            "path": ".engram/routines/invalid-cron.md",
+            "path": ".engram/routines/invalid-cron/ROUTINE.md",
             "source": "testdata/conformance/files/invalid-routine-cron.md"
           }
         ]
       },
       "expected": {
         "findings": [
-          {"code": "E309", "path": ".engram/routines/invalid-cron.md"}
+          {"code": "E309", "path": ".engram/routines/invalid-cron/ROUTINE.md"}
         ]
       }
     },
     {
       "id": "routine-closed-tree",
-      "description": "A routine tree entry outside the direct lowercase slug Markdown grammar produces E309 at its containing directory.",
+      "description": "A direct entry of a routines directory whose name is neither a slug nor a slug followed by .md, including a symbolic link with such a name, produces one E309 at the routines directory and is pruned before its kind is inspected.",
       "kind": "snapshot",
       "snapshot": {
         "operations": [
           {
             "operation": "write_text",
-            "path": ".engram/routines/Bad.md",
+            "path": ".engram/routines/daily-journal/ROUTINE.md",
+            "source": "testdata/conformance/files/valid-routine.md"
+          },
+          {
+            "operation": "write_text",
+            "path": "README.md",
+            "source": "testdata/conformance/files/root-readme-routines.md"
+          },
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/weekly-review.txt",
+            "source": "testdata/conformance/files/routine-retired-marker.md"
+          },
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/Bad_Slug/ROUTINE.md",
+            "source": "testdata/conformance/files/valid-routine.md"
+          },
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/Bad_Slug.md",
+            "source": "testdata/conformance/files/routine-retired-marker.md"
+          },
+          {
+            "operation": "write_symlink",
+            "path": ".engram/routines/Linked.md",
+            "target": "daily-journal"
+          }
+        ]
+      },
+      "expected": {
+        "findings": [
+          {"code": "E309", "path": ".engram/routines"}
+        ],
+        "not_findings": [
+          "E103",
+          "W905"
+        ]
+      }
+    },
+    {
+      "id": "routine-symbolic-link",
+      "description": "A validly named symbolic link below a routines directory, including one named as a retired declaration, produces E103 at its own path, as in any traversed configuration path, and is never followed; a link below a routine directory makes that routine not listable.",
+      "kind": "snapshot",
+      "snapshot": {
+        "operations": [
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/daily-journal/ROUTINE.md",
+            "source": "testdata/conformance/files/valid-routine.md"
+          },
+          {
+            "operation": "write_symlink",
+            "path": ".engram/routines/daily-journal/scripts/linked.sh",
+            "target": "collect.sh"
+          },
+          {
+            "operation": "write_symlink",
+            "path": ".engram/routines/linked",
+            "target": "daily-journal"
+          },
+          {
+            "operation": "write_symlink",
+            "path": ".engram/routines/weekly-review.md",
+            "target": "daily-journal/ROUTINE.md"
+          }
+        ]
+      },
+      "expected": {
+        "findings": [
+          {"code": "E103", "path": ".engram/routines/daily-journal/scripts/linked.sh"},
+          {"code": "E103", "path": ".engram/routines/linked"},
+          {"code": "E103", "path": ".engram/routines/weekly-review.md"}
+        ],
+        "not_findings": [
+          "E309",
+          "E406",
+          "W905"
+        ]
+      }
+    },
+    {
+      "id": "routine-case-fold-collision",
+      "description": "Entries of one directory below a routine directory that collide under case folding produce E309 at that directory and are pruned before their kind is inspected, so a symbolic link among them adds no E103.",
+      "kind": "snapshot",
+      "snapshot": {
+        "operations": [
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/daily-journal/ROUTINE.md",
+            "source": "testdata/conformance/files/valid-routine.md"
+          },
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/daily-journal/assets/STRASSE.txt",
+            "source": "testdata/conformance/files/valid-hook.sh"
+          },
+          {
+            "operation": "write_symlink",
+            "path": ".engram/routines/daily-journal/assets/straße.txt",
+            "target": "STRASSE.txt"
+          }
+        ]
+      },
+      "expected": {
+        "findings": [
+          {"code": "E309", "path": ".engram/routines/daily-journal/assets"}
+        ],
+        "not_findings": [
+          "E103",
+          "E106"
+        ]
+      }
+    },
+    {
+      "id": "routine-retired-declaration",
+      "description": "A direct regular file of a routines directory named by a slug followed by .md is a retired declaration: it produces the advisory W905 at its own path, is not a routine, and requires no routines region.",
+      "kind": "snapshot",
+      "snapshot": {
+        "operations": [
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/weekly-review.md",
+            "source": "testdata/conformance/files/routine-retired-marker.md"
+          }
+        ]
+      },
+      "expected": {
+        "findings": [
+          {"code": "W905", "path": ".engram/routines/weekly-review.md"}
+        ],
+        "not_findings": [
+          "E309",
+          "E406"
+        ]
+      }
+    },
+    {
+      "id": "routine-retired-beside-directories",
+      "description": "Retired declarations beside routine directories, one of them with the slug of a routine directory, each produce W905 and change neither the routines nor the routines region of their directory.",
+      "kind": "snapshot",
+      "snapshot": {
+        "operations": [
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/daily-journal/ROUTINE.md",
+            "source": "testdata/conformance/files/valid-routine.md"
+          },
+          {
+            "operation": "write_text",
+            "path": "README.md",
+            "source": "testdata/conformance/files/root-readme-routines.md"
+          },
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/daily-journal.md",
+            "source": "testdata/conformance/files/routine-retired-marker.md"
+          },
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/weekly-review.md",
+            "source": "testdata/conformance/files/routine-retired-marker.md"
+          },
+          {
+            "operation": "write_text",
+            "path": "topics/.engram/routines/weekly-review.md",
+            "source": "testdata/conformance/files/routine-retired-marker.md"
+          }
+        ]
+      },
+      "expected": {
+        "findings": [
+          {"code": "W905", "path": ".engram/routines/daily-journal.md"},
+          {"code": "W905", "path": ".engram/routines/weekly-review.md"},
+          {"code": "W905", "path": "topics/.engram/routines/weekly-review.md"}
+        ],
+        "not_findings": [
+          "E309",
+          "E406"
+        ]
+      }
+    },
+    {
+      "id": "routine-retired-listing-unexpected",
+      "description": "A directory that holds only retired declarations declares no listable routine, so a routines region in its map produces E406.",
+      "kind": "snapshot",
+      "snapshot": {
+        "operations": [
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/daily-journal.md",
+            "source": "testdata/conformance/files/valid-routine.md"
+          },
+          {
+            "operation": "write_text",
+            "path": "README.md",
+            "source": "testdata/conformance/files/root-readme-routines.md"
+          }
+        ]
+      },
+      "expected": {
+        "findings": [
+          {"code": "W905", "path": ".engram/routines/daily-journal.md"},
+          {"code": "E406", "path": "README.md"}
+        ],
+        "not_findings": [
+          "E309"
+        ]
+      }
+    },
+    {
+      "id": "routine-retired-undecodable",
+      "description": "A retired declaration is never opened or decoded: bytes that are not UTF-8, use CRLF, and hold an invalid frontmatter and cron produce nothing but W905.",
+      "kind": "snapshot",
+      "snapshot": {
+        "operations": [
+          {
+            "operation": "write_base64",
+            "path": ".engram/routines/weekly-review.md",
+            "content": "//4tLS0NCmVuZ3JhbTogcm91dGluZS92MQ0KY3JvbjogIjYxIDIgKiAqICoiDQp1bmtub3duOiBbDQotLS0NCg=="
+          }
+        ]
+      },
+      "expected": {
+        "findings": [
+          {"code": "W905", "path": ".engram/routines/weekly-review.md"}
+        ],
+        "not_findings": [
+          "E108",
+          "E309"
+        ]
+      }
+    },
+    {
+      "id": "routine-retired-wrong-kind",
+      "description": "A name of the form of a retired declaration is admitted only for a regular file, and a slug only for a real directory: a directory named by a slug followed by .md and a regular file named by a slug each produce E309 at the routines directory and are pruned.",
+      "kind": "snapshot",
+      "snapshot": {
+        "operations": [
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/weekly-review.md/ROUTINE.md",
+            "source": "testdata/conformance/files/valid-routine.md"
+          },
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/daily-journal",
             "source": "testdata/conformance/files/valid-routine.md"
           }
         ]
@@ -1089,24 +1340,113 @@
       "expected": {
         "findings": [
           {"code": "E309", "path": ".engram/routines"}
+        ],
+        "not_findings": [
+          "E108",
+          "W905"
         ]
       }
     },
     {
-      "id": "routine-valid-state",
-      "description": "A routine declaration may name its execution state; the name need not equal the filename, and an equally named declaration elsewhere that declares no state does not collide.",
+      "id": "routine-retired-state-ignored",
+      "description": "The state name written in a retired declaration is not a declared state: two retired declarations and a routine may repeat it without E309.",
       "kind": "snapshot",
       "snapshot": {
         "operations": [
           {
             "operation": "write_text",
-            "path": ".engram/routines/daily-journal.md",
+            "path": ".engram/routines/daily-journal/ROUTINE.md",
             "source": "testdata/conformance/files/valid-routine-state.md"
           },
           {
             "operation": "write_text",
-            "path": "topics/.engram/routines/daily-journal.md",
+            "path": "README.md",
+            "source": "testdata/conformance/files/root-readme-routines.md"
+          },
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/daily-capture.md",
+            "source": "testdata/conformance/files/duplicate-routine-state.md"
+          },
+          {
+            "operation": "write_text",
+            "path": "topics/.engram/routines/daily-capture.md",
+            "source": "testdata/conformance/files/duplicate-routine-state.md"
+          }
+        ]
+      },
+      "expected": {
+        "findings": [
+          {"code": "W905", "path": ".engram/routines/daily-capture.md"},
+          {"code": "W905", "path": "topics/.engram/routines/daily-capture.md"}
+        ],
+        "not_findings": [
+          "E309",
+          "E406"
+        ]
+      }
+    },
+    {
+      "id": "routine-retired-conversion",
+      "description": "A base state that holds a retired declaration is a valid changeset base, and one changeset replaces the file by a routine directory with its listing.",
+      "kind": "changeset",
+      "base": {
+        "operations": [
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/daily-journal.md",
+            "source": "testdata/conformance/files/routine-retired-marker.md"
+          }
+        ]
+      },
+      "candidate": {
+        "operations": [
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/daily-journal/ROUTINE.md",
             "source": "testdata/conformance/files/valid-routine.md"
+          },
+          {
+            "operation": "write_text",
+            "path": "README.md",
+            "source": "testdata/conformance/files/root-readme-routines.md"
+          }
+        ]
+      },
+      "expected": {
+        "status": "complete",
+        "findings": [],
+        "not_findings": [
+          "E309",
+          "W905"
+        ]
+      }
+    },
+    {
+      "id": "routine-valid-state",
+      "description": "A routine declaration may name its execution state; the state name need not equal the routine name, and an equally named routine in another directory that declares no state does not collide. Each directory map lists its own routine.",
+      "kind": "snapshot",
+      "snapshot": {
+        "operations": [
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/daily-journal/ROUTINE.md",
+            "source": "testdata/conformance/files/valid-routine-state.md"
+          },
+          {
+            "operation": "write_text",
+            "path": "README.md",
+            "source": "testdata/conformance/files/root-readme-routines.md"
+          },
+          {
+            "operation": "write_text",
+            "path": "topics/.engram/routines/daily-journal/ROUTINE.md",
+            "source": "testdata/conformance/files/valid-routine.md"
+          },
+          {
+            "operation": "write_text",
+            "path": "topics/README.md",
+            "source": "testdata/conformance/files/topics-readme-routines.md"
           }
         ]
       },
@@ -1122,14 +1462,14 @@
         "operations": [
           {
             "operation": "write_text",
-            "path": ".engram/routines/invalid-state.md",
+            "path": ".engram/routines/invalid-state/ROUTINE.md",
             "source": "testdata/conformance/files/invalid-routine-state.md"
           }
         ]
       },
       "expected": {
         "findings": [
-          {"code": "E309", "path": ".engram/routines/invalid-state.md"}
+          {"code": "E309", "path": ".engram/routines/invalid-state/ROUTINE.md"}
         ]
       }
     },
@@ -1141,21 +1481,413 @@
         "operations": [
           {
             "operation": "write_text",
-            "path": ".engram/routines/daily-journal.md",
+            "path": ".engram/routines/daily-journal/ROUTINE.md",
             "source": "testdata/conformance/files/valid-routine-state.md"
           },
           {
             "operation": "write_text",
-            "path": "topics/.engram/routines/daily-capture.md",
-            "source": "testdata/conformance/files/valid-routine-state.md"
+            "path": "topics/.engram/routines/daily-capture/ROUTINE.md",
+            "source": "testdata/conformance/files/duplicate-routine-state.md"
           }
         ]
       },
       "expected": {
         "findings": [
-          {"code": "E309", "path": ".engram/routines/daily-journal.md"},
-          {"code": "E309", "path": "topics/.engram/routines/daily-capture.md"}
+          {"code": "E309", "path": ".engram/routines/daily-journal/ROUTINE.md"},
+          {"code": "E309", "path": "topics/.engram/routines/daily-capture/ROUTINE.md"}
         ]
+      }
+    },
+    {
+      "id": "routine-missing-declaration",
+      "description": "A routine directory without a direct regular file named exactly ROUTINE.md produces E309 at the routine directory, whatever else it holds.",
+      "kind": "snapshot",
+      "snapshot": {
+        "operations": [
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/daily-journal/routine.md",
+            "source": "testdata/conformance/files/valid-routine.md"
+          },
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/weekly-review/references/ROUTINE.md",
+            "source": "testdata/conformance/files/valid-routine.md"
+          }
+        ]
+      },
+      "expected": {
+        "findings": [
+          {"code": "E309", "path": ".engram/routines/daily-journal"},
+          {"code": "E309", "path": ".engram/routines/weekly-review"}
+        ]
+      }
+    },
+    {
+      "id": "routine-declaration-fields",
+      "description": "A retired format marker, a name other than the directory name, a missing or invalid description, a field outside the closed set, and an empty instructions body each produce E309 at the declaration.",
+      "kind": "snapshot",
+      "snapshot": {
+        "operations": [
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/empty-body/ROUTINE.md",
+            "source": "testdata/conformance/files/routine-empty-body.md"
+          },
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/invalid-description/ROUTINE.md",
+            "source": "testdata/conformance/files/routine-invalid-description.md"
+          },
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/missing-description/ROUTINE.md",
+            "source": "testdata/conformance/files/routine-missing-description.md"
+          },
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/name-mismatch/ROUTINE.md",
+            "source": "testdata/conformance/files/routine-name-mismatch.md"
+          },
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/retired-marker/ROUTINE.md",
+            "source": "testdata/conformance/files/routine-retired-marker.md"
+          },
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/unknown-field/ROUTINE.md",
+            "source": "testdata/conformance/files/routine-unknown-field.md"
+          }
+        ]
+      },
+      "expected": {
+        "findings": [
+          {"code": "E309", "path": ".engram/routines/empty-body/ROUTINE.md"},
+          {"code": "E309", "path": ".engram/routines/invalid-description/ROUTINE.md"},
+          {"code": "E309", "path": ".engram/routines/missing-description/ROUTINE.md"},
+          {"code": "E309", "path": ".engram/routines/name-mismatch/ROUTINE.md"},
+          {"code": "E309", "path": ".engram/routines/retired-marker/ROUTINE.md"},
+          {"code": "E309", "path": ".engram/routines/unknown-field/ROUTINE.md"}
+        ]
+      }
+    },
+    {
+      "id": "routine-support-files",
+      "description": "Support files at any depth are admitted beside the declaration. Routine Markdown links resolve inside the routine directory and to records; an opaque support file is neither decoded nor searched for links.",
+      "kind": "snapshot",
+      "snapshot": {
+        "operations": [
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/daily-journal/ROUTINE.md",
+            "source": "testdata/conformance/files/routine-with-support.md"
+          },
+          {
+            "operation": "write_text",
+            "path": "README.md",
+            "source": "testdata/conformance/files/root-readme-routines.md"
+          },
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/daily-journal/references/coverage.md",
+            "source": "testdata/conformance/files/routine-support-document.md"
+          },
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/daily-journal/scripts/collect.sh",
+            "source": "testdata/conformance/files/valid-hook.sh"
+          },
+          {
+            "operation": "write_base64",
+            "path": ".engram/routines/daily-journal/assets/data.bin",
+            "content": "//4AAYAgbm90IHRleHQ="
+          },
+          {
+            "operation": "write_base64",
+            "path": ".engram/routines/daily-journal/assets/deep/template.txt",
+            "content": "W1t0b3BpY3MvbWlzc2luZy1yZWNvcmRdXQ0KW2dvbmVdKG1pc3NpbmcubWQpDQo="
+          }
+        ]
+      },
+      "expected": {
+        "findings": []
+      }
+    },
+    {
+      "id": "routine-invalid-support-entry",
+      "description": "A dot-prefixed entry or a name that violates the content-entry name rules below a routine directory produces E309 at its containing directory and is pruned, whatever its kind; the routine is then not listable.",
+      "kind": "snapshot",
+      "snapshot": {
+        "operations": [
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/daily-journal/ROUTINE.md",
+            "source": "testdata/conformance/files/valid-routine.md"
+          },
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/daily-journal/.hidden",
+            "source": "testdata/conformance/files/valid-hook.sh"
+          },
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/daily-journal/references/two words.md",
+            "source": "testdata/conformance/files/link-target.md"
+          },
+          {
+            "operation": "write_symlink",
+            "path": ".engram/routines/daily-journal/scripts/.linked",
+            "target": "collect.sh"
+          }
+        ]
+      },
+      "expected": {
+        "findings": [
+          {"code": "E309", "path": ".engram/routines/daily-journal"},
+          {"code": "E309", "path": ".engram/routines/daily-journal/references"},
+          {"code": "E309", "path": ".engram/routines/daily-journal/scripts"}
+        ],
+        "not_findings": [
+          "E103",
+          "E107"
+        ]
+      }
+    },
+    {
+      "id": "routine-markdown-links",
+      "description": "Links in routine Markdown are validated like links in a record body: an unresolved wikilink is E401, a destination into another routine directory or any other configuration path is E403, and a missing file of the routine is E404, each at the file that contains it.",
+      "kind": "snapshot",
+      "snapshot": {
+        "operations": [
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/daily-journal/ROUTINE.md",
+            "source": "testdata/conformance/files/routine-links-declaration.md"
+          },
+          {
+            "operation": "write_text",
+            "path": "README.md",
+            "source": "testdata/conformance/files/root-readme-routines.md"
+          },
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/daily-journal/references/notes.md",
+            "source": "testdata/conformance/files/routine-links-document.md"
+          }
+        ]
+      },
+      "expected": {
+        "findings": [
+          {"code": "E401", "path": ".engram/routines/daily-journal/ROUTINE.md"},
+          {"code": "E403", "path": ".engram/routines/daily-journal/references/notes.md"},
+          {"code": "E404", "path": ".engram/routines/daily-journal/references/notes.md"}
+        ]
+      }
+    },
+    {
+      "id": "routine-markdown-text-encoding",
+      "description": "A support file whose name ends in .md is routine Markdown and must be UTF-8 with LF line endings; a violation produces E108 at its path, while an opaque support file with the same bytes produces nothing.",
+      "kind": "snapshot",
+      "snapshot": {
+        "operations": [
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/daily-journal/ROUTINE.md",
+            "source": "testdata/conformance/files/valid-routine.md"
+          },
+          {
+            "operation": "write_text",
+            "path": "README.md",
+            "source": "testdata/conformance/files/root-readme-routines.md"
+          },
+          {
+            "operation": "write_base64",
+            "path": ".engram/routines/daily-journal/references/notes.md",
+            "content": "IyBOb3Rlcw0KDQpTZWUgW1t0b3BpY3MvbWlzc2luZy1yZWNvcmRdXS4NCg=="
+          },
+          {
+            "operation": "write_base64",
+            "path": ".engram/routines/daily-journal/references/notes.txt",
+            "content": "IyBOb3Rlcw0KDQpTZWUgW1t0b3BpY3MvbWlzc2luZy1yZWNvcmRdXS4NCg=="
+          }
+        ]
+      },
+      "expected": {
+        "findings": [
+          {"code": "E108", "path": ".engram/routines/daily-journal/references/notes.md"}
+        ]
+      }
+    },
+    {
+      "id": "routine-undecodable-declaration",
+      "description": "A declaration that violates the text encoding rules produces E108 alone: its fields are unavailable, so neither E309 nor a routines-region finding that depends on them is produced.",
+      "kind": "snapshot",
+      "snapshot": {
+        "operations": [
+          {
+            "operation": "write_base64",
+            "path": ".engram/routines/daily-journal/ROUTINE.md",
+            "content": "LS0tDQplbmdyYW06IHJvdXRpbmUvdjINCm5hbWU6IGRhaWx5LWpvdXJuYWwNCmRlc2NyaXB0aW9uOiAiUHJvcG9zZXMgYSBncm91bmRlZCBkYWlseSBqb3VybmFsIHVwZGF0ZSBmcm9tIHRoZSBhdXRob3JpemVkIHNvdXJjZXMuIg0KY3JvbjogIjE3IDIgKiAqICoiDQotLS0NCg0KIyBEYWlseSBqb3VybmFsDQoNClJldmlldyB0aGUgYXV0aG9yaXplZCBzb3VyY2VzIGFuZCBwcm9wb3NlIGEgZ3JvdW5kZWQgZGFpbHkgam91cm5hbCB1cGRhdGUuDQo="
+          },
+          {
+            "operation": "write_text",
+            "path": "README.md",
+            "source": "testdata/conformance/files/root-readme-routines.md"
+          }
+        ]
+      },
+      "expected": {
+        "findings": [
+          {"code": "E108", "path": ".engram/routines/daily-journal/ROUTINE.md"}
+        ],
+        "not_findings": [
+          "E309",
+          "E406"
+        ]
+      }
+    },
+    {
+      "id": "routine-listing-missing",
+      "description": "A directory map without the routines region, in a directory that declares a listable routine, produces E406 at the map.",
+      "kind": "snapshot",
+      "snapshot": {
+        "operations": [
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/daily-journal/ROUTINE.md",
+            "source": "testdata/conformance/files/valid-routine.md"
+          }
+        ]
+      },
+      "expected": {
+        "findings": [
+          {"code": "E406", "path": "README.md"}
+        ]
+      }
+    },
+    {
+      "id": "routine-listing-stale",
+      "description": "A routines region that is not byte-exact with its regeneration from the declarations produces E406 at the map.",
+      "kind": "snapshot",
+      "snapshot": {
+        "operations": [
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/daily-journal/ROUTINE.md",
+            "source": "testdata/conformance/files/valid-routine.md"
+          },
+          {
+            "operation": "write_text",
+            "path": "README.md",
+            "source": "testdata/conformance/files/root-readme-routines-stale.md"
+          }
+        ]
+      },
+      "expected": {
+        "findings": [
+          {"code": "E406", "path": "README.md"}
+        ]
+      }
+    },
+    {
+      "id": "routine-listing-unexpected",
+      "description": "A routines region in the map of a directory that declares no listable routine produces E406 at the map.",
+      "kind": "snapshot",
+      "snapshot": {
+        "operations": [
+          {
+            "operation": "write_text",
+            "path": "README.md",
+            "source": "testdata/conformance/files/root-readme-routines.md"
+          }
+        ]
+      },
+      "expected": {
+        "findings": [
+          {"code": "E406", "path": "README.md"}
+        ]
+      }
+    },
+    {
+      "id": "routine-listing-duplicated",
+      "description": "A directory map that contains the routines markers more than once produces E406 at the map.",
+      "kind": "snapshot",
+      "snapshot": {
+        "operations": [
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/daily-journal/ROUTINE.md",
+            "source": "testdata/conformance/files/valid-routine.md"
+          },
+          {
+            "operation": "write_text",
+            "path": "README.md",
+            "source": "testdata/conformance/files/root-readme-routines-duplicated.md"
+          }
+        ]
+      },
+      "expected": {
+        "findings": [
+          {"code": "E406", "path": "README.md"}
+        ]
+      }
+    },
+    {
+      "id": "routine-listing-own-directory",
+      "description": "A routine is listed in the map of the directory that declares it, not in another map: the map without the region and the map with a region for no routine each produce E406.",
+      "kind": "snapshot",
+      "snapshot": {
+        "operations": [
+          {
+            "operation": "write_text",
+            "path": "topics/.engram/routines/daily-journal/ROUTINE.md",
+            "source": "testdata/conformance/files/valid-routine.md"
+          },
+          {
+            "operation": "write_text",
+            "path": "README.md",
+            "source": "testdata/conformance/files/root-readme-routines.md"
+          }
+        ]
+      },
+      "expected": {
+        "findings": [
+          {"code": "E406", "path": "README.md"},
+          {"code": "E406", "path": "topics/README.md"}
+        ]
+      }
+    },
+    {
+      "id": "routine-listing-order-and-escape",
+      "description": "Entry lines are ordered by routine directory name over its UTF-8 bytes, carry the cron string unchanged, and apply the catalog-text escape to the description.",
+      "kind": "snapshot",
+      "snapshot": {
+        "operations": [
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/daily-journal/ROUTINE.md",
+            "source": "testdata/conformance/files/valid-routine.md"
+          },
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/sweep-10/ROUTINE.md",
+            "source": "testdata/conformance/files/routine-sweep-10.md"
+          },
+          {
+            "operation": "write_text",
+            "path": ".engram/routines/sweep-2/ROUTINE.md",
+            "source": "testdata/conformance/files/routine-sweep-2.md"
+          },
+          {
+            "operation": "write_text",
+            "path": "README.md",
+            "source": "testdata/conformance/files/root-readme-routines-order.md"
+          }
+        ]
+      },
+      "expected": {
+        "findings": []
       }
     },
     {

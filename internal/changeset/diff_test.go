@@ -10,19 +10,28 @@ import (
 func TestDiffIsByteExactAndOrdered(t *testing.T) {
 	t.Parallel()
 	base := &snapshot.Tree{Files: map[string]snapshot.File{
-		"z.md":                      {Path: "z.md", Data: []byte("same")},
-		"b.md":                      {Path: "b.md", Data: []byte("old")},
-		"d.md":                      {Path: "d.md", Data: []byte("gone")},
-		".engram/routines/daily.md": {Path: ".engram/routines/daily.md", Role: snapshot.RoleRoutine, Data: []byte("old routine")},
+		"z.md":                                   {Path: "z.md", Data: []byte("same")},
+		"b.md":                                   {Path: "b.md", Data: []byte("old")},
+		"d.md":                                   {Path: "d.md", Data: []byte("gone")},
+		".engram/routines/daily/ROUTINE.md":      {Path: ".engram/routines/daily/ROUTINE.md", Role: snapshot.RoleRoutine, Data: []byte("old routine")},
+		".engram/routines/daily/assets/data.bin": {Path: ".engram/routines/daily/assets/data.bin", Role: snapshot.RoleRoutineSupport, Data: []byte{0xff, 0x00}},
+		".engram/routines/daily/notes.md":        {Path: ".engram/routines/daily/notes.md", Role: snapshot.RoleRoutineMarkdown, Data: []byte("same notes")},
+		".engram/routines/daily/scripts/old.sh":  {Path: ".engram/routines/daily/scripts/old.sh", Role: snapshot.RoleRoutineSupport, Data: []byte("old")},
 	}}
 	candidate := &snapshot.Tree{Files: map[string]snapshot.File{
-		"z.md":                      {Path: "z.md", Data: []byte("same")},
-		"b.md":                      {Path: "b.md", Data: []byte("new")},
-		"a.md":                      {Path: "a.md", Data: []byte("added")},
-		".engram/routines/daily.md": {Path: ".engram/routines/daily.md", Role: snapshot.RoleRoutine, Data: []byte("new routine")},
+		"z.md":                                   {Path: "z.md", Data: []byte("same")},
+		"b.md":                                   {Path: "b.md", Data: []byte("new")},
+		"a.md":                                   {Path: "a.md", Data: []byte("added")},
+		".engram/routines/daily/ROUTINE.md":      {Path: ".engram/routines/daily/ROUTINE.md", Role: snapshot.RoleRoutine, Data: []byte("new routine")},
+		".engram/routines/daily/assets/data.bin": {Path: ".engram/routines/daily/assets/data.bin", Role: snapshot.RoleRoutineSupport, Data: []byte{0xff, 0x01}},
+		".engram/routines/daily/notes.md":        {Path: ".engram/routines/daily/notes.md", Role: snapshot.RoleRoutineMarkdown, Data: []byte("same notes")},
+		".engram/routines/daily/scripts/new.sh":  {Path: ".engram/routines/daily/scripts/new.sh", Role: snapshot.RoleRoutineSupport, Data: []byte("new")},
 	}}
 	want := []Change{
-		{Operation: Modified, Path: ".engram/routines/daily.md"},
+		{Operation: Modified, Path: ".engram/routines/daily/ROUTINE.md"},
+		{Operation: Modified, Path: ".engram/routines/daily/assets/data.bin"},
+		{Operation: Added, Path: ".engram/routines/daily/scripts/new.sh"},
+		{Operation: Deleted, Path: ".engram/routines/daily/scripts/old.sh"},
 		{Operation: Added, Path: "a.md"},
 		{Operation: Modified, Path: "b.md"},
 		{Operation: Deleted, Path: "d.md"},
@@ -43,7 +52,9 @@ func TestPreflight(t *testing.T) {
 	if PreflightOK(&snapshot.Tree{Issues: []snapshot.Issue{{Code: "E107", Path: "."}}}) {
 		t.Fatal("boundary issue should fail preflight")
 	}
-	if PreflightOK(&snapshot.Tree{Issues: []snapshot.Issue{{Code: "E309", Path: ".engram/routines"}}}) {
-		t.Fatal("routine-tree layout issue should fail preflight")
+	for _, routinePath := range []string{".engram/routines", ".engram/routines/daily", ".engram/routines/daily/scripts"} {
+		if PreflightOK(&snapshot.Tree{Issues: []snapshot.Issue{{Code: "E309", Path: routinePath}}}) {
+			t.Fatalf("routine-tree layout issue at %s should fail preflight", routinePath)
+		}
 	}
 }

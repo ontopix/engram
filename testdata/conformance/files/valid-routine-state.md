@@ -1,5 +1,7 @@
 ---
-engram: routine/v1
+engram: routine/v2
+name: daily-journal
+description: "Proposes a grounded daily journal update from the authorized sources."
 cron: "17 2 * * *"
 state: journal-capture
 ---

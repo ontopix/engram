@@ -2,6 +2,7 @@ package checker
 
 import (
 	"bytes"
+	"fmt"
 	"path"
 	"sort"
 	"strings"
@@ -61,6 +62,16 @@ func (a *snapshotAnalysis) checkBodiesAndLinks() {
 	for name, definition := range a.schemas {
 		a.checkMarkdownLinks(name, definition.Markdown)
 		for _, occurrence := range definition.Markdown.Wikilinks {
+			a.checkWikilink(name, occurrence.Raw, true)
+		}
+	}
+	// Routine Markdown is validated as a record body is (annex-routines §7).
+	// A wikilink resolves to a record only, so a routine file is never a
+	// target; opaque support files have no entry here and are never read.
+	routineEntries := a.routineEntries()
+	for name, document := range a.routineMarkdown {
+		a.checkRoutineMarkdownLinks(name, document, routineEntries)
+		for _, occurrence := range document.Wikilinks {
 			a.checkWikilink(name, occurrence.Raw, true)
 		}
 	}
@@ -137,16 +148,88 @@ func (a *snapshotAnalysis) checkMarkdownLinks(sourcePath string, document markdo
 		if target == sourcePath {
 			continue
 		}
-		if directoryOnly {
-			if !containsString(a.tree.Directories, target) {
-				a.findings.add("E404", sourcePath, "local directory destination does not exist")
+		a.checkContentDestination(sourcePath, target, directoryOnly)
+	}
+}
+
+// checkContentDestination applies the existence half of core §7.3 to a local
+// destination whose form is already valid.
+func (a *snapshotAnalysis) checkContentDestination(sourcePath, target string, directoryOnly bool) {
+	if directoryOnly {
+		if !containsString(a.tree.Directories, target) {
+			a.findings.add("E404", sourcePath, "local directory destination does not exist")
+		}
+		return
+	}
+	if _, exists := a.tree.Boundaries[target]; !exists && !containsString(a.tree.Directories, target) {
+		a.findings.add("E404", sourcePath, "local Markdown destination does not exist")
+	}
+}
+
+// routineEntries returns the admitted directories of every routine tree. Its
+// files are the routine-role entries of the logical tree.
+func (a *snapshotAnalysis) routineEntries() map[string]struct{} {
+	directories := make(map[string]struct{})
+	for _, routine := range a.tree.Routines {
+		for _, directory := range routine.Directories {
+			directories[directory] = struct{}{}
+		}
+	}
+	return directories
+}
+
+// checkRoutineMarkdownLinks validates the local destinations of one routine
+// Markdown file under annex-routines §7. A destination that resolves inside
+// the document's own routine directory is checked against that routine tree.
+// Any other destination follows core §7.3, under which every segment of the
+// resolved path is a content-entry name: a path into another routine or any
+// other `.engram` directory is therefore an invalid form.
+func (a *snapshotAnalysis) checkRoutineMarkdownLinks(sourcePath string, document markdownprofile.Document, routineDirectories map[string]struct{}) {
+	routineDirectory, _ := routineDirectoryOf(sourcePath)
+	for _, link := range document.Links {
+		target, directoryOnly, external, valid := resolveMarkdownDestination(sourcePath, link.Destination)
+		if external {
+			continue
+		}
+		if !valid {
+			a.findings.add("E403", sourcePath, "invalid local Markdown destination")
+			continue
+		}
+		if target == sourcePath {
+			continue
+		}
+		// "Below" is strict: the routine directory itself is a path inside
+		// `.engram`, which core §7.3 never admits as a destination.
+		if routineDirectory != "" && target != routineDirectory && inScope(routineDirectory, target) {
+			// As for content, a present boundary satisfies existence even
+			// when traversal pruned it: its own finding is the causal one.
+			_, isDirectory := routineDirectories[target]
+			_, present := a.tree.Boundaries[target]
+			if directoryOnly && !isDirectory || !directoryOnly && !present {
+				a.findings.add("E404", sourcePath, "local Markdown destination does not exist in this routine directory")
 			}
 			continue
 		}
-		if _, exists := a.tree.Boundaries[target]; !exists && !containsString(a.tree.Directories, target) {
-			a.findings.add("E404", sourcePath, "local Markdown destination does not exist")
+		if !contentLogicalPath(target) {
+			a.findings.add("E403", sourcePath, "local Markdown destination leaves this routine directory for another configuration path")
+			continue
+		}
+		a.checkContentDestination(sourcePath, target, directoryOnly)
+	}
+}
+
+// contentLogicalPath reports whether every segment of a resolved path is a
+// content-entry name, so the path cannot name anything inside `.engram`.
+func contentLogicalPath(target string) bool {
+	if target == "." {
+		return true
+	}
+	for _, segment := range strings.Split(target, "/") {
+		if !validDestinationName(segment) {
+			return false
 		}
 	}
+	return true
 }
 
 func resolveMarkdownDestination(sourcePath, destination string) (target string, directoryOnly, external, valid bool) {
@@ -277,6 +360,80 @@ func (a *snapshotAnalysis) checkCatalogs() {
 			a.findings.add("E405", name, "catalog region differs from exact regeneration")
 		}
 	}
+}
+
+// checkRoutineListings enforces annex-routines §8: the README of a directory
+// lists its listable routines in one generated region, and carries no such
+// marker when it has none. The README `catalog` value plays no part.
+//
+// A declaration that cannot be decoded (E108) leaves its routine's
+// listability undetermined. Under the core §9.1 evaluability rule the
+// conditions that depend on it are then suppressed: byte-exact regeneration
+// always, and the presence rule unless another routine already decides it.
+func (a *snapshotAnalysis) checkRoutineListings() {
+	listable := make(map[string][]documentprofile.RoutineListingEntry)
+	undetermined := make(map[string]bool)
+	for _, routine := range a.routines {
+		switch {
+		case routine.Listable:
+			listable[routine.Scope] = append(listable[routine.Scope], documentprofile.RoutineListingEntry{
+				Name: routine.Name, Description: routine.Description, Cron: routine.Cron,
+			})
+		case routine.Undetermined:
+			undetermined[routine.Scope] = true
+		}
+	}
+	const markers = "`" + documentprofile.RoutinesOpenMarker + "` and `" + documentprofile.RoutinesCloseMarker + "`"
+	for _, name := range sortedMapNames(a.maps) {
+		directoryMap := a.maps[name]
+		directory := path.Dir(name)
+		detection := documentprofile.DetectRoutineListing(directoryMap.Body)
+		entries := listable[directory]
+		_, region := detection.Region()
+		switch {
+		case detection.HasMarkers() && !region:
+			// Neither admitted shape: not one ordered region, and not absent.
+			a.findings.add("E406", name, "routines markers do not form exactly one ordered region: keep one "+markers+" line pair, in that order, then regenerate the region")
+		case len(entries) == 0:
+			if region && !undetermined[directory] {
+				a.findings.add("E406", name, "directory declares no listable routine: remove the "+markers+" lines and every line between them")
+			}
+		case !region:
+			detail := "directory declares routines but its README has no routines region: add the " + markers + " lines, in that order, then regenerate the region"
+			if !undetermined[directory] {
+				detail += expectedRoutineLines(entries)
+			}
+			a.findings.add("E406", name, detail)
+		case !undetermined[directory]:
+			generated, err := documentprofile.GenerateRoutineListing(entries)
+			if err != nil {
+				continue
+			}
+			if !detection.RegionMatches(directoryMap.Body, generated) {
+				a.findings.add("E406", name, "routines region differs from exact regeneration: regenerate it from the routine declarations"+expectedRoutineLines(entries))
+			}
+		}
+	}
+}
+
+// expectedRoutineLines renders, for a diagnostic, the entry lines that exact
+// regeneration places between the routines markers. The detail stays on one
+// line, so each entry line is introduced by its position.
+func expectedRoutineLines(entries []documentprofile.RoutineListingEntry) string {
+	generated, err := documentprofile.GenerateRoutineListing(entries)
+	if err != nil {
+		return ""
+	}
+	lines := strings.Split(strings.TrimSuffix(string(generated), "\n"), "\n")
+	if len(lines) < 3 {
+		return ""
+	}
+	var detail strings.Builder
+	detail.WriteString("; the exact entry lines between the markers are:")
+	for index, line := range lines[1 : len(lines)-1] {
+		fmt.Fprintf(&detail, " [%d] %s", index+1, line)
+	}
+	return detail.String()
 }
 
 func (a *snapshotAnalysis) hasIssue(code, logicalPath string) bool {

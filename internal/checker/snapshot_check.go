@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/ontopix/engram/internal/documentprofile"
+	"github.com/ontopix/engram/internal/markdownprofile"
 	"github.com/ontopix/engram/internal/schemaprofile"
 	"github.com/ontopix/engram/internal/snapshot"
 	"github.com/ontopix/engram/internal/typeref"
@@ -45,7 +46,7 @@ func CheckSource(source snapshot.Source) (*Snapshot, error) {
 		return nil, err
 	}
 	result := Result{Target: TargetSnapshot, Status: StatusComplete, Findings: analysis.findings.sorted()}
-	return &Snapshot{Tree: tree, Validation: result, Records: analysis.records, Maps: analysis.maps, Schemas: analysis.schemas, families: analysis.families}, nil
+	return &Snapshot{Tree: tree, Validation: result, Records: analysis.records, Maps: analysis.maps, Schemas: analysis.schemas, Routines: analysis.sortedRoutines(), RetiredRoutines: analysis.retiredRoutines, families: analysis.families}, nil
 }
 
 type snapshotAnalysis struct {
@@ -56,14 +57,23 @@ type snapshotAnalysis struct {
 	records   map[string]*Record
 	maps      map[string]*Map
 	schemas   map[string]*Schema
+	// routines maps each traversed routine directory to its description.
+	routines map[string]*Routine
+	// routineMarkdown holds the parsed Markdown body of every routine Markdown
+	// file whose body is available: a declaration's bytes after its
+	// frontmatter, or the complete bytes of a support file ending in .md.
+	routineMarkdown map[string]markdownprofile.Document
 	// routineStates maps each declared execution-state name to the routine
 	// declarations that declare it.
 	routineStates map[string][]string
+	// retiredRoutines holds the path of every retired declaration, ordered
+	// by its UTF-8 bytes.
+	retiredRoutines []string
 }
 
 func (a *snapshotAnalysis) run() error {
 	for _, issue := range a.tree.Issues {
-		a.findings.add(issue.Code, issue.Path, "")
+		a.findings.add(issue.Code, issue.Path, routineLayoutDetail(a.tree, issue))
 	}
 	a.checkMapsPresent()
 	a.checkAdvisoryNames()
@@ -71,8 +81,11 @@ func (a *snapshotAnalysis) run() error {
 	if err := a.checkManifest(); err != nil {
 		return err
 	}
+	a.collectRoutines()
+	a.checkRetiredRoutines()
 	a.parseDocuments()
 	a.checkRoutineStates()
+	a.resolveRoutines()
 	a.compileSchemas()
 	a.checkShadowing()
 	a.resolveRecords()
@@ -80,6 +93,7 @@ func (a *snapshotAnalysis) run() error {
 	a.checkDuplicateDescriptions()
 	a.checkBodiesAndLinks()
 	a.checkCatalogs()
+	a.checkRoutineListings()
 	return nil
 }
 
@@ -115,7 +129,9 @@ func (a *snapshotAnalysis) checkAdvisoryNames() {
 
 func (a *snapshotAnalysis) checkText() {
 	for name, file := range a.tree.Files {
-		if file.Role == snapshot.RoleAsset {
+		// Assets, opaque routine support files, and retired declarations
+		// are never decoded.
+		if file.Role == snapshot.RoleAsset || file.Role == snapshot.RoleRoutineSupport || file.Role == snapshot.RoleRetiredRoutine {
 			continue
 		}
 		if err := documentprofile.ValidateText(file.Data); err != nil {
@@ -170,22 +186,80 @@ func (a *snapshotAnalysis) parseDocuments() {
 			a.parseSchema(file)
 		case snapshot.RoleRoutine:
 			a.parseRoutine(file)
+		case snapshot.RoleRoutineMarkdown:
+			a.parseRoutineSupport(file)
+		}
+	}
+}
+
+// collectRoutines registers every traversed routine directory before any
+// declaration is read, so a directory without a usable declaration is still
+// reported as present.
+func (a *snapshotAnalysis) collectRoutines() {
+	a.routines = make(map[string]*Routine, len(a.tree.Routines))
+	for _, routine := range a.tree.Routines {
+		a.routines[routine.Path] = &Routine{
+			Path:        routine.Path,
+			Declaration: joinLogical(routine.Path, snapshot.RoutineDeclarationName),
+			Scope:       routineScope(routine.Path),
 		}
 	}
 }
 
 func (a *snapshotAnalysis) parseRoutine(file snapshot.File) {
-	state, err := parseRoutineDeclaration(file.Data)
+	directory := path.Dir(file.Path)
+	declaration, err := parseRoutineDeclaration(file.Data, path.Base(directory))
 	if err != nil {
-		a.findings.add("E309", file.Path, "invalid routine declaration")
+		a.findings.add("E309", file.Path, err.Error())
 	}
-	if state == "" {
+	if declaration.Document != nil {
+		a.addRoutineMarkdown(file.Path, declaration.Document.Markdown)
+	}
+	if routine := a.routines[directory]; routine != nil && err == nil {
+		routine.Name, routine.Description, routine.Cron = declaration.Name, declaration.Description, declaration.Cron
+		if declaration.State != "" {
+			routine.State = stringPointer(declaration.State)
+		}
+		// Provisional: resolveRoutines withdraws it for a layout violation or
+		// a state name that another declaration also declares.
+		routine.Listable = true
+	}
+	if declaration.State == "" {
 		return
 	}
 	if a.routineStates == nil {
 		a.routineStates = make(map[string][]string)
 	}
-	a.routineStates[state] = append(a.routineStates[state], file.Path)
+	a.routineStates[declaration.State] = append(a.routineStates[declaration.State], file.Path)
+}
+
+// parseRoutineSupport reads one support file ending in .md. It has no
+// frontmatter: its complete bytes are its Markdown body.
+func (a *snapshotAnalysis) parseRoutineSupport(file snapshot.File) {
+	a.addRoutineMarkdown(file.Path, markdownprofile.Parse(file.Data))
+}
+
+// checkRetiredRoutines reports every retired declaration with the advisory
+// W905 and records its path. A retired declaration is not a routine: its
+// bytes are never read here or anywhere else in validation, so no finding
+// can depend on them.
+func (a *snapshotAnalysis) checkRetiredRoutines() {
+	a.retiredRoutines = []string{}
+	for _, name := range sortedFileNames(a.tree.Files) {
+		if a.tree.Files[name].Role != snapshot.RoleRetiredRoutine {
+			continue
+		}
+		slug := strings.TrimSuffix(path.Base(name), ".md")
+		a.findings.add("W905", name, fmt.Sprintf("retired single-file routine declaration, ignored: move it to %s/%s with engram: %s, name: %s, and a description", slug, snapshot.RoutineDeclarationName, routineFormat, slug))
+		a.retiredRoutines = append(a.retiredRoutines, name)
+	}
+}
+
+func (a *snapshotAnalysis) addRoutineMarkdown(name string, document markdownprofile.Document) {
+	if a.routineMarkdown == nil {
+		a.routineMarkdown = make(map[string]markdownprofile.Document)
+	}
+	a.routineMarkdown[name] = document
 }
 
 // checkRoutineStates enforces annex-routines §3: one snapshot declares each
@@ -200,6 +274,103 @@ func (a *snapshotAnalysis) checkRoutineStates() {
 			a.findings.add("E309", name, "routine state name is declared more than once")
 		}
 	}
+}
+
+// resolveRoutines settles which routines are listable under annex-routines
+// §8: the directory satisfies the layout rules and the declaration produced
+// no E309, including the snapshot-wide state-name rule.
+func (a *snapshotAnalysis) resolveRoutines() {
+	for _, traversed := range a.tree.Routines {
+		routine := a.routines[traversed.Path]
+		if routine == nil {
+			continue
+		}
+		if !routine.Listable {
+			routine.Undetermined = traversed.LayoutValid && !a.validText[routine.Declaration]
+			continue
+		}
+		if !traversed.LayoutValid || a.hasIssue("E309", routine.Declaration) {
+			routine.Listable = false
+			routine.Name, routine.Description, routine.Cron, routine.State = "", "", "", nil
+		}
+	}
+}
+
+func (a *snapshotAnalysis) sortedRoutines() []*Routine {
+	result := make([]*Routine, 0, len(a.routines))
+	for _, routine := range a.routines {
+		result = append(result, routine)
+	}
+	sort.Slice(result, func(i, j int) bool { return bytes.Compare([]byte(result[i].Path), []byte(result[j].Path)) < 0 })
+	return result
+}
+
+// routineScope returns the content directory <D> of a routine directory
+// `<D>/.engram/routines/<slug>`.
+func routineScope(routineDirectory string) string {
+	return path.Dir(path.Dir(path.Dir(routineDirectory)))
+}
+
+// routineDirectoryOf returns the routine directory that contains logicalPath.
+// Content-entry and routine-entry names never begin with a dot, so the first
+// `.engram` segment is the one that holds the `routines` tree.
+func routineDirectoryOf(logicalPath string) (string, bool) {
+	segments := strings.Split(logicalPath, "/")
+	for index, segment := range segments {
+		if segment != ".engram" {
+			continue
+		}
+		if index+2 >= len(segments) || segments[index+1] != "routines" {
+			return "", false
+		}
+		return strings.Join(segments[:index+3], "/"), true
+	}
+	return "", false
+}
+
+// routineLayoutDetail explains a traversal finding in a routine tree. The
+// text is diagnostic only: identity stays the issue's code and path.
+func routineLayoutDetail(tree *snapshot.Tree, issue snapshot.Issue) string {
+	if issue.Code != "E309" {
+		return ""
+	}
+	if path.Base(issue.Path) != "routines" || path.Base(path.Dir(issue.Path)) != ".engram" {
+		for _, routine := range tree.Routines {
+			if routine.Path == issue.Path && !routine.Declared {
+				return "routine directory has no regular ROUTINE.md declaration directly inside it"
+			}
+		}
+		return "routine directory contains an entry that is not admitted: every entry below it must be a regular file or real directory whose name follows the content-entry name rules, does not begin with a dot, and is unique under case folding"
+	}
+	if tree.Boundaries[issue.Path] != snapshot.KindDirectory {
+		return "routines boundary is not a real directory"
+	}
+	names := make([]string, 0)
+	for boundary := range tree.Boundaries {
+		if path.Dir(boundary) == issue.Path {
+			names = append(names, path.Base(boundary))
+		}
+	}
+	sort.Slice(names, func(i, j int) bool { return bytes.Compare([]byte(names[i]), []byte(names[j])) < 0 })
+	for _, name := range names {
+		kind := tree.Boundaries[joinLogical(issue.Path, name)]
+		// A validly named symbolic link is reported by its own E103, not by
+		// this finding.
+		switch {
+		case snapshot.ValidTypeSlug(name):
+			if kind == snapshot.KindDirectory || kind == snapshot.KindSymlink {
+				continue
+			}
+			return fmt.Sprintf("entry %q is not a real directory: a routine is a directory named by a slug of [a-z0-9-] that holds %s", name, snapshot.RoutineDeclarationName)
+		case snapshot.RetiredRoutineName(name):
+			if kind == snapshot.KindRegular || kind == snapshot.KindSymlink {
+				continue
+			}
+			return fmt.Sprintf("entry %q is not a regular file: a name of the form <slug>.md is admitted only for a retired single-file declaration", name)
+		}
+		return fmt.Sprintf("entry %q is not admitted: every entry must be a routine directory named by a slug of [a-z0-9-] that holds %s, or a retired single-file declaration named <slug>.md", name, snapshot.RoutineDeclarationName)
+	}
+	return "routines directory contains an entry that is not admitted"
 }
 
 func (a *snapshotAnalysis) parseMap(file snapshot.File) {
