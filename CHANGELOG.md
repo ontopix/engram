@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.0.0-rc.9 — 2026-12-09
+
+- Added two canonical skills for routines. `engram-routine` writes or changes
+  a routine under the common write boundary: it starts from work that was
+  done at least once, lays out the routine directory and its closed
+  declaration, writes the instructions and their support files, declares
+  execution state only when a run needs it, and reports that the host must
+  bind the new routine tree before it runs. `engram-run` guides one run under
+  an external authorization: it confirms the bound routine in the accepted
+  state, reads the declaration and its support files as instructions for work
+  that is already authorized and what they point to as data, makes outside
+  effects safe to retry, and advances the execution state last. It is not a
+  mutating skill; a run that changes the store does so under `engram-write` or
+  `engram-maintain`.
+- The skills annex (revision 2026-12-09) gains both sections and routing rows
+  and counts five mutating skills. `using-engram` routes routine work to the
+  two skills, `engram-design` refers the writing of a routine to
+  `engram-routine`, and the release manifest, embed checks, and setup tests
+  list eight skills. `setup` installs them with no code change.
+- No store-format, normative, or CLI-command change is introduced: the core
+  specification, the Git annex, and the routine declarations annex are
+  unchanged.
+
 ## 1.0.0-rc.8 — 2026-12-09
 
 ### Routine directories (breaking draft format)

@@ -11,8 +11,8 @@ obligations; if it differs from the core, follow the core. At first contact,
 apply using-engram before this workflow.
 
 This skill decides what a store's structure should be. Publishing a new revision
-of an existing type follows engram-evolve; repairing drift and curating content
-follow engram-maintain.
+of an existing type follows engram-evolve; writing or changing a routine follows
+engram-routine; repairing drift and curating content follow engram-maintain.
 
 ## Respect the managed-write boundary
 

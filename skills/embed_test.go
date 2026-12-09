@@ -12,7 +12,7 @@ func TestCanonicalSkillsOnlyBundleIsCompleteAndRuntimeNeutral(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"engram-design", "engram-evolve", "engram-find", "engram-maintain", "engram-write", "using-engram"}
+	want := []string{"engram-design", "engram-evolve", "engram-find", "engram-maintain", "engram-routine", "engram-run", "engram-write", "using-engram"}
 	for index, entry := range manifest.Skills {
 		if entry.Name != want[index] {
 			t.Fatalf("skill %d = %#v", index, entry)

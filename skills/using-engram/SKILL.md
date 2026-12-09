@@ -1,6 +1,6 @@
 ---
 name: using-engram
-description: Orient to and safely bootstrap trust for an engram store at session start or first contact. Use when discovering, opening, or deciding how to work with an engram snapshot or managed store, then route retrieval, writing, maintenance, schema evolution, or structure design to the matching canonical skill.
+description: Orient to and safely bootstrap trust for an engram store at session start or first contact. Use when discovering, opening, or deciding how to work with an engram snapshot or managed store, then route retrieval, writing, maintenance, schema evolution, structure design, or routine work to the matching canonical skill.
 ---
 
 # Using engram
@@ -49,6 +49,8 @@ obligations; if it differs from the core, follow the core.
 | Repair or curate | engram-maintain |
 | Change schemas or types | engram-evolve |
 | Design or restructure the store | engram-design |
+| Write or change a routine | engram-routine |
+| Run a routine | engram-run |
 
 ## Exact schema references
 
