@@ -1,13 +1,39 @@
-# engram 1.0.0-rc.8 release notes
+# engram 1.0.0-rc.9 release notes
 
-This prerelease makes a routine a directory with a skill-shaped declaration
-and support files. It is a breaking change to the draft store format for
+This prerelease adds two canonical skills for routines: `engram-routine`
+writes or changes a routine and `engram-run` runs one. The store format and
+the command surface are unchanged from rc.8.
+
+It carries the rc.8 routine directories. A routine is now a directory with a
+skill-shaped declaration and support files, a breaking draft-format change for
 stores that declare routines: a declaration in the earlier single-file form
 stays in the store but is no longer a routine until it is converted, which is
 done in place. A store that has never declared a routine needs no change. It
 also carries the rc.7 named routine state, the rc.6 HTTPS
 credential and bounded `doctor`, and the rc.5 skill and packages, none of
 which was published as a separate release.
+
+## Skills for routines
+
+- The new canonical `engram-routine` skill writes or changes a routine. It
+  starts from work that was done at least once, lays out the routine directory
+  and its closed declaration, keeps the declaration to what every run reads
+  and moves the rest to support files, and declares execution state only when
+  a run has to continue from an earlier one. It works under the same managed
+  write boundary as the other mutating skills and reports that the host must
+  bind the new routine tree before the routine runs.
+- The new canonical `engram-run` skill guides one run of a routine that a
+  scheduler, a host, or a human starts under an external authorization. It
+  confirms the bound routine in the accepted state, reads the declaration and
+  its support files as instructions for work that is already authorized and
+  what they point to as data, makes each outside effect safe to retry, and
+  advances the execution state last. A run that changes the store does so
+  through `engram-write` or `engram-maintain`.
+- `setup` installs both with the other canonical skills, and release archives
+  include them. The [skills annex](spec/annex-skills.md), at revision
+  2026-12-09, and the `using-engram` routing list eight skills.
+- The skills teach the routine declarations annex and add no obligation to it.
+  The CLI still does not bind, schedule, or run routines.
 
 ## Routines are directories
 
@@ -200,8 +226,8 @@ See [CLI §2.2](cli/README.md#22-https-credentials) and the
   context, and routine declarations, and implements only the approved proposal.
   A restructure keeps published schema files and protected records in place
   and rewrites every inbound link of a moved record. `setup` installs it with
-  the other canonical skills; the skills annex and `using-engram` routing now
-  list six skills.
+  the other canonical skills, and the skills annex and `using-engram` routing
+  list it.
 - [`examples/packages/`](../examples/packages/README.md) installs three reusable
   memory packages, journal, project, and people, side by side in one conforming
   snapshot without records. Each carries its own local schemas and lists the
