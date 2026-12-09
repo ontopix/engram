@@ -1,5 +1,83 @@
 # Changelog
 
+## 1.0.0-rc.8 — 2026-12-09
+
+### Routine directories (breaking draft format)
+
+- A routine is now a directory, `<D>/.engram/routines/<slug>/`, whose
+  declaration is the file `ROUTINE.md`. Support files sit beside it at any
+  depth; `scripts/`, `references/`, and `assets/` are recommended names only,
+  and a support file may be a program. The routine declarations annex is now
+  v2 (revision 2026-12-09).
+- The declaration frontmatter is closed and skill-shaped: `engram: routine/v2`,
+  `name` equal to the directory name, `description` under the record
+  description rules, `cron`, and the optional `state`. Any other field, a
+  `name` that differs from the directory, an invalid `description` or `cron`,
+  or an empty body produces E309 at the declaration.
+- Only the directory form is a routine. A regular file
+  `.engram/routines/<slug>.md`, the earlier single-file form, is a retired
+  declaration: it is ignored and never decoded, it is not listed, bound, or
+  linked to, and the new advisory W905 reports it at its path with a detail
+  that names the move. It never makes a snapshot non-conforming, so a store
+  that holds one, also in its accepted history, stays conforming and
+  writable.
+- A routine directory without `ROUTINE.md` produces E309 at the routine
+  directory, and an entry below one with an invalid name or a kind that is not
+  admitted produces E309 at its containing directory. A direct entry of
+  `.engram/routines/` that is neither a routine directory nor a retired
+  declaration produces E309 there. A symbolic link below `.engram/routines/`
+  produces E103 at its own path, as in the schema and hook trees, and a
+  routine directory that holds one is not listable.
+- Links in routine Markdown, which is the declaration and every support file
+  whose name ends in `.md`, are validated like links in a record body (E401,
+  E403, E404). A destination may name a file or directory of the same routine;
+  a destination into another routine or any other `.engram` path is E403.
+  Routine Markdown must be UTF-8 with LF line endings (E108). Every other
+  support file is opaque and is never decoded.
+- The map of a directory that declares listable routines carries a generated,
+  byte-exact routines region between `<!-- engram:routines -->` and
+  `<!-- /engram:routines -->`, one line per routine with its name, cron, and
+  description. The region is forbidden where the directory declares none and
+  is independent of `catalog`. New finding E406 reports a missing, duplicated,
+  unexpected, or stale region, and its detail names the lines to add or
+  remove.
+- `engram fmt` regenerates the routines region as it does the catalog region:
+  only between markers that are already present.
+- `engram mv` rewrites the inbound links of a moved record that it finds in
+  routine Markdown.
+- New command `engram routines` lists the routines of the selected store with
+  path, cron, state name, and description, in text or JSON. It reads plain
+  files and needs no Git. A routine directory that cannot be listed is
+  reported and makes the outcome `issues`. Retired declarations are reported
+  too, as `retired`, and do not change the outcome.
+- Raw Git reading, managed reads, and the accepted audit admit nested
+  directories, binary files, and executable files below a routine directory.
+  They reject a symbolic link there with E103 and a gitlink with E309, and
+  resolve neither. A retired declaration is an ordinary file of the logical
+  tree in all of them, so a changeset can remove or replace it. Managed
+  writes still record a newly added file as `100644`; an accepted `100755`
+  file keeps its mode.
+- Core specification revision 2026-12-09: E309 and its attribution, new E406
+  and W905, the routines region in §5.2 and §10, and routine Markdown in
+  §2.6. The traversal precedence of §2.4 and the Git annex are unchanged. The
+  adapters annex binds a routine to the exact bytes of its whole routine
+  tree.
+- The bundled journal example and journal package use the directory form, and
+  their maps carry the routines region.
+- Conformance cases: the six routine cases now use the directory form, and
+  twenty-two are added for missing declarations, declaration fields, support
+  files, invalid entries, symbolic links, case-fold collisions, retired
+  declarations and their conversion, links, text encoding, and the routines
+  region.
+- Upgrade: a store that holds single-file declarations stays conforming and
+  writable with this release, and `check` reports W905 for each. Until it is
+  converted, such a file is not a routine for Engram. Convert in place: move
+  each `.engram/routines/<slug>.md` to `.engram/routines/<slug>/ROUTINE.md`,
+  set `engram: routine/v2`, add `name` and `description`, add the two marker
+  lines to the map of each directory that declares routines, run
+  `engram fmt`, and accept the change with one ordinary `engram add` and
+  `engram commit`. See the release notes.
+
 ## 1.0.0-rc.7 — 2026-12-08
 
 - Routine declarations may now name their execution state. The routine

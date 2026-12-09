@@ -206,6 +206,64 @@ revoke` accepts a complete logical hook path (or a root-hook filename for
 compatibility) and removes local controller grants; it does not alter store
 history.
 
+## Routines
+
+A routine is a directory, `<directory>/.engram/routines/<slug>/`, whose
+declaration is its `ROUTINE.md`. Support files sit beside the declaration at
+any depth; `scripts/`, `references/`, and `assets/` are recommended names
+only. The declaration's frontmatter is closed: `engram: routine/v2`, `name`
+equal to the directory name, a one-line `description`, a UTC `cron`, and an
+optional `state` name.
+
+```sh
+engram routines
+engram routines --format json
+```
+
+`routines` lists every routine of the selected store with its path, cron,
+state name, and description. It reads the working files and needs no Git. A
+routine directory whose layout or declaration is invalid is reported as not
+listable, and the command then exits `1`; `check` gives the reason. A
+declaration in the earlier single-file form is reported as retired and does
+not change the exit status; see
+[Moving routines from rc.7 to rc.8](#moving-routines-from-rc7-to-rc8).
+
+The map of a directory that declares routines lists them in a generated
+region. Put the two marker lines where the listing belongs and let `fmt` fill
+it:
+
+```markdown
+<!-- engram:routines -->
+<!-- /engram:routines -->
+```
+
+```sh
+engram fmt
+engram add --all
+engram check --staged
+engram commit -m "Declare the weekly review routine"
+```
+
+`fmt` needs a managed store and never adds or removes the marker lines. In a
+plain snapshot, write the entry lines by hand: the E406 detail of `check`
+gives them exactly.
+
+`check` validates the layout, the declaration, the routines region, and the
+links in a routine's Markdown, which are the declaration and every support
+file whose name ends in `.md`. Other support files are opaque: they are never
+decoded, searched for links, or run. `mv` rewrites the links to a moved record
+that it finds in routine Markdown.
+
+A managed write records every newly added file as a non-executable regular
+file, whatever its permission bits on the host, so a support program committed
+through `engram commit` is accepted with mode `100644`. Invoke such a program
+through its interpreter rather than relying on the executable bit. A program
+that accepted history already holds as `100755` keeps that mode.
+
+The CLI does not schedule, bind, or run a routine. A host that does binds the
+exact accepted bytes of the whole routine directory, and any change below it
+needs a new authorization before the next run.
+
 ## Synchronization
 
 Only `clone`, `pull`, and `push` initiate repository network access. Pull
@@ -323,3 +381,49 @@ schema metadata, and set the direct `schema.properties.type` constant and
 record/template type to `name@vN`. Run `engram check PATH` on the converted
 snapshot before initializing it. Reinstall unchanged canonical skills with
 `engram setup` after switching binaries.
+
+### Moving routines from rc.7 to rc.8
+
+From rc.8 a routine is a directory. A store that has never declared a routine
+needs no change.
+
+A declaration in the earlier single-file form, `.engram/routines/<slug>.md`,
+is a retired declaration. With rc.8 a store that holds one stays conforming
+and writable, also when its accepted history holds it: `status`, `check`,
+`fmt`, `add`, and `commit` work as before. Engram ignores the file. It never
+decodes or validates it, and `check` reports the advisory W905 at its path:
+
+```sh
+engram check --accepted
+engram routines
+```
+
+`routines` shows each one as `retired: PATH`. Until it is converted, a retired
+declaration is not a routine for Engram: it is not listed in the map of its
+directory, and a host must not bind or run it.
+
+Convert each one in place, in every directory that has one:
+
+1. move `.engram/routines/<slug>.md` to `.engram/routines/<slug>/ROUTINE.md`;
+2. in its frontmatter, set `engram: routine/v2` and add `name: <slug>` and a
+   one-line `description`; keep `cron` and any `state` as they are;
+3. add the two routines marker lines to the `README.md` of the directory that
+   holds that `.engram/`;
+4. run `engram fmt`, which fills the region; and
+5. accept the change as any other:
+
+   ```sh
+   engram add --all
+   engram check --staged
+   engram commit -m "Convert routines to routine directories"
+   ```
+
+`engram routines` then lists the routine and reports nothing as retired.
+`check --history` keeps reporting W905 for the earlier accepted snapshots
+that hold the file; it is an advisory and the result stays `complete`.
+
+In a plain snapshot, which `fmt` does not edit, write the entry lines that
+the E406 detail of `engram check PATH` gives instead of steps 4 and 5.
+
+A host that had bound a routine authorizes the converted routine directory
+again; a `state` name that is unchanged still names the same execution state.

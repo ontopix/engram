@@ -93,6 +93,7 @@ func FuzzJSONPointerTraversal(f *testing.F) {
 func FuzzCatalogProfile(f *testing.F) {
 	f.Add([]byte("before\n<!-- engram:catalog -->\n<!-- /engram:catalog -->\nafter\n"), "topic", "description")
 	f.Add([]byte("<!-- engram:catalog -->\n"), "bad/name", "bad\ndescription")
+	f.Add([]byte("before\n<!-- engram:routines -->\n<!-- /engram:routines -->\nafter\n"), "daily-journal", "description")
 	f.Fuzz(func(t *testing.T, body []byte, name, description string) {
 		detection := documentprofile.DetectCatalog(body)
 		generated, err := documentprofile.GenerateCatalog(documentprofile.CatalogAll, nil, []documentprofile.CatalogRecord{{Name: name + ".md", Description: description}})
@@ -104,6 +105,22 @@ func FuzzCatalogProfile(f *testing.F) {
 		}
 		if _, ok := detection.Region(); ok {
 			_, _, _ = documentprofile.ReplaceCatalog(body, generated)
+		}
+
+		// The routines region shares the marker grammar with other markers.
+		routines := documentprofile.DetectRoutineListing(body)
+		listing, err := documentprofile.GenerateRoutineListing([]documentprofile.RoutineListingEntry{{Name: name, Description: description, Cron: "17 2 * * *"}})
+		if err == nil {
+			listed := documentprofile.DetectRoutineListing(listing)
+			if _, ok := listed.Region(); !ok || !listed.RegionMatches(listing, listing) {
+				t.Fatal("generated routine listing is not self-consistent")
+			}
+			if catalog := documentprofile.DetectCatalog(listing); catalog.HasMarkers() {
+				t.Fatal("generated routine listing contains a catalog marker")
+			}
+		}
+		if _, ok := routines.Region(); ok {
+			_, _, _ = documentprofile.ReplaceRoutineListing(body, listing)
 		}
 	})
 }

@@ -253,6 +253,14 @@ func newMemorySource(tree *snapshot.Tree) *memorySource {
 			Name: path.Base(name),
 			Kind: boundaryKind,
 		})
+		// A traversed configuration directory may be empty, such as a routine
+		// support directory. It is not a content directory, so it is known
+		// only as a boundary and must still be readable.
+		if boundaryKind == snapshot.KindDirectory {
+			if _, known := source.children[name]; !known {
+				source.children[name] = nil
+			}
+		}
 	}
 	for name, file := range tree.Files {
 		source.files[name] = append([]byte(nil), file.Data...)

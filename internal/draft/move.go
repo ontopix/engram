@@ -80,6 +80,21 @@ func PlanMove(ctx context.Context, root, from, to string, options MoveOptions) (
 	if err := p.captureSchemaTopology("."); err != nil {
 		return nil, MoveResult{}, err
 	}
+	// Routine Markdown is a link source as well: capture every routine tree,
+	// so that no declaration or support document is added between the scan
+	// and the publication.
+	for _, directory := range p.checked.Tree.Directories {
+		routinesDirectory, captureErr := p.captureRoutineBoundary(directory)
+		if captureErr != nil {
+			return nil, MoveResult{}, captureErr
+		}
+		if routinesDirectory == "" {
+			continue
+		}
+		if err := p.captureRoutineTrees(routinesDirectory); err != nil {
+			return nil, MoveResult{}, err
+		}
+	}
 
 	addition := &catalogAddition{path: to, description: *sourceRecord.Description, pinned: sourceRecord.Pinned}
 	catalogBytes := make(map[string][]byte)
@@ -115,7 +130,7 @@ func PlanMove(ctx context.Context, root, from, to string, options MoveOptions) (
 	documentNames := make([]string, 0)
 	for name, file := range p.checked.Tree.Files {
 		switch file.Role {
-		case snapshot.RoleRecord, snapshot.RoleMap, snapshot.RoleSchema:
+		case snapshot.RoleRecord, snapshot.RoleMap, snapshot.RoleSchema, snapshot.RoleRoutine, snapshot.RoleRoutineMarkdown:
 			documentNames = append(documentNames, name)
 		}
 	}
@@ -138,7 +153,14 @@ func PlanMove(ctx context.Context, root, from, to string, options MoveOptions) (
 		if name == from {
 			finalName = to
 		}
-		updated, linksChanged, rewriteErr := rewriteMoveDocument(name, finalName, input, file.Role == snapshot.RoleRecord, from, to)
+		layout := moveFramed
+		switch file.Role {
+		case snapshot.RoleRecord:
+			layout = moveRecord
+		case snapshot.RoleRoutineMarkdown:
+			layout = moveBare
+		}
+		updated, linksChanged, rewriteErr := rewriteMoveDocument(name, finalName, input, layout, from, to)
 		if rewriteErr != nil {
 			return nil, MoveResult{}, typed(ErrorConflict, operation, name, rewriteErr)
 		}

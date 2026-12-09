@@ -71,11 +71,18 @@ indexes, and other recomputable views belong outside the store or in the root
 
 ## Automation boundary
 
-The declaration in `.engram/routines/journal-cycle.md` describes one sequential
-daily cycle. It captures evidence and considers closed weeks and months,
-including affected older periods when corrections arrive. The host supplies
-the scheduler, sources, permissions, and execution state. The reference CLI
-validates declarations but does not schedule or execute them.
+This directory declares one routine:
+
+<!-- engram:routines -->
+- journal-cycle — `0 3 * * *` UTC — Captures daily evidence and reviews closed weeks and months in one sequential cycle.
+<!-- /engram:routines -->
+
+Its declaration, `.engram/routines/journal-cycle/ROUTINE.md`, describes one
+sequential daily cycle. It captures evidence and considers closed weeks and
+months, including affected older periods when corrections arrive. The host
+supplies the scheduler, sources, permissions, and execution state. The
+reference CLI validates and lists routines but does not schedule or execute
+them.
 
 Its `03:00 UTC` eligibility is after local midnight in Madrid throughout the
 year; it is not a fixed local wall-clock time. The host authorizes the exact

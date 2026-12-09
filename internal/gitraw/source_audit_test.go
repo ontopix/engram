@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -52,20 +53,46 @@ func TestTreeSourceDoesNotResolvePrunedOrTargetFreeEntries(t *testing.T) {
 	}
 }
 
-func TestTreeSourceProjectsRoutineDeclarations(t *testing.T) {
+func TestTreeSourceProjectsRoutineDirectories(t *testing.T) {
 	t.Parallel()
 	root := mustOID(t, SHA1, '1')
 	config := mustOID(t, SHA1, '2')
 	routines := mustOID(t, SHA1, '3')
-	declaration := mustOID(t, SHA1, '4')
+	routine := mustOID(t, SHA1, '4')
+	declaration := mustOID(t, SHA1, '5')
+	assets := mustOID(t, SHA1, '6')
+	scripts := mustOID(t, SHA1, '7')
+	binary := mustOID(t, SHA1, '8')
+	program := mustOID(t, SHA1, '9')
+	deep := mustOID(t, SHA1, 'a')
+	document := mustOID(t, SHA1, 'b')
+	empty := mustOID(t, SHA1, 'c')
+	binaryBytes := []byte{0xff, 0xfe, 0x00, '\r', '\n', 0x80}
+
 	rootTree := appendTreeEntry(nil, SHA1, ModeDirectory, ".engram", 0x22)
 	configTree := appendTreeEntry(nil, SHA1, ModeDirectory, "routines", 0x33)
-	routineTree := appendTreeEntry(nil, SHA1, ModeRegular, "daily-journal.md", 0x44)
+	routinesTree := appendTreeEntry(nil, SHA1, ModeDirectory, "daily-journal", 0x44)
+	routineTree := appendTreeEntry(nil, SHA1, ModeRegular, "ROUTINE.md", 0x55)
+	routineTree = appendTreeEntry(routineTree, SHA1, ModeDirectory, "assets", 0x66)
+	routineTree = appendTreeEntry(routineTree, SHA1, ModeDirectory, "empty", 0xcc)
+	routineTree = appendTreeEntry(routineTree, SHA1, ModeDirectory, "scripts", 0x77)
+	assetsTree := appendTreeEntry(nil, SHA1, ModeRegular, "data.bin", 0x88)
+	scriptsTree := appendTreeEntry(nil, SHA1, ModeExecutable, "collect.sh", 0x99)
+	scriptsTree = appendTreeEntry(scriptsTree, SHA1, ModeDirectory, "lib", 0xaa)
+	deepTree := appendTreeEntry(nil, SHA1, ModeRegular, "notes.md", 0xbb)
 	reader := &memoryReader{objects: map[OID]Object{
 		root:        {OID: root, Type: TypeTree, Data: rootTree},
 		config:      {OID: config, Type: TypeTree, Data: configTree},
-		routines:    {OID: routines, Type: TypeTree, Data: routineTree},
+		routines:    {OID: routines, Type: TypeTree, Data: routinesTree},
+		routine:     {OID: routine, Type: TypeTree, Data: routineTree},
 		declaration: {OID: declaration, Type: TypeBlob, Data: []byte("routine\n")},
+		assets:      {OID: assets, Type: TypeTree, Data: assetsTree},
+		scripts:     {OID: scripts, Type: TypeTree, Data: scriptsTree},
+		binary:      {OID: binary, Type: TypeBlob, Data: binaryBytes},
+		program:     {OID: program, Type: TypeBlob, Data: []byte("#!/bin/sh\n")},
+		deep:        {OID: deep, Type: TypeTree, Data: deepTree},
+		document:    {OID: document, Type: TypeBlob, Data: []byte("notes\n")},
+		empty:       {OID: empty, Type: TypeTree},
 	}}
 	source := NewTreeSource(context.Background(), reader, root)
 	tree, err := snapshot.Load(source)
@@ -75,9 +102,148 @@ func TestTreeSourceProjectsRoutineDeclarations(t *testing.T) {
 	if pruned := source.PrunedWithoutCoreFinding(); len(pruned) != 0 {
 		t.Fatalf("pruned = %v", pruned)
 	}
-	file, exists := tree.Files[".engram/routines/daily-journal.md"]
-	if !exists || file.Role != snapshot.RoleRoutine {
-		t.Fatalf("routine = %#v, exists = %t", file, exists)
+	if len(tree.Issues) != 0 {
+		t.Fatalf("issues = %#v", tree.Issues)
+	}
+	const directory = ".engram/routines/daily-journal"
+	wantRoles := map[string]snapshot.FileRole{
+		directory + "/ROUTINE.md":           snapshot.RoleRoutine,
+		directory + "/assets/data.bin":      snapshot.RoleRoutineSupport,
+		directory + "/scripts/collect.sh":   snapshot.RoleRoutineSupport,
+		directory + "/scripts/lib/notes.md": snapshot.RoleRoutineMarkdown,
+	}
+	if len(tree.Files) != len(wantRoles) {
+		t.Fatalf("files = %#v", tree.Files)
+	}
+	for name, role := range wantRoles {
+		if file, exists := tree.Files[name]; !exists || file.Role != role {
+			t.Fatalf("%s = %#v, exists = %t, want role %d", name, file, exists, role)
+		}
+	}
+	// An opaque support file is projected byte for byte, whatever it holds.
+	if got := tree.Files[directory+"/assets/data.bin"].Data; string(got) != string(binaryBytes) {
+		t.Fatalf("binary support file = %x, want %x", got, binaryBytes)
+	}
+	wantRoutines := []snapshot.Routine{{Path: directory, Declared: true, LayoutValid: true, Directories: []string{
+		directory, directory + "/assets", directory + "/empty", directory + "/scripts", directory + "/scripts/lib",
+	}}}
+	if !reflect.DeepEqual(tree.Routines, wantRoutines) {
+		t.Fatalf("routines = %#v, want %#v", tree.Routines, wantRoutines)
+	}
+}
+
+func TestTreeSourceRejectsLinksInRoutineDirectories(t *testing.T) {
+	t.Parallel()
+	root := mustOID(t, SHA1, '1')
+	config := mustOID(t, SHA1, '2')
+	routines := mustOID(t, SHA1, '3')
+	routine := mustOID(t, SHA1, '4')
+	declaration := mustOID(t, SHA1, '5')
+	scripts := mustOID(t, SHA1, '6')
+	program := mustOID(t, SHA1, '7')
+	// The targets of the symbolic links and gitlinks are deliberately absent:
+	// a pruned entry is never resolved.
+	rootTree := appendTreeEntry(nil, SHA1, ModeDirectory, ".engram", 0x22)
+	configTree := appendTreeEntry(nil, SHA1, ModeDirectory, "routines", 0x33)
+	routinesTree := appendTreeEntry(nil, SHA1, ModeDirectory, "daily-journal", 0x44)
+	routinesTree = appendTreeEntry(routinesTree, SHA1, ModeSymlink, "linked", 0xaa)
+	routinesTree = appendTreeEntry(routinesTree, SHA1, ModeGitlink, "module", 0xbb)
+	routineTree := appendTreeEntry(nil, SHA1, ModeRegular, "ROUTINE.md", 0x55)
+	routineTree = appendTreeEntry(routineTree, SHA1, ModeSymlink, "link.md", 0xcc)
+	routineTree = appendTreeEntry(routineTree, SHA1, ModeDirectory, "scripts", 0x66)
+	scriptsTree := appendTreeEntry(nil, SHA1, ModeExecutable, "collect.sh", 0x77)
+	scriptsTree = appendTreeEntry(scriptsTree, SHA1, ModeGitlink, "vendor", 0xdd)
+	reader := &memoryReader{objects: map[OID]Object{
+		root:        {OID: root, Type: TypeTree, Data: rootTree},
+		config:      {OID: config, Type: TypeTree, Data: configTree},
+		routines:    {OID: routines, Type: TypeTree, Data: routinesTree},
+		routine:     {OID: routine, Type: TypeTree, Data: routineTree},
+		declaration: {OID: declaration, Type: TypeBlob, Data: []byte("routine\n")},
+		scripts:     {OID: scripts, Type: TypeTree, Data: scriptsTree},
+		program:     {OID: program, Type: TypeBlob, Data: []byte("#!/bin/sh\n")},
+	}}
+	source := NewTreeSource(context.Background(), reader, root)
+	tree, err := snapshot.Load(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A symbolic link is reported by core E103 at its own path and a gitlink
+	// by E309 at its containing directory, so none is additionally a
+	// projection entry pruned without a finding.
+	if pruned := source.PrunedWithoutCoreFinding(); len(pruned) != 0 {
+		t.Fatalf("pruned = %v", pruned)
+	}
+	wantIssues := []snapshot.Issue{
+		{Code: "E309", Path: ".engram/routines"},
+		{Code: "E103", Path: ".engram/routines/daily-journal/link.md"},
+		{Code: "E309", Path: ".engram/routines/daily-journal/scripts"},
+		{Code: "E103", Path: ".engram/routines/linked"},
+	}
+	if !reflect.DeepEqual(tree.Issues, wantIssues) {
+		t.Fatalf("issues = %#v, want %#v", tree.Issues, wantIssues)
+	}
+	if len(tree.Files) != 2 || len(tree.Routines) != 1 || tree.Routines[0].LayoutValid {
+		t.Fatalf("files = %#v, routines = %#v", tree.Files, tree.Routines)
+	}
+	for _, oid := range reader.reads {
+		if _, known := reader.objects[oid]; !known {
+			t.Fatalf("pruned target %s was resolved", oid)
+		}
+	}
+}
+
+// A retired declaration, a direct regular `<slug>.md` of a routines tree, is
+// projected as an ordinary file with either regular mode. The same name with
+// another kind is rejected by a core finding and never resolved.
+func TestTreeSourceProjectsRetiredRoutineDeclarations(t *testing.T) {
+	t.Parallel()
+	root := mustOID(t, SHA1, '1')
+	config := mustOID(t, SHA1, '2')
+	routines := mustOID(t, SHA1, '3')
+	legacy := mustOID(t, SHA1, '4')
+	old := mustOID(t, SHA1, '5')
+	undecodable := []byte{0xff, 0xfe, 0x00, '\r', '\n'}
+
+	rootTree := appendTreeEntry(nil, SHA1, ModeDirectory, ".engram", 0x22)
+	configTree := appendTreeEntry(nil, SHA1, ModeDirectory, "routines", 0x33)
+	routinesTree := appendTreeEntry(nil, SHA1, ModeRegular, "legacy.md", 0x44)
+	routinesTree = appendTreeEntry(routinesTree, SHA1, ModeGitlink, "module.md", 0xaa)
+	routinesTree = appendTreeEntry(routinesTree, SHA1, ModeDirectory, "nested.md", 0xbb)
+	routinesTree = appendTreeEntry(routinesTree, SHA1, ModeExecutable, "old.md", 0x55)
+	routinesTree = appendTreeEntry(routinesTree, SHA1, ModeSymlink, "symlinked.md", 0xcc)
+	reader := &memoryReader{objects: map[OID]Object{
+		root:     {OID: root, Type: TypeTree, Data: rootTree},
+		config:   {OID: config, Type: TypeTree, Data: configTree},
+		routines: {OID: routines, Type: TypeTree, Data: routinesTree},
+		legacy:   {OID: legacy, Type: TypeBlob, Data: undecodable},
+		old:      {OID: old, Type: TypeBlob, Data: []byte("---\nengram: routine/v1\n---\n")},
+	}}
+	source := NewTreeSource(context.Background(), reader, root)
+	tree, err := snapshot.Load(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pruned := source.PrunedWithoutCoreFinding(); len(pruned) != 0 {
+		t.Fatalf("pruned = %v", pruned)
+	}
+	wantIssues := []snapshot.Issue{
+		{Code: "E309", Path: ".engram/routines"},
+		{Code: "E103", Path: ".engram/routines/symlinked.md"},
+	}
+	if !reflect.DeepEqual(tree.Issues, wantIssues) {
+		t.Fatalf("issues = %#v, want %#v", tree.Issues, wantIssues)
+	}
+	wantFiles := map[string]snapshot.File{
+		".engram/routines/legacy.md": {Path: ".engram/routines/legacy.md", Role: snapshot.RoleRetiredRoutine, Data: undecodable},
+		".engram/routines/old.md":    {Path: ".engram/routines/old.md", Role: snapshot.RoleRetiredRoutine, Data: []byte("---\nengram: routine/v1\n---\n")},
+	}
+	if !reflect.DeepEqual(tree.Files, wantFiles) || len(tree.Routines) != 0 {
+		t.Fatalf("files = %#v, routines = %#v", tree.Files, tree.Routines)
+	}
+	for _, oid := range reader.reads {
+		if _, known := reader.objects[oid]; !known {
+			t.Fatalf("pruned target %s was resolved", oid)
+		}
 	}
 }
 

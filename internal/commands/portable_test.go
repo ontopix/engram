@@ -290,7 +290,7 @@ func TestRegisterPortableIsIdempotentAndHandlesNilMap(t *testing.T) {
 	app := &cli.App{}
 	RegisterPortable(app)
 	RegisterPortable(app)
-	for _, command := range []cli.CommandName{cli.CommandCheck, cli.CommandSchemaInventory, cli.CommandSchemaList, cli.CommandSchemaShow} {
+	for _, command := range []cli.CommandName{cli.CommandCheck, cli.CommandRoutines, cli.CommandSchemaInventory, cli.CommandSchemaList, cli.CommandSchemaShow} {
 		if app.Handlers[command] == nil {
 			t.Errorf("handler %q is not registered", command)
 		}

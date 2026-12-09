@@ -1,5 +1,7 @@
 ---
-engram: routine/v1
+engram: routine/v2
+name: journal-cycle
+description: "Captures daily evidence and reviews closed weeks and months in one sequential cycle."
 cron: "0 3 * * *"
 ---
 # Daily journal cycle

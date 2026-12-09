@@ -1,18 +1,139 @@
-# engram 1.0.0-rc.7 release notes
+# engram 1.0.0-rc.8 release notes
 
-This prerelease lets a routine declaration name the execution state that its
-host keeps between runs. It also carries the rc.6 HTTPS credential and bounded
-`doctor`, and the rc.5 skill and packages, none of which was published as a
-separate release. The only store-format change is the new optional routine
-field; stores that do not use it need no change.
+This prerelease makes a routine a directory with a skill-shaped declaration
+and support files. It is a breaking change to the draft store format for
+stores that declare routines: a declaration in the earlier single-file form
+stays in the store but is no longer a routine until it is converted, which is
+done in place. A store that has never declared a routine needs no change. It
+also carries the rc.7 named routine state, the rc.6 HTTPS
+credential and bounded `doctor`, and the rc.5 skill and packages, none of
+which was published as a separate release.
 
-## Named routine state
+## Routines are directories
+
+- A routine is the directory `<directory>/.engram/routines/<slug>/`. Its
+  declaration is the file `ROUTINE.md` directly inside it, and any other file
+  below it is a support file:
+
+  ```text
+  journal/.engram/routines/
+  └── daily-journal/
+      ├── ROUTINE.md
+      ├── references/
+      │   └── coverage.md
+      └── scripts/
+          └── collect.py
+  ```
+
+  `scripts/`, `references/`, and `assets/` are recommended names, not required
+  ones. Support files can be nested to any depth and can be programs or binary
+  data. Entry names follow the content-entry name rules. A symbolic link is
+  not admitted anywhere below `.engram/routines/`: it produces E103, as it
+  does elsewhere in a store.
+- The declaration frontmatter is closed:
+
+  ```markdown
+  ---
+  engram: routine/v2
+  name: daily-journal
+  description: Consolidates the day's evidence into one journal entry.
+  cron: "17 2 * * *"
+  state: daily-journal
+  ---
+  ```
+
+  `name` must equal the directory name, `description` follows the rules of a
+  record description, and `state` remains optional. No other field is
+  admitted.
+- The declaration and every support file whose name ends in `.md` are routine
+  Markdown. Their links are validated like the links of a record: an
+  unresolved wikilink is E401, an invalid form is E403, and a missing
+  destination is E404. A relative destination can name a file or directory of
+  the same routine; a destination into another routine or any other `.engram`
+  path is E403. Every other support file is opaque: it is never decoded,
+  searched for links, or run.
+- The map of a directory that declares routines lists them in a generated
+  region, so a reader of the map sees what runs there and when:
+
+  ```markdown
+  <!-- engram:routines -->
+  - daily-journal — `17 2 * * *` UTC — Consolidates the day's evidence into one journal entry.
+  <!-- /engram:routines -->
+  ```
+
+  The region is required when the directory has at least one valid routine,
+  forbidden otherwise, and independent of `catalog`. The new finding E406
+  reports a missing, duplicated, unexpected, or stale region at the map, and
+  its detail names the lines to add or remove.
+- `engram fmt` regenerates the region between markers that are already there,
+  as it does for the catalog. It does not add or remove the marker lines.
+- `engram routines` lists every routine of the selected store with its path,
+  cron, state name, and description, as text or with `--format json`. It reads
+  the working files and needs no Git. A routine directory whose layout or
+  declaration is invalid is reported as not listable and the command exits
+  `1`. A declaration in the earlier single-file form is reported as retired
+  and does not change the exit status.
+- `engram mv` also rewrites the links to a moved record in routine Markdown.
+- Accepted history may hold nested, binary, and executable support files. A
+  managed write records a newly added file as a non-executable regular file,
+  as it does for every file, so run a committed program through its
+  interpreter. A file that history already holds as executable keeps its mode.
+- The CLI still does not bind, schedule, or run routines. A host that does
+  binds the exact bytes of the whole routine directory: a changed, added, or
+  removed file needs a new authorization, and a run executes a support program
+  only when that authorization covers it.
+
+See the [routine declarations annex](spec/annex-routines.md), now v2, the
+[CLI contract](cli/README.md#55-routines), and the
+[adapters annex](spec/annex-adapters.md#5-operational-guidance). The core
+specification and the adapters annex are at revision 2026-12-09; the Git
+annex is unchanged.
+
+## Upgrading stores that declare routines
+
+A store that holds declarations in the earlier single-file form,
+`.engram/routines/<slug>.md`, stays conforming and writable with this release.
+Such a file is now a retired declaration. Engram ignores it: it is never
+decoded, validated, or listed, and `check` reports the advisory W905 at its
+path, with a detail that names the move. Accepted history that holds one
+remains valid, so `status`, `check --accepted`, `check --history`, `fmt`,
+`add`, and `commit` keep working.
+
+Until it is converted, a retired declaration is not a routine for Engram:
+`engram routines` shows it only as `retired`, the map of its directory lists
+no routine for it, and a host must not bind or run it.
+
+Convert each one in place:
+
+1. move `.engram/routines/<slug>.md` to `.engram/routines/<slug>/ROUTINE.md`;
+2. set `engram: routine/v2`, and add `name: <slug>` and a one-line
+   `description`; keep `cron` and any `state`;
+3. add the two marker lines, `<!-- engram:routines -->` and
+   `<!-- /engram:routines -->`, to the `README.md` of each directory that
+   declares routines;
+4. run `engram fmt`, which fills the region; and
+5. accept the change with one ordinary `engram add --all` and
+   `engram commit`.
+
+In a plain snapshot, which `fmt` does not edit, write the entry lines that
+the E406 detail of `engram check PATH` gives instead of steps 4 and 5.
+
+`check --history` keeps reporting W905 for the earlier accepted snapshots
+that hold the file. It is an advisory and the result stays `complete`. See
+the [operator guide](operator-guide.md#moving-routines-from-rc7-to-rc8).
+
+A host that had bound a routine authorizes the converted routine directory
+again. An unchanged `state` name still names the same execution state.
+
+## Named routine state from rc.7
 
 - A routine declaration can add an optional `state` field to its frontmatter:
 
   ```markdown
   ---
-  engram: routine/v1
+  engram: routine/v2
+  name: daily-journal
+  description: Consolidates the day's evidence into one journal entry.
   cron: "17 2 * * *"
   state: daily-journal
   ---
@@ -22,15 +143,13 @@ field; stores that do not use it need no change.
   source cursor, the last accepted change, or a record of effects already
   delivered.
 - The name is a slug of 1–64 characters from `[a-z0-9-]`, not a path, and it
-  need not equal the declaration's filename. A snapshot may declare each name
+  need not equal the routine's name. A snapshot may declare each name
   in one routine declaration only. `check` and managed acceptance report E309
   for an invalid name and at every declaration of a repeated name.
 - The state stays with the host, outside the store. A host keys it by the
   store's identity and the name, so it can continue after the declaration is
   renamed or moved and authorized again. A host that cannot keep named state
   declines the declaration. The CLI does not keep, locate, or read it.
-- Earlier CLI versions reject a declaration with `state` as an unknown field.
-  Upgrade every writer and validator of a store before adding the field.
 
 See the [routine declarations annex](spec/annex-routines.md#6-execution-state)
 and the [adapters annex](spec/annex-adapters.md#5-operational-guidance).
@@ -89,8 +208,8 @@ See [CLI §2.2](cli/README.md#22-https-credentials) and the
   settings its host supplies. An [examples index](../examples/README.md)
   describes every bundled example, and release archives include both.
 
-Stores created with rc.3 or later need no change. The inherited rc.3 format and
-upgrade notes follow.
+Stores created with rc.3 or later that declare no routine need no change. The
+inherited rc.3 format and upgrade notes follow.
 
 ## Explicit schema references from rc.3
 

@@ -2,53 +2,88 @@ package checker
 
 import (
 	"bytes"
-	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 
 	"github.com/ontopix/engram/internal/documentprofile"
 )
 
-var errRoutineDeclaration = errors.New("invalid routine declaration")
+// routineFormat is the exact `engram` value of a v2 routine declaration.
+const routineFormat = "routine/v2"
 
-// parseRoutineDeclaration checks the closed v1 routine declaration profile.
-// It deliberately has no scheduler, clock, or runtime dependency: eligibility
-// is configuration that can be validated from the declaration bytes alone.
-//
-// It also returns the execution-state name the declaration declares, or ""
-// when it declares none. A conforming name is returned even with an error:
-// annex-routines §3 compares declared names across a snapshot whether or not
-// their declarations are otherwise valid.
-func parseRoutineDeclaration(data []byte) (string, error) {
+// parsedRoutine is the result of reading one ROUTINE.md.
+type parsedRoutine struct {
+	// Document is the parsed declaration. It is nil when the frontmatter
+	// delimiters or YAML are unusable, which leaves the body unavailable.
+	Document *documentprofile.Document
+	// State is the execution-state name the declaration declares, or "" when
+	// it declares none. A conforming name is reported even when the
+	// declaration is otherwise invalid: annex-routines §3 compares declared
+	// names across a snapshot whether or not their declarations are valid.
+	State string
+	// Name, Description, and Cron are set only for a valid declaration.
+	Name        string
+	Description string
+	Cron        string
+}
+
+// routineError is one violated rule of the declaration profile. Its text is
+// diagnostic detail; the normative identity is E309 at the declaration.
+type routineError string
+
+func (e routineError) Error() string { return string(e) }
+
+// parseRoutineDeclaration checks the closed v2 routine declaration profile
+// for the declaration of the routine directory named directoryName. It
+// deliberately has no scheduler, clock, or runtime dependency: eligibility is
+// configuration that can be validated from the declaration bytes alone.
+func parseRoutineDeclaration(data []byte, directoryName string) (parsedRoutine, error) {
 	document, err := documentprofile.Parse(data)
 	if err != nil {
-		return "", errRoutineDeclaration
+		return parsedRoutine{}, routineError("routine declaration must begin with parseable frontmatter: " + err.Error())
 	}
+	result := parsedRoutine{Document: document}
 
 	root := document.YAML.Root
-	state := ""
 	if node, declared := root.Lookup("state"); declared {
 		name, ok := nodeString(node, declared)
 		if !ok || !documentprofile.ValidTypeSlug(name) {
-			return "", errRoutineDeclaration
+			return result, routineError("state must be a string of 1-64 characters from [a-z0-9-] with no leading, trailing, or doubled hyphen")
 		}
-		state = name
+		result.State = name
 	}
-	if unknownKeys(root, map[string]struct{}{"engram": {}, "cron": {}, "state": {}}) {
-		return state, errRoutineDeclaration
+	for _, member := range root.Mapping {
+		switch member.Key {
+		case "engram", "name", "description", "cron", "state":
+		default:
+			return result, routineError(fmt.Sprintf("unknown frontmatter field %q: a routine declaration admits only engram, name, description, cron, and state", member.Key))
+		}
 	}
-	engram, ok := stringField(root, "engram")
-	if !ok || engram != "routine/v1" {
-		return state, errRoutineDeclaration
+	format, ok := stringField(root, "engram")
+	switch {
+	case ok && format == "routine/v1":
+		return result, routineError("engram is routine/v1, the retired single-file form: declare engram: " + routineFormat + " and add name and description")
+	case !ok || format != routineFormat:
+		return result, routineError("engram must be the string " + routineFormat)
+	}
+	name, ok := stringField(root, "name")
+	if !ok || name != directoryName {
+		return result, routineError(fmt.Sprintf("name must be the string %q, the name of the routine directory", directoryName))
+	}
+	description, err := documentprofile.Description(root)
+	if err != nil {
+		return result, routineError(err.Error())
 	}
 	cron, ok := stringField(root, "cron")
 	if !ok || !validRoutineCron(cron) {
-		return state, errRoutineDeclaration
+		return result, routineError("cron must be a string in the closed five-field UTC profile")
 	}
 	if len(bytes.Trim(document.BodyBytes(), " \t\n\r")) == 0 {
-		return state, errRoutineDeclaration
+		return result, routineError("instructions body is empty")
 	}
-	return state, nil
+	result.Name, result.Description, result.Cron = name, description, cron
+	return result, nil
 }
 
 // validRoutineCron implements annex-routines §4's closed five-field UTC

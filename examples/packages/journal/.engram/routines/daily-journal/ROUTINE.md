@@ -1,5 +1,7 @@
 ---
-engram: routine/v1
+engram: routine/v2
+name: daily-journal
+description: "Consolidates the day's evidence from the authorized sources into one daily journal log."
 cron: "0 20 * * *"
 ---
 # Daily activity journal

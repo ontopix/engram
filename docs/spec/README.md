@@ -2,7 +2,7 @@
 
 **Version:** v1
 **Status:** Draft
-**Revision:** 2026-11-11
+**Revision:** 2026-12-09
 **Normative status:** Normative
 
 ## Table of contents
@@ -81,7 +81,7 @@ This specification defines five independent conformance targets:
 
 | Target | Criterion |
 |---|---|
-| **Snapshot** | No `E` finding from the static E1xx–E4xx rules for one logical state, including any hook-program files and routine declarations it contains |
+| **Snapshot** | No `E` finding from the static E1xx–E4xx rules for one logical state, including any hook-program files and routine directories it contains |
 | **Managed state** | A conforming current accepted snapshot plus the repository identity, raw-tip projection, and current presentation rules of the normative [Git annex](annex-git.md), without a claim about earlier accepted history |
 | **Managed store** | A conforming managed state plus the complete accepted-lineage rules of the normative [Git annex](annex-git.md) |
 | **Tool** | The applicable consumer or executor obligations in this specification |
@@ -147,7 +147,8 @@ Any directory in a snapshot — the root included — MAY contain an
   ([§6](#6-types-and-schemas));
 - `.engram/hooks/` — optional preparation-hook programs
   ([§8](#8-changesets-and-preparation-hooks));
-- `.engram/routines/` — optional scheduled-routine declarations
+- `.engram/routines/` — optional scheduled-routine directories, each a
+  declaration with its support files
   ([routine declarations annex](annex-routines.md));
 - `.engram/cache/` — RESERVED for derived state
   ([§10](#10-derived-state)); at the root only.
@@ -283,7 +284,8 @@ comparison is used only for E106; identity and ordering continue to use
 the original NFC logical name and its UTF-8 encoding.
 
 Every text file whose format is defined by this specification — store
-markdown, `root.yaml`, hook programs, and routine declarations — MUST
+markdown, `root.yaml`, hook programs, and the routine Markdown of the
+[routine declarations annex](annex-routines.md) — MUST
 be encoded in UTF-8 without a byte-order mark, MUST use LF line endings
 (CR is forbidden), and MUST end with LF. Markdown structure normed by
 this specification — headings, fenced code blocks, inline code spans,
@@ -470,6 +472,12 @@ more entry lines each followed by LF, and the closing marker plus LF.
 There are no blank lines inside the region; an empty catalog has the
 two marker lines consecutively. The region is never edited by hand and
 never carries prose.
+
+The README of a directory that declares routines carries a second
+machine-owned region, the routines region, whose markers, layout, and
+conditions are defined by the
+[routine declarations annex](annex-routines.md) independently of
+`catalog`.
 
 Catalog labels and descriptions use the following **catalog-text
 escape**. Scan the input Unicode string once, without normalization, and
@@ -1237,10 +1245,15 @@ the offending artifact or entry. For cross-artifact rules:
   (`<D>/.engram/hooks` or
   `<D>/.engram/hooks/prepare-changeset`); a validly named hook program's
   interpreter error uses that file;
-- E309 routine-tree layout or filename findings use the wrong-kind boundary
-  itself or the nearest containing normed `<D>/.engram/routines` directory;
-  a validly named routine declaration's frontmatter, schedule, or body error
-  uses that file;
+- E309 routine-tree layout findings use a wrong-kind `.engram/routines`
+  boundary itself; the containing `<D>/.engram/routines` directory for a
+  direct entry that is neither a routine directory nor a retired
+  declaration; a routine directory that lacks its declaration; or the
+  containing directory for an entry that is not admitted below a routine
+  directory. A validly named symbolic link is not such an entry: it
+  produces E103 at its own path (§2.4). A routine declaration's
+  frontmatter, schedule, or body error uses that declaration;
+- E406 uses the `README.md` whose routines region is concerned;
 - E5xx transition findings use the affected base-state record or schema
   path, except E506, which uses the added candidate schema path;
 - E6xx managed-state and managed-store findings use the store root `.`;
@@ -1313,7 +1326,12 @@ Consequently:
   logical name or description required to regenerate that catalog is
   unavailable;
   independently evaluable missing/duplicated-marker and `catalog: none`
-  conditions continue; and
+  conditions continue;
+- an E406 condition is suppressed when it depends on a routine declaration
+  that E108 makes unavailable: the byte-exact-regeneration condition
+  always, and the required-or-forbidden condition when no available
+  declaration decides it; independently evaluable marker conditions
+  continue; and
 - an E5xx rule requires its base and candidate inputs. The explicit empty
   initialization base is available; another missing base is not. E501
   and E502 require an evaluable base type and policy.
@@ -1345,11 +1363,13 @@ inputs to check.
 
 Anything computed from the store — full-text or vector indexes,
 backlink tables, search caches, published mirrors — is **derived
-state**. The generated catalog region required inside each README by
-[§5](#5-directory-readmes) is the one materialized-store
-exception: its authoritative inputs are the source names, kinds,
+state**. The generated regions required inside a README by
+[§5](#5-directory-readmes) are the one materialized-store
+exception. The catalog's authoritative inputs are the source names, kinds,
 descriptions, `pinned` values, and README catalog mode defined by §5.2;
 a mismatch produces E405 rather than making the stale catalog authoritative.
+The routines region's authoritative inputs are the routine declarations of
+its directory, and a mismatch produces E406.
 
 - By definition, derived state is discardable without loss of store
   truth and, when needed, regenerable by its owning system from the
@@ -1707,7 +1727,7 @@ stable interface.
 | E306 | Mutually exclusive policies both set to `true` |
 | E307 | Root does not define `note@v1`, or a note revision violates [§6.3](#63-the-note-baseline) |
 | E308 | Under §2.4 precedence, a hook boundary or tree has a wrong kind, contains an entry other than `prepare-changeset/` or its direct regular programs, has an invalid hook filename, or has an invalid interpreter line under [§8.2](#82-prepare-changeset-hook-programs) |
-| E309 | Under §2.4 precedence, a routine boundary or tree has a wrong kind, contains an entry other than a direct `<slug>.md` regular declaration, or a routine declaration violates the [routine declarations annex](annex-routines.md) |
+| E309 | Under §2.4 precedence, a routine boundary has a wrong kind, a `.engram/routines/` directory contains a direct entry other than a real directory named `<slug>` or a regular file named `<slug>.md`, a routine directory lacks its direct regular `ROUTINE.md` or contains an entry that is not admitted, or a routine declaration violates the [routine declarations annex](annex-routines.md) |
 | E310 | Selected schema family does not contain the exact revision required by a record |
 
 ### E4xx — Links and catalogs
@@ -1719,6 +1739,7 @@ stable interface.
 | E403 | Link target escapes the store, wikilink form is invalid, or local markdown destination form is invalid |
 | E404 | Relative markdown link destination does not exist |
 | E405 | Catalog region missing, duplicated, present with `catalog: none`, or not byte-exact with [§5.2](#52-the-catalog) regeneration |
+| E406 | Routines region missing, duplicated, present in a directory that declares no listable routine, or not byte-exact with the regeneration of the [routine declarations annex](annex-routines.md) |
 
 ### E5xx — Changeset and policy
 
@@ -1746,6 +1767,7 @@ stable interface.
 | W901 | Content directory, record, or asset name does not use the exact advisory ASCII slug/extension form of §2.6 |
 | W903 | `description` duplicated verbatim across records |
 | W904 | Schema contains one or more ignored `x-<vendor>-*` annotation keywords |
+| W905 | Retired single-file routine declaration: a direct regular `<slug>.md` of a `.engram/routines/` directory, ignored under the [routine declarations annex](annex-routines.md) |
 
 ---
 

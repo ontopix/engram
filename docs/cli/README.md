@@ -15,12 +15,18 @@ The CLI handles operations that need whole-store validation, managed history,
 or runtime integration. Ordinary reading and content search remain filesystem
 operations.
 
-This CLI validates the static `.engram/routines/` declaration format,
-including E309 and managed Git projection. That validation covers a
-declaration's optional `state` name and its uniqueness within the snapshot.
-The CLI does not bind, schedule, or execute routines, and it neither keeps,
-locates, nor reads their execution state; those controller responsibilities
-remain external under the routine declarations annex.
+This CLI validates the static format of the routine directories under
+`.engram/routines/`, including E309, E406, W905, and managed Git projection.
+That validation covers each routine's layout, its `ROUTINE.md` declaration,
+the links in its routine Markdown, a declaration's optional `state` name and
+its uniqueness within the snapshot, and the routines region of each directory
+map. A retired single-file declaration is reported and otherwise ignored.
+`routines` lists what a store declares, `fmt` regenerates the routines
+regions, and `mv` rewrites inbound links in routine Markdown. The CLI does not
+bind, schedule, or execute routines, it never runs or decodes a support file
+that is not routine Markdown, and it neither keeps, locates, nor reads
+execution state; those controller responsibilities remain external under the
+routine declarations annex.
 
 ## 1. Command model
 
@@ -42,6 +48,7 @@ engram
 ├── log
 ├── add
 ├── check
+├── routines
 ├── fmt
 ├── new
 ├── mv
@@ -72,6 +79,7 @@ Authority is intentionally centralized:
 | `config` | This CLI contract and the non-normative adapters annex |
 | `status`, `diff`, `log` | Git annex §§3 and 5 |
 | `check` | Core §9; Git annex §§3 and 8 for managed forms |
+| `routines` | Routine declarations annex §§2–3 and §8 |
 | `add`, `fmt`, `new`, `mv`, `schema` | Core §§5–8; Git annex §5 for working drafts and staging |
 | `commit`, `revert` | Core §8; Git annex §4 and Appendix B |
 | `hooks` | Core §8 and Appendix C |
@@ -114,7 +122,7 @@ description:
 | Help category | Commands |
 |---|---|
 | Create, obtain, and connect stores | `init`, `clone`, `attach`, `detach`, `setup`, `config` |
-| Inspect state | `status`, `diff`, `log`, `check` |
+| Inspect state | `status`, `diff`, `log`, `check`, `routines` |
 | Work on the current draft | `add`, `fmt`, `new`, `mv`, `schema` |
 | Accept and undo changes | `commit`, `revert` |
 | Manage hooks and trust | `hooks` |
@@ -149,9 +157,9 @@ the Git annex. Discovery never treats an enclosing project repository as the
 owner of an independent store.
 
 `--store PATH` selects that exact existing snapshot root. It is accepted by
-`status`, `diff`, `log`, `add`, discovery-based `check`, `fmt`, `new`, `mv`,
-`schema list/show/copy`, `commit`, `revert`, `hooks`, `pull`, `push`, and
-`doctor` without a positional path. It is not accepted by `init`, `clone`,
+`status`, `diff`, `log`, `add`, discovery-based `check`, `routines`, `fmt`,
+`new`, `mv`, `schema list/show/copy`, `commit`, `revert`, `hooks`, `pull`,
+`push`, and `doctor` without a positional path. It is not accepted by `init`, `clone`,
 `attach`, `detach`, `setup`, `config`, `schema inventory`, `version`, explicit-path or
 snapshot-pair `check`, or positional-path `doctor`.
 
@@ -475,6 +483,7 @@ flags do not change JSON shape.
 | `log` | newest-first `commits` |
 | `add` | `changed` and the complete resulting `staged` changes |
 | `check` | one validation result |
+| `routines` | ordered `routines` descriptions, ordered logical `unlistable` routine-directory paths, and ordered logical `retired` declaration paths |
 | `fmt` | `dry_run`, `check`, `changed`, and affected logical `paths` |
 | `new` | `dry_run`, `changed`, logical `record`, affected `catalogs` |
 | `mv` | `dry_run`, `changed`, logical `from` and `to`, rewritten document `paths`, affected `catalogs` |
@@ -500,6 +509,8 @@ Nested objects are closed in protocol v1:
   `conflicts` paths;
 - each `doctor` check has `name`, `class`, `status`, nullable `path`, and
   nullable `detail`; its `recovery` shape is defined in §11.1;
+- a `routines` description has the logical `path` of the routine directory,
+  `name`, `cron`, nullable `state`, and `description`;
 - `version.git` has nullable string `version` and boolean `supported`;
   `version.build` has string `go`, `os`, and `arch` plus nullable string
   `revision`; and
@@ -892,6 +903,43 @@ cross-file rules mean that validating only the paths in a Git diff cannot
 establish snapshot or changeset conformance. Use the bounded diff to choose
 what an agent inspects, and retain complete candidate validation at acceptance.
 
+### 5.5 `routines`
+
+```text
+engram routines
+```
+
+Lists the routines that the selected snapshot declares. Like `check` without a
+mode, it reads the plain files of the store selected by discovery or `--store`
+and requires no Git; it reports the working files, not accepted history.
+
+A routine is listed when it is listable under the
+[routine declarations annex §8](../spec/annex-routines.md#8-listing-in-the-directory-map):
+its directory layout is valid and its declaration produces no E309. A
+declaration that cannot be decoded (E108) is not listed either. Text output
+is one line per routine, ordered by the UTF-8 bytes of the routine directory
+path, with four tab-separated values: that logical path, the `cron` string,
+the state name or `-` when the declaration names none, and the description.
+JSON returns the same routines as `routines`, with `state` null when absent.
+
+A routine directory that is present but not listable is never guessed at. Its
+logical path is returned in `unlistable`, text output adds one
+``not listable: PATH (run `engram check`)`` line for it after the listed
+routines, and the outcome is `issues`; `check` reports the reason.
+
+A retired declaration, a regular file `.engram/routines/<slug>.md` in the
+earlier single-file form, is not a routine and is never listed. Its logical
+path is returned in `retired`, ordered by its UTF-8 bytes, and text output
+adds one ``retired: PATH (run `engram check`)`` line for it after the lines
+above, so that an operator sees why a routine is absent. A retired
+declaration does not change the outcome or the exit status; `check` reports
+it as the advisory W905. Any other entry of `.engram/routines/` that is not a
+routine directory is reported by `check` only. A store that declares no
+routine and holds no retired declaration returns three empty arrays and `ok`.
+
+The command is read-only. It neither binds, schedules, nor runs a routine, and
+listing one grants no authority to run it.
+
 ## 6. Working-draft and staging helpers
 
 `fmt`, `new`, `mv`, and `schema copy` edit only the managed working draft and
@@ -932,15 +980,24 @@ acceptance.
 engram fmt [PATH...] [--check] [--dry-run]
 ```
 
-Regenerates only catalog marker regions. With no paths it selects every
-logical content-directory README; a directory path selects only its own
-README, and a README path selects itself. Paths are literal, not globs.
+Regenerates only the two machine-owned marker regions of a map: the catalog
+region and the routines region. With no paths it selects every logical
+content-directory README; a directory path selects only its own README, and a
+README path selects itself. Paths are literal, not globs.
 
 `--check` is read-only and returns `issues` when bytes would change.
 `--dry-run` reports edits without applying them; when combined, `--check`
 controls the exit status. The command does not reformat YAML, rewrite prose,
 create missing maps, repair marker grammar, stage, or commit. A valid
-`catalog: none` map is an unchanged selection.
+`catalog: none` map has no catalog region to regenerate.
+
+The routines region is regenerated from the listable routines of the map's
+directory and is independent of `catalog`. As with the catalog, `fmt` writes
+only between markers that are already there: a map that needs the region and
+lacks its two marker lines, or that carries them where the directory declares
+no listable routine, is a conflict that names the lines to add or remove. The
+author places `<!-- engram:routines -->` and `<!-- /engram:routines -->`, in
+that order, where the listing belongs in the map's prose.
 
 ### 6.3 `new`
 
@@ -983,7 +1040,10 @@ parent must already exist. Version v1 does not move directories.
 
 As one helper operation, `mv` moves the file, regenerates affected catalogs,
 and rewrites inbound wikilinks plus local Markdown link/image destinations
-whose meaning would otherwise change. Rewrites preserve labels, titles,
+whose meaning would otherwise change. Link sources are records, maps, schema
+documents, and routine Markdown: a routine declaration and every support file
+whose name ends in `.md`. Other support files are never read or rewritten.
+Rewrites preserve labels, titles,
 query/fragment suffixes, and every unrelated source byte. Unsupported or
 ambiguous source presentations cause a conflict; the command never guesses or
 partially rewrites. There is no option to suppress required rewrites.

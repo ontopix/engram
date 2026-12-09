@@ -1,5 +1,7 @@
 ---
-engram: routine/v1
+engram: routine/v2
+name: invalid-state
+description: "Names its execution state with a path."
 cron: "17 2 * * *"
 state: journal/capture
 ---

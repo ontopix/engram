@@ -17,16 +17,16 @@ import (
 // reusing an audit after its rule-set identity changes. A repository test binds
 // every value to the authoritative checked-in documents.
 const (
-	acceptedAuditCoreRevision     = "2026-11-11"
-	acceptedAuditCoreSHA256       = "2e41e89da5f17e56039be77b9b344b95e6ed6b9a1c6432f0514d49044bf72496"
+	acceptedAuditCoreRevision     = "2026-12-09"
+	acceptedAuditCoreSHA256       = "bfdd275701a5b8a0ee3d7216001aefd1b9bc5453ff9646f85723baa8e9195ea9"
 	acceptedAuditGitRevision      = "2026-11-11"
 	acceptedAuditGitSHA256        = "ae33d291978acf77ce7c6e72d8b9ffe3bccd19a3abb24837b00f56d1d905ee94"
-	acceptedAuditRoutinesRevision = "2026-12-08"
-	acceptedAuditRoutinesSHA256   = "40db4b3942ef6c22846e6ea7600d46ee4e45aeaf1a845403ca122667750d83d7"
+	acceptedAuditRoutinesRevision = "2026-12-09"
+	acceptedAuditRoutinesSHA256   = "f10f166d811c7a0c5ca126963c7bef105f008e1c2d22cfaf09fa7695b674a641"
 
 	acceptedAuditRuleSetIdentity = "core/v1@" + acceptedAuditCoreRevision + "@sha256:" + acceptedAuditCoreSHA256 +
 		";annex-git/v1@" + acceptedAuditGitRevision + "@sha256:" + acceptedAuditGitSHA256 +
-		";annex-routines/v1@" + acceptedAuditRoutinesRevision + "@sha256:" + acceptedAuditRoutinesSHA256
+		";annex-routines/v2@" + acceptedAuditRoutinesRevision + "@sha256:" + acceptedAuditRoutinesSHA256
 )
 
 type acceptedAuditLoader func(context.Context, *Store) (*AcceptedAudit, error)
@@ -197,6 +197,24 @@ func cloneCheckerSnapshot(source *checker.Snapshot) *checker.Snapshot {
 	for name, directoryMap := range source.Maps {
 		result.Maps[name] = cloneCheckerMap(directoryMap)
 	}
+	if source.Routines != nil {
+		result.Routines = make([]*checker.Routine, len(source.Routines))
+		for index, routine := range source.Routines {
+			result.Routines[index] = cloneCheckerRoutine(routine)
+		}
+	}
+	if source.RetiredRoutines != nil {
+		result.RetiredRoutines = append([]string{}, source.RetiredRoutines...)
+	}
+	return &result
+}
+
+func cloneCheckerRoutine(source *checker.Routine) *checker.Routine {
+	if source == nil {
+		return nil
+	}
+	result := *source
+	result.State = cloneAuditString(source.State)
 	return &result
 }
 
@@ -357,6 +375,13 @@ func cloneSnapshotTree(source *snapshot.Tree) *snapshot.Tree {
 	}
 	for name, kind := range source.Boundaries {
 		result.Boundaries[name] = kind
+	}
+	if source.Routines != nil {
+		result.Routines = make([]snapshot.Routine, len(source.Routines))
+		for index, routine := range source.Routines {
+			routine.Directories = append([]string(nil), routine.Directories...)
+			result.Routines[index] = routine
+		}
 	}
 	return result
 }

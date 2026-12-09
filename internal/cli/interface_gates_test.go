@@ -36,6 +36,7 @@ var protocolCommandGoldens = []commandGolden{
 	{CommandLog, []string{"log"}, "engram log [-n COUNT] [--oneline]", []string{"log", "-n", "1"}, StoreAllowed},
 	{CommandAdd, []string{"add"}, "engram add PATH...\nengram add --all", []string{"add", "--all"}, StoreAllowed},
 	{CommandCheck, []string{"check"}, "engram check [PATH]\nengram check --accepted\nengram check --history\nengram check --staged\nengram check --base BASE --candidate CANDIDATE", []string{"check"}, StoreConditional},
+	{CommandRoutines, []string{"routines"}, "engram routines", []string{"routines"}, StoreAllowed},
 	{CommandFmt, []string{"fmt"}, "engram fmt [PATH...] [--check] [--dry-run]", []string{"fmt", "--dry-run"}, StoreAllowed},
 	{CommandNew, []string{"new"}, "engram new TYPE_REF PATH --description TEXT [--fields FILE] [--body FILE|-] [--title TEXT] [--dry-run]", []string{"new", "note@v1", "topics/new.md", "--description", "A note.", "--dry-run"}, StoreAllowed},
 	{CommandMove, []string{"mv"}, "engram mv FROM TO [--dry-run]", []string{"mv", "old.md", "new.md", "--dry-run"}, StoreAllowed},
@@ -126,34 +127,35 @@ const rootHelpGolden = "Usage:\n" +
 	"  engram [GLOBAL-OPTIONS] COMMAND [ARGS]\n\n" +
 	"These are the engram commands grouped by workflow:\n\n" +
 	"Create, obtain, and connect stores:\n" +
-	"  init     Create or initialize a managed store\n" +
-	"  clone    Clone a managed store into a new directory\n" +
-	"  attach   Attach a store through a project memory manifest\n" +
-	"  detach   Detach a store from a project memory manifest\n" +
-	"  setup    Converge project memories and agent-harness integration\n" +
-	"  config   Inspect and edit declarative project setup\n\n" +
+	"  init      Create or initialize a managed store\n" +
+	"  clone     Clone a managed store into a new directory\n" +
+	"  attach    Attach a store through a project memory manifest\n" +
+	"  detach    Detach a store from a project memory manifest\n" +
+	"  setup     Converge project memories and agent-harness integration\n" +
+	"  config    Inspect and edit declarative project setup\n\n" +
 	"Inspect state:\n" +
-	"  status   Show working draft and initial candidate status\n" +
-	"  diff     Show changes between store states\n" +
-	"  log      Show accepted store history\n" +
-	"  check    Validate a snapshot, candidate, or transition\n\n" +
+	"  status    Show working draft and initial candidate status\n" +
+	"  diff      Show changes between store states\n" +
+	"  log       Show accepted store history\n" +
+	"  check     Validate a snapshot, candidate, or transition\n" +
+	"  routines  List the routines a store declares\n\n" +
 	"Work on the current draft:\n" +
-	"  add      Add working draft changes to the initial candidate\n" +
-	"  fmt      Regenerate catalog marker regions\n" +
-	"  new      Create one typed record and update its catalog\n" +
-	"  mv       Move one record and preserve link meaning\n" +
-	"  schema   Inspect and copy schemas\n\n" +
+	"  add       Add working draft changes to the initial candidate\n" +
+	"  fmt       Regenerate catalog and routine listing regions\n" +
+	"  new       Create one typed record and update its catalog\n" +
+	"  mv        Move one record and preserve link meaning\n" +
+	"  schema    Inspect and copy schemas\n\n" +
 	"Accept and undo changes:\n" +
-	"  commit   Prepare, validate, and accept the initial candidate\n" +
-	"  revert   Revert an accepted commit through a new transaction\n\n" +
+	"  commit    Prepare, validate, and accept the initial candidate\n" +
+	"  revert    Revert an accepted commit through a new transaction\n\n" +
 	"Manage hooks and trust:\n" +
-	"  hooks    Inspect and manage preparation-hook trust\n\n" +
+	"  hooks     Inspect and manage preparation-hook trust\n\n" +
 	"Synchronize repositories:\n" +
-	"  pull     Synchronize accepted history from a remote\n" +
-	"  push     Publish accepted history to a remote\n\n" +
+	"  pull      Synchronize accepted history from a remote\n" +
+	"  push      Publish accepted history to a remote\n\n" +
 	"Diagnose and inspect runtime:\n" +
-	"  doctor   Diagnose integration and recovery state\n" +
-	"  version  Show CLI and specification compatibility\n\n" +
+	"  doctor    Diagnose integration and recovery state\n" +
+	"  version   Show CLI and specification compatibility\n\n" +
 	"Global options:\n" +
 	"  -s, --store PATH       Select a store root\n" +
 	"      --format FORMAT    Set output format: text or json\n" +
