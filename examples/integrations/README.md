@@ -35,13 +35,35 @@ latter from the bundled snapshot:
 ```sh
 go build -o ./engram ./cmd/engram
 store_root="../integration-memory"
-cp -R examples/minimal "$store_root"
-./engram init "$store_root"
+mkdir "$store_root" &&
+  cp -R examples/minimal/. "$store_root/" &&
+  ./engram init "$store_root"
 ```
 
 Use a fresh `store_root`, and configure your Git author name and email before
 running `init`. The runtime-specific examples assume the resulting `engram`
 binary is on `PATH`.
+
+## Maintenance from an adapter
+
+Use the [checked package example](../packages/README.md#install-a-package)
+from a trusted source checkout for `people`, `project` or `journal`. Pass a
+reviewed base commit from the controller. A package, its routines and the
+store itself cannot authorize installation or publication.
+
+Before any maintenance edit, reserve a checkout, verify the destination is
+absent and inspect `status`, `diff --staged` and `schema list` at the intended
+parent. Compare **family names** across all inherited revisions and review
+their policies. Stop on collisions, untracked records, prior staging or map
+edits. Keep the original checkout intact and isolate the work if necessary.
+After formatting just the affected maps, stage literal paths and compare
+the entire index and map contents to the approved change before acceptance.
+
+Inspect `config sync show` and the pending history against the authorized
+destination. A grant can target a different branch from the upstream.
+Use `commit --no-sync` for local work even with a grant. A later sync can
+publish earlier commits too. Keep private work in a separate store and
+require separate authorization for the whole outgoing history.
 
 ## Unattended capture
 
@@ -59,8 +81,11 @@ including their managed local commits, without asking again for each write.
 At completed work steps, capture only new information useful to future work.
 Check existing memory and update or link it instead of duplicating it; preserve
 observed sources and distinguish facts from inferences. If nothing useful is
-new, leave memory unchanged. Use the canonical write workflow and stage only
-the intended operation. Other stores remain read-only under this policy.
+new, leave memory unchanged. Use the canonical write workflow. Stop before
+editing if another operation has staged changes or shares an edited map.
+Stage only the intended paths, review the entire index and use
+`engram commit --no-sync` even when a synchronization grant exists.
+Other stores remain read-only under this policy.
 This grant does not include hook execution, network synchronization, or new
 credentials. Preserve unrelated drafts and report conflicts or failures in the
 run result. If acceptance may already have occurred, inspect acceptance and

@@ -174,18 +174,69 @@ to `MEMORY.md` in `AGENTS.md` or `CLAUDE.md`. Run with `--dry-run` to inspect
 the planned files. Repeating setup is idempotent; locally modified installed
 skills are reported as conflicts rather than overwritten.
 
-## Normal write cycle
+## Before a maintenance write
 
-The normal cycle is explicit. In a store that already contains a `topics/`
-content directory and map:
+Reserve the checkout for one writer through acceptance. Individual CLI locks
+do not cover a sequence of commands. From the intended store root, inspect
+both layers of pending edits and the local history before changing files.
 
 ```sh
-engram status
+engram status --format json
+engram diff --staged
+engram config sync show
+engram log --oneline
+```
+
+Stop on errors, replay, any staged change or unrelated working draft. An
+untracked note can enter a catalog when you format it. A map with pending
+prose would stage that prose along with its generated lines, even if you
+select only the map. Leave this work intact and use a clean checkout.
+Check every destination for existing files, directories and links.
+
+For a shared store, verify the intended remote URL, branch and base commit
+independently. A grant can differ from the upstream. `status` has only local
+observations and a missing count proves nothing. Review every pending commit
+with `engram log` and `engram diff BASE COMMIT` using full parent and child
+IDs. A net diff can hide a change reverted later. If the base is uncertain
+or unrelated commits are pending, isolate the work in a fresh authorized
+clone of the intended branch.
+
+For a [package installation](../examples/packages/README.md#install-a-package),
+use the checked example from the trusted source checkout. Inspect
+`engram schema list` at the root before copying. For a different placement
+use `--at PARENT` at the existing parent. Any inherited revision of a package
+family prevents a second definition below it (E304). The example store
+created above with `--schema person@v1 --schema project@v1` already has
+both families. Compare policies and adopt only compatible conventions there.
+
+Format only affected maps, stage literal paths and review **all** of
+`engram diff --staged`, including map prose, before committing. Selecting
+paths leaves previous index entries in place. Stop on any unexpected bytes
+or applicable hook that has not been authorized for this operation. Use
+`commit --no-sync` for local acceptance even with a grant. A subsequent
+sync, including one triggered by another commit, can publish every pending
+commit. Review that history again before allowing publication. Keep private
+material in a separate store.
+
+## Normal write cycle
+
+Start with a clean checkout that already contains a `topics/` content
+directory and map. Check `engram status` before editing. Stop if another
+operation has staged changes or an edit could enter the same catalog.
+
+```sh
 engram new note@v1 topics/example.md \
   --description "An example durable memory." --title "Example"
 engram add topics/example.md topics/README.md
+engram diff --staged
 engram check --staged
-engram commit -m "Record example"
+```
+
+After the checks pass and you have reviewed the full staged diff, accept
+the change locally.
+
+```sh
+engram commit --no-sync -m "Record example"
 ```
 
 The worktree is a working draft; the index is the initial candidate. Commit
@@ -238,11 +289,24 @@ it:
 <!-- /engram:routines -->
 ```
 
+For a new root routine with only a declaration, start with the
+[maintenance checks](#before-a-maintenance-write) before creating the
+directory or editing the map. After writing the declaration and markers,
+run the following steps individually. Review the full staged diff and
+stop on any error or unrelated edit. List any approved support files by
+their exact paths too.
+
 ```sh
-engram fmt
-engram add --all
+engram fmt README.md
+engram add .engram/routines/weekly-review/ROUTINE.md README.md
+engram diff --staged
 engram check --staged
-engram commit -m "Declare the weekly review routine"
+```
+
+After review, accept the declaration and map together.
+
+```sh
+engram commit --no-sync -m "Declare the weekly review routine"
 ```
 
 `fmt` needs a managed store and never adds or removes the marker lines. In a
@@ -506,20 +570,30 @@ engram routines
 declaration is not a routine for Engram: it is not listed in the map of its
 directory, and a host must not bind or run it.
 
-Convert each one in place, in every directory that has one:
+Perform the [maintenance checks](#before-a-maintenance-write) first. Convert
+each retired declaration in place. Check that the new directory is absent.
 
-1. move `.engram/routines/<slug>.md` to `.engram/routines/<slug>/ROUTINE.md`;
-2. in its frontmatter, set `engram: routine/v2` and add `name: <slug>` and a
-   one-line `description`; keep `cron` and any `state` as they are;
-3. add the two routines marker lines to the `README.md` of the directory that
-   holds that `.engram/`;
-4. run `engram fmt`, which fills the region; and
-5. accept the change as any other:
+1. Move `.engram/routines/<slug>.md` to `.engram/routines/<slug>/ROUTINE.md`.
+2. In its frontmatter, set `engram: routine/v2` and add `name: <slug>` and a
+   one-line `description`. Keep `cron` and any `state` as they are.
+3. If missing, add the two routines marker lines to the `README.md` of the
+   directory that holds that `.engram/`.
+4. Format only that map, stage both sides of the move and the changed map,
+   and review the complete index. For a root `weekly-review` declaration,
+   run each command separately and stop on error or unexpected content.
 
    ```sh
-   engram add --all
+   engram fmt README.md
+   engram add .engram/routines/weekly-review.md \
+     .engram/routines/weekly-review/ROUTINE.md README.md
+   engram diff --staged
    engram check --staged
-   engram commit -m "Convert routines to routine directories"
+   ```
+
+5. After review, accept the conversion locally.
+
+   ```sh
+   engram commit --no-sync -m "Convert the weekly review routine"
    ```
 
 `engram routines` then lists the routine and reports nothing as retired.
