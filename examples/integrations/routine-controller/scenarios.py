@@ -44,7 +44,8 @@ class Lab:
         self.env = {name: str(home) for name in
                     ("HOME", "USERPROFILE", "APPDATA", "XDG_DATA_HOME", "XDG_CONFIG_HOME")}
         self.env.update(PATH=os.environ["PATH"], LC_ALL="C", GIT_CONFIG_NOSYSTEM="1",
-                        GIT_TERMINAL_PROMPT="0", GIT_ALLOW_PROTOCOL="file")
+                        GIT_TERMINAL_PROMPT="0", GIT_ALLOW_PROTOCOL="file",
+                        GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1")
         put(home, ".gitconfig", "[user]\nname = Lab\nemail = lab@example.test\n[commit]\ngpgsign = false\n")
 
     def command(self, *args, cwd=None, status=0):

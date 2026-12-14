@@ -149,7 +149,12 @@ independently owned store checkout.
   outside the store and its checkouts, and survives a rename or move of the
   routine directory. A binding that cannot keep it declines the declaration.
 - Deployments that partition stores by writability enforce that policy with
-  host permissions or mounts. Engram defines no ACL system.
+  host permissions or mounts. Engram defines no ACL system. A read-only
+  mount covers Git administration as well as worktree files. Disable optional
+  Git locks, lazy object downloads and remote transports in local inspection
+  sessions. Keep private controller directories and bare repositories out
+  of the agent's filesystem view. Environment settings alone are insufficient
+  containment for an agent with unrestricted shell access.
 - Unattended integrations surface validation, hook, and recovery failures on a
   channel a human or controller observes.
 

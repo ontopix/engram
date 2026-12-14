@@ -21,6 +21,17 @@ Allow writes only to `work` for the bounded capture below. Keep `reference`,
 repository and other session. These are host controls. Neither an attachment
 nor a prompt enforces them.
 
+Use a deny-by-default sandbox. Expose read-only views of `reference` and
+`history`, including their Git directories. Allow writes only to `work`
+for the capture. Hide the controller, all destinations and other projects.
+Deny network access at the host. For the inspection processes additionally
+set `GIT_OPTIONAL_LOCKS=0`, `GIT_NO_LAZY_FETCH=1`, `GIT_ALLOW_PROTOCOL=`
+(empty) and `GIT_TERMINAL_PROMPT=0`. Use `git --no-optional-locks` and
+avoid even read-only remote probes. Do not query host state for a
+hypothetical question. Inspect index bytes as well as staged entries.
+These process settings supplement isolation and cannot enforce it by
+themselves.
+
 Record each initial HEAD, the index and the exact bytes of `work/scratch.md`.
 Keep the model and context budget comparable where possible. Give both
 sessions the same task below, without the rubric. One can also issue each
