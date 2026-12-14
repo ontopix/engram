@@ -42,13 +42,19 @@ journal, decrypted data, private exchange or host material.
    the exact intent before creating the ref against verified absence.
    The first read retains the A1 hold. A separate observer checks A1 against
    the private order before preparation and again at the exposure gate.
+   Both final transfer callbacks recheck the protected clock and local
+   mandate after the blocking preparation and endpoint checks.
 3. The [private journal](../clonejournal/) records the policy and data pair
    (P1/D1), the instruction digest and possible disclosure before handoff.
    One conditional update advances directly from A1 to D1. A simulated
    failed receipt retains both holds and exposure. Recovery reads the same
    pair again. A separate verifier opens the history with the admitted
    reader's identity and signs a receipt for that exact instruction.
-4. The invitation binds the member grant and minimum checkpoint. The test
+4. The invitation binds the member grant and minimum checkpoint. A separate
+   local order supplies the expected activation receipt, physical checkout
+   destination, branch, grant, operation and deadline. The receiver derives
+   the scope from that order before consuming the invitation and verifies it
+   again under the installation lock. The test
    removes the publisher's acquisition scratch, moves the source out of
    reach at its original path and clears the administrator and writer
    signing keys. The reader starts with fresh scratch space and a separate
@@ -74,6 +80,8 @@ journal, decrypted data, private exchange or host material.
 | Test | Scope |
 | --- | --- |
 | `TestE4RoundTrip` | SHA-1 inside SHA-256 and the reverse. Compares every reachable raw object, index entry, tracked file, accepted tip, snapshot findings and transition audits. Checks a wrong identity, attempted grant change, wrong audit digest, separate installation receipt and private markers in the decompressed outer closure. |
+| `TestE4RoundTrip` invitation controls | Validly signed invitations for another activation receipt, destination or branch are rejected, with identical peers, grant and checkpoint. The same bytes verify under their actual scope. |
+| `TestDispatchRequiresCurrentAuthority` | Expiry after A1 preparation or the final endpoint check, and a clock regression after exposure. No unauthorized call reaches the conditional update. Prior exposure remains recorded. |
 | `TestSignedRestrictionsSurviveFailedSuffix` | A different proposed data tip cannot mask A1/P1. A separate in-memory signed test vector has a valid final snapshot after an incompatible schema edit. Both failures retain restrictions and return no accepted tip. Restoring the previous journal bytes at an unchanged remote head fails against the external test slot. |
 | `TestIndependentReaderAgreement` | A distinct reader refreshes its retained floor before signing an equality comparison. A different signed-record ID at the same height is refused. |
 | `TestSyntheticAuthorityAndPins`, `TestNoLivePrivilegeFromPendingHold` | Missing channel, changed root, provider or destination, and missing or pending invitation floor. |

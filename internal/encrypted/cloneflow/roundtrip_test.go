@@ -83,9 +83,12 @@ func TestE4RoundTrip(t *testing.T) {
 			must(t, err)
 			branch := "refs/heads/restored"
 			grant := f.member.Grant
+			operation, expires := nonce(), f.expires-60
+			order := cloneOrder{receipt: receipt, destination: destination, branch: branch, operation: operation,
+				minimum: cp, grant: grant, expires: expires}
 			invite := issue(t, f.publisher.profile, evidence.Plan{
-				Purpose: evidence.Invitation, Operation: nonce(), Subject: cp, Grant: grant,
-				Scope: hash([]byte(receipt + id + branch)), Expires: f.expires - 60,
+				Purpose: evidence.Invitation, Operation: operation, Subject: cp, Grant: grant,
+				Scope: invitationScope(receipt, id, branch), Expires: expires,
 			}, "administrator", "member")
 			inspectOuter(t, f.publisher, cp, f.member.Identity, []byte(grant.Recipient), []byte(receipt), invite.raw, []byte(original.Digest))
 
@@ -102,14 +105,8 @@ func TestE4RoundTrip(t *testing.T) {
 			reader, err := Open(ctx, cfg)
 			must(t, err)
 			pin := clonejournal.Pin{Binding: cp.Binding, Checkout: id, Branch: branch, Approval: hash(invite.raw), Minimum: cp, Grant: grant}
-			authenticate := func(ctx context.Context, p clonejournal.Pin) error {
-				if p != pin || p.Minimum != invite.plan.Subject || p.Grant != invite.plan.Grant || p.Approval != hash(invite.raw) ||
-					p.Binding != reader.binding || p.Creation {
-					return ErrTrust
-				}
-				_, e := invite.to.Receive(ctx, invite.plan, invite.raw, nil)
-				return e
-			}
+			checkInvitationIsolation(t, reader, order, pin, invite)
+			authenticate := order.authenticate(reader, invite)
 			altered := pin
 			altered.Grant.Access = "writer"
 			if _, err := journal(t, altered).Create(ctx, authenticate); err == nil {
@@ -158,7 +155,7 @@ func TestE4RoundTrip(t *testing.T) {
 			}
 			attempt := nonce()
 			a := install.Approval{Pin: pin, Observed: state.Observed, Destination: destination,
-				Attempt: attempt, Operation: got.Data.OperationID(), Range: got.Data.Range(), Expires: invite.plan.Expires}
+				Attempt: attempt, Operation: got.Data.OperationID(), Range: got.Data.Range(), Expires: order.expires}
 			rechecked := false
 			recheck := func(ctx context.Context) (install.Approval, error) {
 				if rechecked || time.Now().Unix() >= min(a.Expires, got.Expires) || pin.Approval != hash(invite.raw) ||
@@ -169,9 +166,12 @@ func TestE4RoundTrip(t *testing.T) {
 				if err := reader.Recheck(ctx, got, f.member, time.Now().Unix()); err != nil {
 					return install.Approval{}, err
 				}
+				if _, err := order.match(reader, pin, invite); err != nil {
+					return install.Approval{}, err
+				}
 				rechecked = true
 				return install.Approval{Pin: pin, Observed: state.Observed, Destination: destination,
-					Attempt: attempt, Operation: got.Data.OperationID(), Range: got.Data.Range(), Expires: invite.plan.Expires}, nil
+					Attempt: attempt, Operation: got.Data.OperationID(), Range: got.Data.Range(), Expires: order.expires}, nil
 			}
 			completed, err := install.Install(ctx, j, state.Generation, got.Data, a, recheck)
 			must(t, err)
