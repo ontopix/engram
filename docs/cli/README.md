@@ -945,7 +945,7 @@ original state, current private state, source base, immutable reason
 (`conflict` or `rejected`), and current ordered conflict paths. Otherwise
 `replay` is null.
 
-`upstream` compares the accepted branch with the last remote tip that `pull`,
+`upstream` compares the accepted branch with the last remote tip that `clone`, `pull`,
 `push`, `shared --refresh`, or `sync` observed for the branch's upstream, using local objects
 only. `ahead` and `behind` count commits; they are null when the observed tip
 is not available locally. `observed_at` is when the remote was last observed
@@ -1560,6 +1560,10 @@ without a remote. The destination identifier is the lowercase SHA-256 of
 `engram-shared-v1`, a NUL byte, the exact URL, a NUL byte and the full remote
 ref, encoded as UTF-8. Compare it with the operator's independently approved
 destination. The identifier carries no permission. The result omits the URL.
+
+A new clone verified through its full history records the acquired upstream
+revision for offline use. Reusing an existing checkout and checking only
+its current tip never advance that observation.
 
 By default, this is a network-silent read of the clone's advisory observation.
 It audits the raw lineage and transitions at that exact object ID. The

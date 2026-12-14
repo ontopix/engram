@@ -17,6 +17,7 @@ import (
 	"github.com/ontopix/engram/internal/lifecycle"
 	"github.com/ontopix/engram/internal/managedread"
 	"github.com/ontopix/engram/internal/rendezvous"
+	"github.com/ontopix/engram/internal/syncstate"
 	"github.com/ontopix/engram/internal/testpath"
 )
 
@@ -44,6 +45,18 @@ func TestClonePublishesOnlyVerifiedManagedStore(t *testing.T) {
 	}
 	if ok, err := hasCacheExclusion(store.Repository().GitDir); err != nil || !ok {
 		t.Fatalf("cache exclusion = %v, %v", ok, err)
+	}
+	key := syncstate.Key{URL: location, RemoteRef: store.Repository().HeadRef}
+	first, err := syncstate.Load(store.Repository().CommonGitDir, key)
+	if err != nil || !first.IntegratedObserved() || *first.ObservedTip != *result.Accepted.Commit {
+		t.Fatalf("clone evidence = %#v, %v", first, err)
+	}
+	if _, err := Reuse(context.Background(), location, destination); err != nil {
+		t.Fatal(err)
+	}
+	second, err := syncstate.Load(store.Repository().CommonGitDir, key)
+	if err != nil || second == nil || second.ObservedAt != first.ObservedAt {
+		t.Fatalf("reuse changed the observation: %#v %v", second, err)
 	}
 	assertNoAcquisitionState(t, canonicalDestination)
 }

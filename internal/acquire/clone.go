@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/ontopix/engram/internal/checker"
@@ -27,6 +28,7 @@ import (
 	"github.com/ontopix/engram/internal/managedread"
 	"github.com/ontopix/engram/internal/networkgit"
 	"github.com/ontopix/engram/internal/rendezvous"
+	"github.com/ontopix/engram/internal/syncstate"
 	"github.com/ontopix/engram/internal/transport"
 )
 
@@ -328,6 +330,7 @@ func (c *Cloner) Run(ctx context.Context, location string, options Options) (res
 	if err := c.runClone(ctx, location, checkout, credential); err != nil {
 		return Result{}, err
 	}
+	observedAt := time.Now()
 	if err := configurePresentation(ctx, checkout); err != nil {
 		return Result{}, err
 	}
@@ -349,6 +352,18 @@ func (c *Cloner) Run(ctx context.Context, location string, options Options) (res
 	result.Launcher = launcher
 	if err := verifyOriginAndUpstream(ctx, checkout, location, repository.HeadRef); err != nil {
 		return Result{}, err
+	}
+	// Seed offline evidence only from a new, fully audited acquisition.
+	// Reuse and a current-only check must never advance observation time.
+	// This checkout remains private until publication, so it has no peers yet.
+	if validationScope == ValidationScopeHistory && repository.Head != nil {
+		tip := repository.Head.String()
+		if err := syncstate.Record(repository.CommonGitDir, syncstate.Update{
+			Key:    syncstate.Key{URL: location, RemoteRef: repository.HeadRef},
+			Remote: "origin", Branch: repository.HeadRef, Tip: &tip, At: observedAt, Integrated: true,
+		}); err != nil {
+			return Result{}, typed(ErrorIO, "record verified clone observation", err)
+		}
 	}
 	if err := c.checkpoint(PhaseVerified); err != nil {
 		return result, typed(ErrorIO, "fault after clone verification", err)

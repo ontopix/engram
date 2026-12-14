@@ -117,6 +117,8 @@ def run(directory, binary, peer, applied, baseline, reader):
 
     before = tip()
     if not baseline:
+        acquired = main("shared")
+        require(acquired["read_commit"] == before and not acquired["refreshed"], "offline acquisition")
         require(main("shared", "--refresh")["read_commit"] == before, "initial observation")
     operation = "lab-capture-1"
     with (a / A_NOTE).open("a") as out:
