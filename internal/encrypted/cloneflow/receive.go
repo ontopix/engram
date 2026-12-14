@@ -3,6 +3,7 @@
 package cloneflow
 
 import (
+	"bytes"
 	"context"
 
 	"github.com/ontopix/engram/internal/encrypted/clonejournal"
@@ -61,7 +62,7 @@ func (s *inbound) step(ctx context.Context, entry outergit.Entry) error {
 
 // scan passes only authenticated administrative restrictions to Keep.
 // The full verifier runs separately, including on the invited reader.
-func (r *Reader) scan(ctx context.Context, floor wire.RestrictiveFloor, keep clonejournal.Keep, authorization, expected string, m Material, now int64) (verifiedLine, []clonejournal.Link, error) {
+func (r *Reader) scan(ctx context.Context, floor wire.RestrictiveFloor, keep clonejournal.Keep, authorization, expected string, m Material, now int64, capture bool) (verifiedLine, []clonejournal.Link, error) {
 	var zero verifiedLine
 	transport, err := localbare.Open(ctx, r.bare, r.dst, r.identity)
 	if err != nil {
@@ -98,6 +99,21 @@ func (r *Reader) scan(ctx context.Context, floor wire.RestrictiveFloor, keep clo
 		if e != nil {
 			return e
 		}
+		if capture && checked.trail != nil {
+			// Outer Git owns the borrowed buffers only until this callback
+			// returns. Copy after verifying the bounded canonical inventory.
+			checked.trail.entries = make([]outergit.Entry, len(line))
+			for i, e := range line {
+				copy := e
+				copy.Record = bytes.Clone(e.Record)
+				copy.Signature = bytes.Clone(e.Signature)
+				copy.Payloads = make(map[string][]byte, len(e.Payloads))
+				for path, b := range e.Payloads {
+					copy.Payloads[path] = bytes.Clone(b)
+				}
+				checked.trail.entries[i] = copy
+			}
+		}
 		v = checked
 		return nil
 	}
@@ -115,6 +131,16 @@ func (r *Reader) scan(ctx context.Context, floor wire.RestrictiveFloor, keep clo
 // A verified post-genesis authorization returns clonejournal.ErrPending.
 // Read the private journal for the administrative receipt and retained holds.
 func (r *Reader) Receive(ctx context.Context, j clonejournal.Journal, generation uint64, m Material, confirm Confirmation) (clonejournal.State, Result, error) {
+	return r.receive(ctx, j, generation, m, confirm, nil)
+}
+
+// Only the private sender requests a full trail. Nothing can escape on
+// failure, including when the final protected write is unsuccessful.
+func (r *Reader) receive(ctx context.Context, j clonejournal.Journal, generation uint64, m Material, confirm Confirmation, out **auditTrail) (clonejournal.State, Result, error) {
+	var trail *auditTrail
+	if out != nil {
+		*out = nil
+	}
 	var empty clonejournal.State
 	if r == nil || j.Pin.Binding != r.binding || j.Now == nil || (!j.Pin.Creation && m.Grant != j.Pin.Grant) {
 		return empty, Result{}, ErrTrust
@@ -150,7 +176,7 @@ func (r *Reader) Receive(ctx context.Context, j clonejournal.Journal, generation
 		if expected != nil {
 			want = expected.Commit
 		}
-		v, tail, e := r.scan(ctx, floor, keep, prior.Creation.Authorization.Commit, want, m, now)
+		v, tail, e := r.scan(ctx, floor, keep, prior.Creation.Authorization.Commit, want, m, now, out != nil)
 		if e != nil {
 			return zero, e
 		}
@@ -172,10 +198,14 @@ func (r *Reader) Receive(ctx context.Context, j clonejournal.Journal, generation
 			return zero, e
 		}
 		result = v.result
+		trail = v.trail
 		return audit, nil
 	})
 	if err != nil {
 		return empty, Result{}, err
+	}
+	if out != nil {
+		*out = trail
 	}
 	return state, result, nil
 }

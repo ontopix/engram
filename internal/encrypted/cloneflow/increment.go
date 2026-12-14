@@ -1,0 +1,328 @@
+//go:build darwin && arm64 && !ios && ed25519lab
+
+package cloneflow
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+
+	"github.com/ontopix/engram/internal/encrypted/bundle"
+	"github.com/ontopix/engram/internal/encrypted/clonejournal"
+	"github.com/ontopix/engram/internal/encrypted/datajournal"
+	"github.com/ontopix/engram/internal/encrypted/datapublish"
+	"github.com/ontopix/engram/internal/encrypted/evidence"
+	"github.com/ontopix/engram/internal/encrypted/outergit"
+	"github.com/ontopix/engram/internal/encrypted/wire"
+)
+
+// One synthetic writer under the host's shared operation lock. A new
+// instance can reconcile a lost acknowledgment without a signing capability.
+// Only ordinary, explicit, continuity-level D requests use this adapter.
+type incrementalWriter struct {
+	reader      *Reader
+	acquisition clonejournal.Journal
+	log         datajournal.Journal
+	member      Material
+	writer      ed25519.PublicKey
+	publisher   *datapublish.Publisher
+	sign        wire.RecordSigner
+}
+
+type preparedIncrement struct {
+	parent   Result
+	handle   *datapublish.Prepared
+	proposal datajournal.Proposal
+}
+
+func (w *incrementalWriter) bound() bool {
+	if w == nil || w.reader == nil || w.log.Host == nil {
+		return false
+	}
+	a, d := w.acquisition.Pin, w.log.Pin
+	return a.Binding == w.reader.binding && a.Binding == d.Binding && a.Branch == d.Branch &&
+		a.Checkout == d.Checkout && !a.Creation && a.Grant == w.member.Grant && a.Grant.Access == "writer"
+}
+
+// The full authorization is in the host journal. Commit to its immutable
+// inputs separately from the ciphertext and from any authorization to retry.
+func incrementScope(pin datajournal.Pin, r datajournal.Request, view datajournal.View, span datajournal.Span) (string, error) {
+	// Only the explicit non-secret projection has a JSON representation.
+	fields := struct {
+		Domain  string
+		Pin     datajournal.Pin
+		Request datajournal.Request
+		View    datajournal.View
+		Span    datajournal.Span
+	}{"engram-lab-data-attempt-v1", pin, r, view, span}
+	raw, err := json.Marshal(fields)
+	if err != nil {
+		return "", ErrTrust
+	}
+	return hash(raw), nil
+}
+
+func (w *incrementalWriter) observe(ctx context.Context) (Result, *auditTrail, error) {
+	if !w.bound() {
+		return Result{}, nil, ErrTrust
+	}
+	before, err := w.acquisition.Read(ctx)
+	if err != nil {
+		return Result{}, nil, ErrTrust
+	}
+	var trail *auditTrail
+	s, got, err := w.reader.receive(ctx, w.acquisition, before.Generation, w.member, nil, &trail)
+	if err != nil {
+		return Result{}, nil, err
+	}
+	if got.Data == nil || trail == nil || !exactObservation(s, got) || int64(len(trail.entries)) != got.Checkpoint.Sequence ||
+		len(trail.positions) != len(trail.entries) {
+		return Result{}, nil, ErrAudit
+	}
+	return got, trail, nil
+}
+
+func exactObservation(s clonejournal.State, r Result) bool {
+	return !s.Receiving && !s.RefreshRequired && s.Conflict.Kind == "" && len(s.Holds) == 0 && s.Pending == (clonejournal.PendingAudit{}) &&
+		s.Observed.At > 0 && s.Observed.Head == r.Checkpoint && s.Observed.Digest == r.Digest && s.Observed.PolicyExpires == r.Expires &&
+		s.TimeFloor < r.Expires && r.Checkpoint.Target == ""
+}
+
+// prepare performs all local preflight checks before the first observation.
+// Export and signing occur only against this freshly authenticated parent.
+func (w *incrementalWriter) prepare(ctx context.Context, g uint64, r datajournal.Request,
+	export func(context.Context, evidence.Checkpoint) (*bundle.Verified, error)) (datajournal.State, *preparedIncrement, error) {
+	if !w.bound() || w.publisher == nil || len(w.writer) != ed25519.PublicKeySize || w.sign == nil || export == nil ||
+		r.Mode != datajournal.Ordinary || r.Authority.Automatic || r.Authority.Freshness != datajournal.Continuity ||
+		r.Authority.Member != w.member.Grant.Recipient || r.Authority.Writer != hash(w.writer) {
+		return datajournal.State{}, nil, ErrTrust
+	}
+	var draft *preparedIncrement
+	state, err := w.log.Prepare(ctx, g, r, func(ctx context.Context, pin datajournal.Pin, req datajournal.Request) (datajournal.Proposal, error) {
+		var zero datajournal.Proposal
+		if pin != w.log.Pin || req != r {
+			return zero, ErrTrust
+		}
+		parent, trail, e := w.observe(ctx)
+		if e != nil {
+			return zero, e
+		}
+		v := datajournal.View{Head: parent.Checkpoint, PolicyExpires: parent.Expires, Member: w.member.Grant.Recipient,
+			Writer: trail.activeWriter, EpochKey: trail.epochKey, Audit: parent.Digest}
+		if v.Writer != req.Authority.Writer || v.EpochKey == "" {
+			return zero, ErrTrust
+		}
+		src, e := export(ctx, v.Head)
+		if e != nil || src == nil || src.Range().Tip.String() != req.Tip {
+			return zero, ErrAudit
+		}
+		equal := v.Head.Tip == req.Tip
+		var span datajournal.Span
+		if !equal {
+			span, e = datajournal.RangeOf(src.Range())
+			if e != nil || span.Base != v.Head.Tip {
+				return zero, ErrAudit
+			}
+		}
+		scope, e := incrementScope(pin, req, v, span)
+		if e != nil {
+			return zero, e
+		}
+		h, e := w.publisher.Prepare(ctx, datapublish.Input{Parent: v.Head, Destination: w.reader.dst, Line: trail.entries,
+			Grant: w.member.Grant, Identity: w.member.Identity, Writer: w.writer, Retired: w.member.Retired, Source: src,
+			Attempt: req.Attempt, Scope: scope, Expires: req.Authority.Expires, SignData: w.sign})
+		if equal && e == datapublish.ErrNoChanges && h == nil {
+			return datajournal.Proposal{View: v}, nil
+		}
+		if e != nil || h == nil || equal {
+			return zero, ErrAudit
+		}
+		proposal, e := projectIncrement(pin, req, v, h.Metadata())
+		if e != nil || proposal.Child.Range != span {
+			return zero, ErrAudit
+		}
+		draft = &preparedIncrement{parent: parent, handle: h, proposal: proposal}
+		return proposal, nil
+	})
+	if err != nil {
+		return datajournal.State{}, nil, err
+	}
+	return state, draft, nil
+}
+
+func projectIncrement(pin datajournal.Pin, req datajournal.Request, v datajournal.View, i datapublish.Intent) (datajournal.Proposal, error) {
+	span, err := datajournal.RangeOf(i.Range)
+	if err != nil {
+		return datajournal.Proposal{}, ErrAudit
+	}
+	scope, err := incrementScope(pin, req, v, span)
+	if err != nil || i.Scope != scope || i.Attempt != req.Attempt || i.Expires != req.Authority.Expires || i.Parent != v.Head ||
+		i.Writer != v.Writer || i.Member != v.Member || i.PolicyExpires != v.PolicyExpires || i.EpochFingerprint != v.EpochKey ||
+		i.Result.Tip != req.Tip || i.Result.Tip != span.Tip || span.Base != v.Head.Tip {
+		return datajournal.Proposal{}, ErrTrust
+	}
+	child := datajournal.Child{Parent: i.Parent.Commit, Previous: i.Parent.Record, Head: i.Result,
+		Writer: i.Writer, Operation: i.Operation, Range: span}
+	// Fixed-width validated private identifiers under a distinct domain.
+	digest := hash([]byte("engram-increment-proof-v1\x00" + scope + i.Result.Commit + i.Result.Record + i.Operation))
+	return datajournal.Proposal{View: v, Child: child, Audit: digest}, nil
+}
+
+// receipt matches both parent links and the first child at the original
+// height. All later authenticated data headers participate in the count.
+// A competitor needs independent transfer closure outside this adapter.
+func (t *auditTrail) receipt(i datajournal.Intent, observed Result) (datajournal.Receipt, error) {
+	var zero datajournal.Receipt
+	parent, head := i.View.Head, observed.Checkpoint
+	n := parent.Sequence
+	if t == nil || n < 3 || n >= int64(len(t.positions)) || int64(len(t.positions)) != head.Sequence ||
+		t.positions[n-1].head != parent || t.positions[len(t.positions)-1].head != head ||
+		len(t.entries) != len(t.positions) || observed.Data == nil {
+		return zero, ErrChanged
+	}
+	x := t.positions[n]
+	signed, err := wire.ParseRecord(t.entries[n].Record)
+	if err != nil || signed.Parent != parent.Commit || signed.Previous != parent.Record {
+		return zero, ErrAudit
+	}
+	child := datajournal.Child{Parent: signed.Parent, Previous: signed.Previous, Head: x.head, Writer: x.writer, Operation: x.operation}
+	if signed.Kind == wire.Data {
+		child.Range, err = datajournal.RangeOf(x.span)
+		if err != nil {
+			return zero, ErrAudit
+		}
+	} else if signed.Kind != wire.Authorize {
+		return zero, ErrAudit
+	}
+	count := 0
+	for _, position := range t.positions {
+		if position.operation == i.Child.Operation {
+			count++
+		}
+	}
+	sum := sha256.Sum256([]byte("engram-increment-receipt-v1\x00" + i.Attempt + i.Audit + i.Child.Operation + head.Record + observed.Digest))
+	return datajournal.Receipt{Attempt: i.Attempt, Operation: i.Child.Operation, Parent: parent, Child: child,
+		Head: head, Occurrences: count, PolicyExpires: observed.Expires, Audit: hex.EncodeToString(sum[:])}, nil
+}
+
+func (w *incrementalWriter) reconcile(ctx context.Context, g uint64, attempt string) (datajournal.State, error) {
+	if !w.bound() {
+		return datajournal.State{}, ErrTrust
+	}
+	return w.log.Reconcile(ctx, g, attempt, func(ctx context.Context, pin datajournal.Pin, i datajournal.Intent, d datajournal.Dispatch) (datajournal.Receipt, error) {
+		if pin != w.log.Pin || i.Attempt != attempt || d.At == 0 {
+			return datajournal.Receipt{}, ErrTrust
+		}
+		got, trail, err := w.observe(ctx)
+		if err != nil {
+			return datajournal.Receipt{}, err
+		}
+		return trail.receipt(i, got)
+	})
+}
+
+// handoff marks exposure before the encrypted envelope leaves the private
+// preparer. Staging and read-back have no journal authority. The final
+// transport gate must match the just-persisted attempt, even if a failure
+// occurred before the compare-and-swap. Never enter this path for recovery.
+func (w *incrementalWriter) handoff(ctx context.Context, s datajournal.State, d *preparedIncrement, tx outergit.Transport, handle string) (outergit.Evidence, error) {
+	var zero outergit.Evidence
+	a := s.Last()
+	if !w.bound() || d == nil || d.handle == nil || tx == nil || a.Phase != datajournal.Prepared ||
+		a.Mode != datajournal.Ordinary || a.Authority.Freshness != datajournal.Continuity || a.Authority.Automatic ||
+		a.Proposal != d.proposal || a.View.Head != d.parent.Checkpoint || a.View.Audit != d.parent.Digest ||
+		a.Authority.Member != w.member.Grant.Recipient || a.Authority.Writer != hash(w.writer) {
+		return zero, ErrTrust
+	}
+	u := outergit.Update{Binding: w.reader.dst, Kind: outergit.Data, Expected: a.View.Head.Commit, Tip: a.Child.Head.Commit}
+	var recorded datajournal.State
+	env, err := d.handle.Deliver(ctx, func(ctx context.Context, intent datapublish.Intent) (datapublish.Exposure, error) {
+		var none datapublish.Exposure
+		if intent != d.handle.Metadata() {
+			return none, ErrTrust
+		}
+		gate := func(ctx context.Context, pin datajournal.Pin, i datajournal.Intent) (datajournal.Proposal, string, datajournal.Comparison, error) {
+			var noProof datajournal.Comparison
+			if i != a.Intent || pin != w.log.Pin {
+				return datajournal.Proposal{}, "", noProof, ErrTrust
+			}
+			at, e := w.log.Host.Now(ctx)
+			if e != nil || at < s.TimeFloor || w.reader.Recheck(ctx, d.parent, w.member, at) != nil {
+				return datajournal.Proposal{}, "", noProof, ErrChanged
+			}
+			proposal, e := projectIncrement(pin, i.Request, i.View, intent)
+			return proposal, handle, noProof, e
+		}
+		var e error
+		recorded, e = w.log.Dispatch(ctx, s.Generation, a.Attempt, u, gate)
+		if e != nil {
+			return none, e
+		}
+		last := recorded.Last()
+		if last.Phase != datajournal.Unknown || last.Intent != a.Intent || last.Dispatch.Handle != handle {
+			return none, ErrChanged
+		}
+		return datapublish.Exposure{Intent: intent, At: last.Dispatch.At}, nil
+	})
+	if err != nil {
+		return zero, err
+	}
+	verify := func(ctx context.Context, b outergit.Binding, line []outergit.Entry) error {
+		parent := a.View.Head
+		if b != u.Binding || int64(len(line)) < parent.Sequence || int64(len(line)) > parent.Sequence+1 {
+			return ErrTrust
+		}
+		floor := wire.RestrictiveFloor{OID: parent.Commit, ID: parent.Record, Sequence: parent.Sequence,
+			PolicyID: parent.Policy, Revision: parent.Revision, Epoch: parent.Epoch}
+		at, e := w.log.Host.Now(ctx)
+		if e != nil || at < recorded.TimeFloor {
+			return ErrTrust
+		}
+		checked, e := w.reader.audit(ctx, line, floor, w.member, at)
+		if e != nil || checked.floor != parent || checked.trail == nil ||
+			checked.trail.activeWriter != a.View.Writer || checked.trail.epochKey != a.View.EpochKey ||
+			checked.result.Expires != a.View.PolicyExpires {
+			return ErrAudit
+		}
+		if int64(len(line)) == parent.Sequence {
+			if checked.result.Checkpoint != parent || checked.result.Digest != a.View.Audit {
+				return ErrChanged
+			}
+			return nil
+		}
+		pos := checked.trail.positions[len(line)-1]
+		child, e := datajournal.DataChild(parent, line[len(line)-1].Envelope, pos.writer, checked.result.Data)
+		if e != nil || child != a.Child || pos.head != a.Child.Head {
+			return ErrAudit
+		}
+		return nil
+	}
+	client := outergit.Client{Binding: w.reader.dst, Transport: tx, Verify: verify}
+	return client.Advance(ctx, u.Expected, func(ctx context.Context, actual outergit.Update) error {
+		if actual != u || !w.bound() {
+			return ErrChanged
+		}
+		if err := w.reader.CheckHead(ctx, a.View.Head); err != nil {
+			return err
+		}
+		obs, e := w.acquisition.Read(ctx)
+		if e != nil || !exactObservation(obs, d.parent) {
+			return ErrChanged
+		}
+		current, e := w.log.Read(ctx)
+		if e != nil || current.Generation != recorded.Generation || current.Last() != recorded.Last() {
+			return ErrChanged
+		}
+		if w.log.Host.CheckDecision(ctx, w.log.Pin, a.Request) != nil {
+			return ErrTrust
+		}
+		// The host serializes changes in the entire binding until handoff.
+		at, e := w.log.Host.Now(ctx)
+		if e != nil || at < max(obs.TimeFloor, current.TimeFloor) || at >= min(a.View.PolicyExpires, a.Authority.Expires) {
+			return ErrTrust
+		}
+		return ctx.Err()
+	}, env)
+}

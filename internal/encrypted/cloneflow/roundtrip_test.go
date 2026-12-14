@@ -37,7 +37,7 @@ func inspectOuter(t *testing.T, r *Reader, cp evidence.Checkpoint, privateMarker
 	closeErr := stream.Close()
 	must(t, err)
 	must(t, closeErr)
-	if len(raw) > 96<<20 || bytes.Count(raw, []byte(wire.Profile+"\n")) != 3 || !bytes.Contains(raw, []byte("keys.age")) ||
+	if len(raw) > 96<<20 || bytes.Count(raw, []byte(wire.Profile+"\n")) != int(cp.Sequence) || !bytes.Contains(raw, []byte("keys.age")) ||
 		!bytes.Contains(raw, []byte("access.age")) || !bytes.Contains(raw, []byte("age-encryption.org/v1")) {
 		t.Fatal("missing encrypted public inventory")
 	}

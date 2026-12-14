@@ -94,7 +94,7 @@ func TestSignedRestrictionsSurviveFailedSuffix(t *testing.T) {
 				if name == "different-data-tip" {
 					// The authorized root is present but the proposed data ID isn't.
 					// An unobserved D1 must never serve as the trusted ancestry floor.
-					v, _, err := r.scan(ctx, floor, keep, p.creation.Authorization.Commit, wrong.ID, f.member, time.Now().Unix())
+					v, _, err := r.scan(ctx, floor, keep, p.creation.Authorization.Commit, wrong.ID, f.member, time.Now().Unix(), false)
 					rejected = err != nil && v == (verifiedLine{})
 					return empty, err
 				}

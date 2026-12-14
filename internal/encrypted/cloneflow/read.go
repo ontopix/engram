@@ -124,9 +124,26 @@ type Result struct {
 func (Result) MarshalJSON() ([]byte, error) { return nil, ErrTrust }
 func (Result) Format(s fmt.State, _ rune)   { fmt.Fprint(s, "[private E4 result]") }
 
+// These private projections are produced by the same verification pass
+// that authenticates the data. A position alone grants no permission.
+type linePosition struct {
+	head              evidence.Checkpoint
+	operation, writer string
+	span              bundle.Range
+}
+
+type auditTrail struct {
+	epochKey, activeWriter string
+	positions              []linePosition
+	entries                []outergit.Entry
+}
+
+func (auditTrail) Format(s fmt.State, _ rune) { fmt.Fprint(s, "[private audit trail]") }
+
 type verifiedLine struct {
 	result Result
 	floor  evidence.Checkpoint
+	trail  *auditTrail
 }
 
 // audit replays the full verification order. It never advances a host floor.
@@ -202,6 +219,7 @@ func (r *Reader) audit(ctx context.Context, line []outergit.Entry, floor wire.Re
 	defer ring.Destroy()
 	trust := access.Trust{Channel: r.binding.Channel, Administrator: r.admin, Retired: m.Retired}
 	var expires int64
+	trail := &auditTrail{positions: make([]linePosition, len(line))}
 	history, err := codec.Audit(ctx, trust, ring, policies, access.View{Recipient: opener, Now: now}, func(ctx context.Context, p access.Policy, key []byte) ([]byte, error) {
 		raw, err := r.age.Decrypt(ctx, ageprovider.SingleControl, 1, key, io.NopCloser(bytes.NewReader(line[pos[p.ID]].Payloads["access.age"])))
 		if err != nil {
@@ -225,6 +243,7 @@ func (r *Reader) audit(ctx context.Context, line []outergit.Entry, floor wire.Re
 			}
 			if p.ID == last.ID {
 				expires = directory.Expires
+				trail.epochKey = hash([]byte(directory.Recipient))
 			}
 		}
 		return raw, nil
@@ -237,6 +256,9 @@ func (r *Reader) audit(ctx context.Context, line []outergit.Entry, floor wire.Re
 		writers[id] = make([]wire.Writer, len(keys))
 		for j, w := range keys {
 			writers[id][j] = wire.Writer{Member: w.Member, Key: w.Key}
+			if id == last.ID && w.Member == m.Grant.Recipient {
+				trail.activeWriter = hash(w.Key)
+			}
 		}
 	}
 	signed, err := admin.VerifyWriters(ctx, writers)
@@ -290,6 +312,7 @@ func (r *Reader) audit(ctx context.Context, line []outergit.Entry, floor wire.Re
 				}
 				previous = verified
 				span := verified.Range()
+				trail.positions[i] = linePosition{operation: verified.OperationID(), writer: d.WriterFingerprint, span: span}
 				tip = span.Tip.String()
 				fmt.Fprintln(sum, ids[i], verified.OperationID(), span.Base.String(), tip, span.Digest, span.Length)
 				return nil
@@ -302,6 +325,7 @@ func (r *Reader) audit(ctx context.Context, line []outergit.Entry, floor wire.Re
 			}
 		}
 		cp := evidence.Checkpoint{Binding: r.binding, Sequence: rec.Sequence, Commit: line[i].ID, Record: ids[i], Policy: policy, Revision: rec.Revision, Epoch: rec.Epoch, Tip: tip, Target: rec.Target, Deadline: rec.Deadline}
+		trail.positions[i].head = cp
 		if rec.Sequence == floor.Sequence {
 			v.floor = cp
 		}
@@ -315,6 +339,7 @@ func (r *Reader) audit(ctx context.Context, line []outergit.Entry, floor wire.Re
 	// prior policy, writer, ciphertext and inner transition has been checked.
 	if !pending {
 		v.result.Data = previous
+		v.trail = trail
 	}
 	v.result.Expires = expires
 	v.result.Digest = hex.EncodeToString(sum.Sum(nil))

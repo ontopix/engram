@@ -1,9 +1,9 @@
 # Complete encrypted clone experiment
 
-This is the macOS ARM64 laboratory for
-[E4](../../../docs/proposals/encrypted-transport-implementation-plan.md#e4--prove-a-complete-encrypted-clone).
-Only the opt-in build includes this package. The publisher, private peers,
-source fixture and installation controller exist in test files. All keys
+This is the macOS ARM64 laboratory for the [E4 encrypted clone and
+subsequent E5/E6 experiments](../../../docs/proposals/encrypted-transport-implementation-plan.md#e4--prove-a-complete-encrypted-clone).
+Only the opt-in build includes this package. The test harness provides
+the local authorities, private peers, source and installation controller. All keys
 and repositories are generated for one run. There is no CLI or network
 entry point.
 
@@ -21,7 +21,7 @@ export ENGRAM_TEST_NATIVE_CROSS=1
 export ENGRAM_TEST_AGE_DIR="${verified_dir:?verified age directory required}"
 export ENGRAM_ED25519_LAB_HELPER="${helper:?reviewed checker required}"
 export ENGRAM_ED25519_LAB_SHA256="${approved_sha256:?independent pin required}"
-go test -count=1 -tags=ed25519lab -race -v ./internal/encrypted/cloneflow
+go test -p 1 -timeout 30m -count=1 -tags=ed25519lab -race -v ./internal/encrypted/cloneflow
 go vet -tags=ed25519lab ./internal/encrypted/...
 ```
 
@@ -92,10 +92,47 @@ in memory to the native genesis vector and checks an invalid intermediate
 transition under the same freeze. The journal package separately covers
 intervening data, rejected rescans and acceptance of a verified successor.
 
+## E6 ordinary data and uncertain delivery
+
+The local adapter in [increment.go](increment.go) accepts explicit
+ordinary increments with continuity checks. The host serializes the whole
+operation and owns the checkout, permission and decision inventory. The
+adapter rejects automatic and guarded requests. The test uses an isolated
+writer branch, an authenticated private invitation and a separate reader.
+
+1. [The data journal](../datajournal/) checks local authority and pending
+   attempts before any observation. A fresh restrictive scan builds the
+   current roster and a private projection of each authenticated position.
+   Only the sender requests copies of the encrypted Git entries. The
+   projection cannot escape a failed scan or an unsuccessful journal write.
+2. [The preparer](../datapublish/) rechecks the exact parent and live
+   writer, encrypts the audited range, verifies its own signed child and
+   supplies the IDs for a durable intent. An equal inner tip still requires
+   the policy check and creates no child.
+3. Before releasing the envelope from the private preparer, the controller
+   records possible exposure. This makes the attempt uncertain even if the
+   final transport gate subsequently fails. The gate checks the assembled
+   child, protected state, destination, local authorization and time again.
+   Only the exact direct child can reach the conditional update.
+4. After a lost reply the controller reopens the [disk journal](../journalstore/)
+   and can reconcile with read permission and no signing capability.
+   It matches the original parent, the immediate child, both predecessor
+   links, range, writer and operation across the entire audited line.
+   Neither an unchanged parent nor a missing acknowledgment permits a
+   resend. Transfer closure for a competing child requires independent
+   evidence outside this adapter.
+5. The reader installs the verified increment with its own key. It checks
+   another signed update, then [integrates locally](../offlinepull/) under
+   an explicit hold check. The original installation receipt remains
+   distinct from the latest observation. The bridge returns local
+   integration evidence to the host without changing the observation.
+
 ## Evidence and limits
 
 | Test | Scope |
 | --- | --- |
+| `TestEncryptedIncrementLostAcknowledgment` | One accepted D2, lost reply, journal reopen, refusal to retry, one confirmed inclusion, equality, D3, D2 below D3 and a guarded local fast-forward on the reader. |
+| `TestEncryptedIncrementRevokedBeforeTransfer` | A withdrawn local permission stops the transfer before CAS. The unchanged parent cannot clear the durable uncertainty marker. |
 | `TestE4RoundTrip` | SHA-1 inside SHA-256 and the reverse. Compares every reachable raw object, index entry, tracked file, accepted tip, snapshot findings and transition audits. Checks a wrong identity, attempted grant change, wrong audit digest, separate installation receipt and private markers in the decompressed outer closure. |
 | `TestE4RoundTrip` invitation controls | Validly signed invitations for another activation receipt, destination or branch are rejected, with identical peers, grant and checkpoint. The same bytes verify under their actual scope. |
 | `TestDispatchRequiresCurrentAuthority` | Expiry after A1 preparation or the final endpoint check, and a clock regression after exposure. No unauthorized call reaches the conditional update. Prior exposure remains recorded. |
@@ -117,5 +154,5 @@ The [native lab signature profile](../labsign/) is narrower than draft.2.
 The experiment inherits the provider and bundle limits, including a 64 MiB
 data ceiling and a 96 MiB outer history budget. It does not qualify other
 platforms, external endpoints, long-lived key management or real data.
-Administration, ongoing synchronization and migration remain separate
-work in the [implementation plan](../../../docs/proposals/encrypted-transport-implementation-plan.md).
+End-to-end disaster recovery, automatic synchronization and migration
+remain separate work in the [implementation plan](../../../docs/proposals/encrypted-transport-implementation-plan.md).
