@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/ontopix/engram/internal/checker"
@@ -22,6 +23,9 @@ import (
 type Pusher struct {
 	Environment []string
 	LookPath    func(string) (string, error)
+	// NetworkTimeout bounds each network Git step; zero selects
+	// networkgit.DefaultStepTimeout.
+	NetworkTimeout time.Duration
 
 	// afterObserve is a deterministic race/cancellation seam. Production
 	// pushers leave it nil. The operation rechecks cancellation after it runs.
@@ -179,7 +183,7 @@ func (p *Pusher) Push(ctx context.Context, store *managedread.Store, remote, bra
 		if localPushCapabilityFailure(detail) {
 			return nil, typed(ErrorCapability, "conditionally publish remote ref", errors.New(detail))
 		}
-		return nil, typed(ErrorNetwork, "conditionally publish remote ref", fmt.Errorf("%w: %s", ErrNetwork, detail))
+		return nil, typed(ErrorNetwork, "conditionally publish remote ref", networkCause(publication))
 	}
 	if publication.err != nil || publication.status != 0 || !report.published {
 		// Once receive-pack has been dispatched, an unclassified transport or
@@ -229,8 +233,22 @@ func (p *Pusher) credential(location string) (*networkgit.Credential, error) {
 // network runs one repository-network Git command. The credential's -c
 // options precede the subcommand, and every byte Git returns is redacted
 // before it can reach a diagnostic or the push report parser.
+//
+// The step runs under its own time limit. When that limit, rather than the
+// caller, stops it, the error becomes networkgit.ErrTimeout: before dispatch
+// that is a network failure, and after dispatch the publication outcome stays
+// indeterminate exactly as for any other lost response.
 func (p *Pusher) network(ctx context.Context, executable, root string, credential *networkgit.Credential, arguments ...string) commandResult {
-	result := p.command(ctx, executable, root, append(credential.ConfigArgs(), arguments...)...)
+	var limit time.Duration
+	if p != nil {
+		limit = p.NetworkTimeout
+	}
+	step, cancel := networkgit.StepContext(ctx, limit)
+	defer cancel()
+	result := p.command(step, executable, root, append(credential.ConfigArgs(), arguments...)...)
+	if (result.err != nil || result.status != 0) && networkgit.TimedOut(ctx, step) {
+		result.status, result.err = -1, networkgit.ErrTimeout
+	}
 	result.stdout = credential.Redact(result.stdout)
 	result.stderr = credential.Redact(result.stderr)
 	result.err = credential.RedactError(result.err)
@@ -403,7 +421,7 @@ func (p *Pusher) observe(ctx context.Context, git, root string, format gitraw.Ob
 		return nil, typed(ErrorCancelled, "observe remote ref", observed.err)
 	}
 	if observed.err != nil || observed.status != 0 {
-		return nil, typed(ErrorNetwork, "observe remote ref", fmt.Errorf("%w: %s", ErrNetwork, commandDiagnostic(observed)))
+		return nil, typed(ErrorNetwork, "observe remote ref", networkCause(observed))
 	}
 	before, err := parseObservedRef(observed.stdout, selection.RemoteRef, format)
 	if err != nil {
@@ -555,6 +573,16 @@ func localPushCapabilityFailure(detail string) bool {
 		}
 	}
 	return false
+}
+
+// networkCause wraps ErrNetwork, and networkgit.ErrTimeout for a step stopped
+// by its own time limit, around the redacted diagnostic.
+func networkCause(result commandResult) error {
+	detail := commandDiagnostic(result)
+	if errors.Is(result.err, networkgit.ErrTimeout) {
+		return fmt.Errorf("%w: %w: %s", ErrNetwork, networkgit.ErrTimeout, detail)
+	}
+	return fmt.Errorf("%w: %s", ErrNetwork, detail)
 }
 
 func commandDiagnostic(result commandResult) string {

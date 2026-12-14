@@ -114,6 +114,11 @@ func diff(base, candidate Files) []changeset.Change {
 	return result
 }
 
+// prefixCollisions returns every (ancestor, descendant) pair of file paths in
+// which the first is a strict path-component prefix of the second. Each path is
+// checked against each of its own component ancestors, so the result does not
+// depend on sort order: a sibling such as "topic-keep", which sorts between
+// "topic" and "topic/note.md" because '-' < '/', cannot hide a collision.
 func prefixCollisions(files Files) [][2]string {
 	paths := make([]string, 0, len(files))
 	for name := range files {
@@ -121,10 +126,11 @@ func prefixCollisions(files Files) [][2]string {
 	}
 	sort.Strings(paths)
 	var result [][2]string
-	for index, name := range paths {
-		prefix := name + "/"
-		for other := index + 1; other < len(paths) && strings.HasPrefix(paths[other], prefix); other++ {
-			result = append(result, [2]string{name, paths[other]})
+	for _, name := range paths {
+		for index := strings.LastIndexByte(name, '/'); index > 0; index = strings.LastIndexByte(name[:index], '/') {
+			if _, present := files[name[:index]]; present {
+				result = append(result, [2]string{name[:index], name})
+			}
 		}
 	}
 	return result

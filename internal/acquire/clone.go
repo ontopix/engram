@@ -1121,14 +1121,20 @@ func (c *Cloner) runClone(ctx context.Context, location, destination string, cre
 	arguments = append(arguments,
 		"clone", "--origin", "origin", "--no-tags", "--no-recurse-submodules", "--single-branch", "--template=", "--", location, destination,
 	)
-	command := exec.CommandContext(ctx, git, arguments...)
+	step, cancel := networkgit.StepContext(ctx, networkgit.DefaultStepTimeout)
+	defer cancel()
+	command := exec.CommandContext(step, git, arguments...)
 	command.Env = isolatedEnvironment(os.Environ())
+	networkgit.ConfigureProcess(command)
 	var stderr bytes.Buffer
 	command.Stdout = &stderr
 	command.Stderr = &stderr
 	if err := command.Run(); err != nil {
 		if ctx.Err() != nil {
 			return typed(ErrorCancelled, "clone repository", ctx.Err())
+		}
+		if networkgit.TimedOut(ctx, step) {
+			err = networkgit.ErrTimeout
 		}
 		return typed(ErrorNetwork, "clone repository", fmt.Errorf("%w: %s", err, bounded(credential.Redact(stderr.Bytes()))))
 	}

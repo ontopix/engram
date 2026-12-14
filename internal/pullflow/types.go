@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/ontopix/engram/internal/changeset"
 	"github.com/ontopix/engram/internal/checker"
@@ -211,6 +212,9 @@ type Puller struct {
 	LookPath    func(string) (string, error)
 	TempRoot    string
 	Fault       func(Phase) error
+	// NetworkTimeout bounds each network Git step; zero selects
+	// networkgit.DefaultStepTimeout.
+	NetworkTimeout time.Duration
 
 	// afterRewriteCheck is a deterministic security race seam. Production
 	// pullers leave it nil. Repository-local URL rewrites appearing after this

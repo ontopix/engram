@@ -138,14 +138,24 @@ func validUsername(value string) bool {
 	return true
 }
 
+// sshCommand is plain ssh that never prompts and detects a dead connection.
+// BatchMode refuses passphrase, password, and host-key prompts, which would
+// otherwise read the terminal directly and wait for input; GIT_TERMINAL_PROMPT
+// does not reach ssh. The keepalive gives up after about a minute without a
+// server response.
+const sshCommand = "ssh -o BatchMode=yes -o ConnectTimeout=30 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
+
 // HardeningConfig returns the -c options every repository-network Git process
-// carries: no askpass program, no ambient credential helper, plain ssh, and no
-// ext:: transport.
+// carries: no askpass program, no ambient credential helper, plain
+// non-interactive ssh with a keepalive, an HTTP transfer that aborts after a
+// minute below 1 KiB/s, and no ext:: transport.
 func HardeningConfig() []string {
 	return []string{
 		"-c", "core.askPass=",
 		"-c", "credential.helper=",
-		"-c", "core.sshCommand=ssh",
+		"-c", "core.sshCommand=" + sshCommand,
+		"-c", "http.lowSpeedLimit=1024",
+		"-c", "http.lowSpeedTime=60",
 		"-c", "protocol.ext.allow=never",
 	}
 }

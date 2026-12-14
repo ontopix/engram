@@ -39,6 +39,7 @@ func runGitCommand(ctx context.Context, executable, root string, environment []s
 	global = append(global, "-C", root)
 	command := exec.CommandContext(ctx, executable, append(global, arguments...)...)
 	command.Env = isolatedEnvironment(environment)
+	networkgit.ConfigureProcess(command)
 	if subcommand(arguments) == "push" {
 		// Packet tracing supplies the causal boundary between a failure before
 		// the update command was emitted and a transport loss after dispatch.
