@@ -68,10 +68,15 @@ func TestNativeThinAndSegmentedReissue(t *testing.T) {
 			if two.Range().Base != one.Range().Tip || two.Range().Tip != tip {
 				t.Fatal("wrong range boundaries")
 			}
-			replay := *d2
-			replay.operation = firstOp
-			_, err = c.Verify(ctx, &replay, one, nil)
-			reject(t, err)
+			if one.OperationID() != firstOp || two.OperationID() != secondOp {
+				t.Fatal("verified evidence must identify the current record")
+			}
+			// A different, otherwise valid range repeats D1's operation
+			// in its authenticated header. It must yield no evidence.
+			replay := incoming(t, c, d2.span, d2.raw, one.OperationID())
+			if v, err := c.Verify(ctx, replay, one, nil); err != ErrHistory || v != nil {
+				t.Fatal("duplicate operation accepted")
+			}
 			_, err = c.Verify(ctx, d2, nil, nil)
 			reject(t, err)
 			_, err = c.Verify(ctx, d1, one, nil)
@@ -96,15 +101,21 @@ func TestNativeThinAndSegmentedReissue(t *testing.T) {
 					t.Fatal("inconsistent source manifest")
 				}
 				var r recording
-				parts, err := c.Reissue(ctx, source, want, newBinding, r.encrypt)
+				sent, err := c.Reissue(ctx, source, want, newBinding, r.encrypt)
 				check(t, err)
-				p, err := c.Open(ctx, newBinding, parts, r.decrypt)
+				again, err := c.Reissue(ctx, source, want, newBinding, new(recording).encrypt)
 				check(t, err)
-				if !bytes.Equal(source.raw, p.raw) || source.operations[p.operation] {
-					t.Fatal("original bundle changed or old operation reused")
+				if sent.OperationID() == again.OperationID() || source.operations[sent.OperationID()] {
+					t.Fatal("reissue reused an operation ID")
+				}
+				p, err := c.Open(ctx, newBinding, sent.Parts, r.decrypt)
+				check(t, err)
+				if !bytes.Equal(source.raw, p.raw) {
+					t.Fatal("original bundle changed")
 				}
 				prev, err = c.Verify(ctx, p, prev, nil)
 				check(t, err)
+				checkOperation(t, sent, &r, p, prev)
 				recovered = append(recovered, prev.Range())
 			}
 			if !slices.Equal(manifest, recovered) {

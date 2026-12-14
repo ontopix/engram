@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -157,16 +158,38 @@ func (r *recording) decrypt(_ context.Context, in io.Reader, out io.Writer) erro
 var sourceBinding = Binding{strings.Repeat("a", 32), strings.Repeat("b", 64), strings.Repeat("c", 64)}
 var newBinding = Binding{strings.Repeat("d", 32), strings.Repeat("e", 64), strings.Repeat("f", 64)}
 
+func checkOperation(t *testing.T, sent *Sealed, r *recording, opened *Opened, received *Verified) {
+	t.Helper()
+	id := sent.OperationID()
+	if !lowerHex(id, 32) || !bytes.Contains(r.plain, []byte("\noperation "+id+"\n")) || received.OperationID() != id {
+		t.Fatal("sender, encrypted header and verified receipt disagree")
+	}
+	if _, exposed := any(opened).(interface{ OperationID() string }); exposed {
+		t.Fatal("operation evidence exposed before verification")
+	}
+	for _, value := range []any{sent, opened, received} {
+		if strings.Contains(fmt.Sprintf("%v %+v %#v", value, value, value), id) {
+			t.Fatal("private operation ID in formatted diagnostics")
+		}
+	}
+}
+
 func roundTrip(t *testing.T, c Codec, export *Verified, previous *Verified) *Verified {
 	t.Helper()
 	r := new(recording)
-	parts, err := c.Seal(t.Context(), export, sourceBinding, r.encrypt)
+	sent, err := c.Seal(t.Context(), export, sourceBinding, r.encrypt)
 	check(t, err)
-	p, err := c.Open(t.Context(), sourceBinding, parts, r.decrypt)
+	again, err := c.Seal(t.Context(), export, sourceBinding, new(recording).encrypt)
+	check(t, err)
+	if export.OperationID() != "" || again.OperationID() == sent.OperationID() {
+		t.Fatal("operation ID must be fresh for each seal of the same export")
+	}
+	p, err := c.Open(t.Context(), sourceBinding, sent.Parts, r.decrypt)
 	check(t, err)
 	clean(t, c)
 	v, err := c.Verify(t.Context(), p, previous, nil)
 	check(t, err)
+	checkOperation(t, sent, r, p, v)
 	clean(t, c)
 	if v.Range() != export.Range() || !bytes.Equal(v.raw, export.raw) {
 		t.Fatal("range changed during round trip")

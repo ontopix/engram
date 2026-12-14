@@ -95,11 +95,16 @@ type Verified struct {
 	raw         []byte
 	objects     objects
 	source      Binding
+	operation   string
 	operations  map[string]bool
 	cipherBytes int64
 }
 
 func (v *Verified) Range() Range { return v.span }
+
+// OperationID returns private evidence for the received data record after
+// Verify succeeds. An audited local Export has no operation ID yet.
+func (v *Verified) OperationID() string { return v.operation }
 
 // ReadObject returns a copy. Only objects in the verified closure are visible.
 func (v *Verified) ReadObject(ctx context.Context, id gitraw.OID) (gitraw.Object, error) {

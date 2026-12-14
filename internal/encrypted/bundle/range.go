@@ -182,7 +182,10 @@ func (c Codec) Verify(ctx context.Context, p *Opened, previous *Verified, local 
 	if ctx.Err() != nil {
 		return nil, failure(ctx, ErrCanceled)
 	}
-	return &Verified{span: p.span, raw: p.raw, objects: all, source: p.binding, operations: ops, cipherBytes: p.cipherBytes}, nil
+	return &Verified{
+		span: p.span, raw: p.raw, objects: all, source: p.binding,
+		operation: p.operation, operations: ops, cipherBytes: p.cipherBytes,
+	}, nil
 }
 
 func (c Codec) reconstruct(ctx context.Context, span Range, raw []byte, prefix objects) (objects, error) {

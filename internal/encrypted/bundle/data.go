@@ -52,6 +52,17 @@ type Part struct {
 	Data   []byte
 }
 
+// Sealed holds one publication attempt. Only Parts belong in the outer
+// payload. The controller must persist the private operation ID with the
+// exact candidate before dispatch, including for the initial P1/D1 pair.
+type Sealed struct {
+	Parts     []Part
+	operation string
+}
+
+// OperationID returns the 128-bit ID encoded in the encrypted data header.
+func (s *Sealed) OperationID() string { return s.operation }
+
 // Opened is private authenticated staging. No objects are available until
 // Verify has separately checked history, closure, continuity and operation.
 type Opened struct {
@@ -61,6 +72,11 @@ type Opened struct {
 	raw         []byte
 	cipherBytes int64
 }
+
+// Keep private evidence and staged plaintext out of formatted diagnostics.
+func (Sealed) Format(f fmt.State, _ rune)   { io.WriteString(f, "bundle.Sealed") }
+func (Opened) Format(f fmt.State, _ rune)   { io.WriteString(f, "bundle.Opened") }
+func (Verified) Format(f fmt.State, _ rune) { io.WriteString(f, "bundle.Verified") }
 
 func (p *Opened) header() string {
 	base := "-"
@@ -190,9 +206,9 @@ func (c Codec) Open(ctx context.Context, binding Binding, parts []Part, decrypt 
 	return p, nil
 }
 
-// Seal emits one new publication attempt from an audited export. Retain
-// the returned ciphertext itself for retries of that same attempt.
-func (c Codec) Seal(ctx context.Context, v *Verified, binding Binding, encrypt Encrypt) ([]Part, error) {
+// Seal emits a fresh operation from an audited export. Retain the exact
+// result across uncertain outcomes. Calling Seal again starts a new attempt.
+func (c Codec) Seal(ctx context.Context, v *Verified, binding Binding, encrypt Encrypt) (*Sealed, error) {
 	if v == nil || v.cipherBytes != 0 {
 		return nil, ErrInvalid
 	}
@@ -203,7 +219,7 @@ func (c Codec) Seal(ctx context.Context, v *Verified, binding Binding, encrypt E
 // record. It never regenerates the Git pack. The controller must retain
 // the encrypted originals and check the complete ordered manifest and
 // both checkpoints independently before any cutover.
-func (c Codec) Reissue(ctx context.Context, v *Verified, expected Range, binding Binding, encrypt Encrypt) ([]Part, error) {
+func (c Codec) Reissue(ctx context.Context, v *Verified, expected Range, binding Binding, encrypt Encrypt) (*Sealed, error) {
 	if v == nil || v.cipherBytes == 0 || v.span != expected || binding.Channel == v.source.Channel ||
 		binding.Policy == v.source.Policy || binding.Writer == v.source.Writer {
 		return nil, ErrInvalid
@@ -211,7 +227,7 @@ func (c Codec) Reissue(ctx context.Context, v *Verified, expected Range, binding
 	return c.seal(ctx, v, binding, encrypt)
 }
 
-func (c Codec) seal(ctx context.Context, v *Verified, binding Binding, encrypt Encrypt) ([]Part, error) {
+func (c Codec) seal(ctx context.Context, v *Verified, binding Binding, encrypt Encrypt) (*Sealed, error) {
 	if !c.Limits.valid() || encrypt == nil {
 		return nil, ErrCapability
 	}
@@ -253,5 +269,5 @@ func (c Codec) seal(ctx context.Context, v *Verified, binding Binding, encrypt E
 	if ctx.Err() != nil {
 		return nil, failure(ctx, ErrCanceled)
 	}
-	return parts, nil
+	return &Sealed{Parts: parts, operation: p.operation}, nil
 }

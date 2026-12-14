@@ -89,8 +89,9 @@ func TestCiphertextOnlyPartsAndAuthentication(t *testing.T) {
 	v, err := c.Export(ctx, f.root, gitraw.OID{}, f.head(t))
 	check(t, err)
 	r := &recording{pad: partBytes}
-	parts, err := c.Seal(ctx, v, sourceBinding, r.encrypt)
+	sealed, err := c.Seal(ctx, v, sourceBinding, r.encrypt)
 	check(t, err)
+	parts := sealed.Parts
 	if len(parts) != 2 || parts[0].Length != partBytes || parts[0].Path != "parts/00000000" ||
 		parts[1].Path != "parts/00000001" || parts[1].Length != int64(len(r.plain)+1) {
 		t.Fatal("wrong ciphertext split")
