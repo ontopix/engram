@@ -1,0 +1,104 @@
+# Local E4 checkout experiment
+
+Synthetic data only, on macOS arm64 with a trusted system Git. This package
+is independent of the CLI, network controllers, signing, keys and journal
+storage. Only the staged and installed inner repository contains readable
+Git history. Protect both as plaintext.
+
+## Controller contract
+
+Hold the controller operation lock through these steps and recovery.
+
+1. Complete ET §5 verification, including admission, every record and the
+   current policy. Select the **last** received data range for the approved
+   checkpoint and pin its operation ID and complete `bundle.Range`. The
+   host independently selects the absent destination and the full local
+   branch, for example `refs/heads/team/accepted`.
+2. Call `Stage(ctx, received, expected, destination, branch)`. It returns
+   `(*Prepared, error)`. Only a received `*bundle.Verified` from
+   `bundle.Codec.Verify` with that exact range is eligible. A local
+   export, zero value or arbitrary object reader cannot be installed.
+   The bundle advertisement has no say in branch selection.
+3. Save `p.Receipt()` in the protected external journal with the
+   destination, branch, expected range, operation and authority binding.
+   Persist intent and revalidate authority, destination, freshness and
+   checkpoint immediately before `p.Install(ctx)`. Use a context deadline
+   no later than the authorization expiry. Keep the decision stable through
+   the move. Only the controller can tell whether a valid prefix is current.
+4. Call `p.Install(ctx)` once. Success means a complete local directory was
+   installed and its parent synced. Record integration separately. On any
+   pre-install rejection or failed attempt, call `p.Abort(cleanupCtx)` with
+   a fresh bounded context and check its result. Abort is harmless after a
+   move. Copies of the handle share the same state.
+
+There is no endpoint, upstream, grant, guard launcher, sync state, key,
+operation record or journal in Git. Neither a checkout nor a receipt conveys
+authority to synchronize. Keep the checkout isolated from product workflows.
+
+## Exactness and safety
+
+The raw lineage walker reads a bounded copy of the complete verified
+closure, including pre-base objects of incremental ranges. A fresh private
+sibling uses an empty Git template. Git writes loose objects with filters
+disabled, reads the index directly from the tip and creates a single local
+ref. Exclusive filesystem creates reproduce regular files and executable
+bits from the tree. Empty subtrees that cannot round-trip through the
+index, aliases, links, special files and unsupported capabilities fail
+closed. No repack, borrowed database or historical hook is needed.
+
+An allowlist covers every directory and file including Git administration.
+The audit checks local configuration, all object frames (including any
+unreachable objects), the full index listing, file bytes and modes, HEAD,
+the exact ref and repository topology. `managedread.AuditAccepted` checks
+the complete on-disk history, transitions and writable presentation.
+A SHA-256 digest binds the destination, physical parent, private sibling
+name, every entry's physical identity, permissions and contents before
+and after the audit. Installation rechecks that evidence without invoking
+Git on mutable staging. Files and directories are synced bottom-up.
+`fsatomic.RenameNoReplace` publishes the sibling in one exclusive move.
+There is no copy or overwrite fallback, including for an empty target.
+
+Use an absolute, clean, symlink-free path in an existing controller-owned
+0700 directory on a local volume outside repositories. Resolve macOS
+temporary-directory aliases before selecting this parent. Use a non-hidden
+destination name other than HEAD. The controller must protect the path,
+ancestors, ACLs, environment and Git executable from other writers. The
+stage holds an advisory directory lock. Identity checks detect replacement,
+but cannot exclude a hostile process with the same OS privileges racing a
+path-based Git operation or rename. Keep the process free of credentials
+and enforce host resource quotas. The shared Git readers strip Git and
+Engram overrides and inherit other ordinary process variables.
+
+## Recovery and failure
+
+`Error` values carry only categories. Keep receipts and associated evidence
+private. `ErrCanceled`, `ErrLimit`, `ErrInvalid`, `ErrCapability` and
+`ErrChanged` stop the attempt. A failed install cannot be retried on the
+same handle. Once the move wins, the parent sync runs even if canceled.
+
+- `ErrUncertain` means the move may be visible. Keep the journal and
+  reconcile the target independently. Never infer success from existence,
+  overwrite it, or delete it on rollback.
+- After process loss, `Discard(ctx, destination, receipt)` can only remove
+  the exact, unlocked, unchanged private stage. Use the original trusted
+  journal receipt. There is no resume or install from disk. Reverify from
+  scratch for a new attempt.
+- Missing, changed, busy or unjournaled staging and `ErrCleanup` require
+  private reconciliation. A crash before receipt persistence can leave
+  such a sibling. Never sweep by prefix. Cleanup checks identities and
+  removes enumerated entries individually. Deletion cannot guarantee
+  physical erasure.
+
+The fixed laboratory budget uses `bundle.SyntheticLimits()` for reads,
+objects, commits and expanded bytes, plus a 512 MiB logical disk ceiling,
+32 MiB per physical file, 32,768 entries, 128 levels and 1,024 bytes per
+relative path. Each operation has a one-minute timeout. Failed preparation
+gets a separate bounded cleanup attempt. In-memory validation, external
+Git and filesystem I/O also need host CPU, memory, disk and time controls.
+The sync barriers assume filesystem support and do not establish hardware
+power-loss behavior.
+
+Run `go test -count=1 ./internal/encrypted/checkout` and repeat with
+`-race`. Tests use generated histories from `examples/minimal` and a
+recording bundle provider. They exercise local reconstruction and failure
+boundaries only. They make no cryptographic or end-to-end enrollment claim.

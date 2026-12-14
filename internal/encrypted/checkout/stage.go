@@ -1,0 +1,266 @@
+package checkout
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"unicode/utf8"
+)
+
+const (
+	maxEntries = 32768
+	maxFile    = 32 << 20
+	maxDisk    = 512 << 20
+	maxDepth   = 128
+)
+
+func absent(path string) error {
+	_, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err == nil {
+		return ErrChanged
+	}
+	return ErrCapability
+}
+
+func privateParent(destination string) (os.FileInfo, error) {
+	if !filepath.IsAbs(destination) || filepath.Clean(destination) != destination ||
+		!utf8.ValidString(destination) || strings.ContainsAny(destination, "\x00\r\n") ||
+		strings.HasPrefix(filepath.Base(destination), ".") || strings.EqualFold(filepath.Base(destination), "HEAD") ||
+		filepath.Dir(destination) == destination {
+		return nil, ErrInvalid
+	}
+	dir := filepath.Dir(destination)
+	canonical, err := filepath.EvalSymlinks(dir)
+	if err != nil || dir != canonical || !local(dir) {
+		return nil, ErrCapability
+	}
+	info, err := os.Lstat(dir)
+	if err != nil || info.Mode() != os.ModeDir|0700 || identity(info) == "" {
+		return nil, ErrCapability
+	}
+	for p := dir; ; p = filepath.Dir(p) {
+		if absent(filepath.Join(p, ".git")) != nil || absent(filepath.Join(p, "HEAD")) != nil {
+			return nil, ErrCapability
+		}
+		if p == filepath.Dir(p) {
+			break
+		}
+	}
+	return info, nil
+}
+
+func syncParent(destination string) error {
+	dir, err := os.Open(filepath.Dir(destination))
+	if err != nil {
+		return ErrCapability
+	}
+	err = dir.Sync()
+	if dir.Close() != nil || err != nil {
+		return ErrCapability
+	}
+	return nil
+}
+
+func (s *stage) sameLocation(path string) bool {
+	parent, err := privateParent(s.destination)
+	if err != nil || !os.SameFile(parent, s.parent) {
+		return false
+	}
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode() != os.ModeDir|0700 || identity(info) == "" {
+		return false
+	}
+	held, err := s.dir.Stat()
+	return err == nil && os.SameFile(info, held)
+}
+
+func (s *stage) acquire(create bool) error {
+	parent, err := privateParent(s.destination)
+	if err != nil || !os.SameFile(s.parent, parent) {
+		return ErrChanged
+	}
+	if create && os.Mkdir(s.path(), 0700) != nil {
+		return ErrCapability
+	}
+	info, err := os.Lstat(s.path())
+	if err != nil || info.Mode() != os.ModeDir|0700 || identity(info) == "" {
+		return ErrChanged
+	}
+	s.dir, err = os.Open(s.path())
+	if err != nil {
+		return ErrCapability
+	}
+	if lock(s.dir) != nil || !s.sameLocation(s.path()) {
+		s.close()
+		if create {
+			return ErrCleanup
+		}
+		return ErrChanged
+	}
+	return nil
+}
+
+func (s *stage) close() {
+	_ = s.dir.Close()
+	s.dir = nil
+}
+
+type observed struct {
+	name string
+	info os.FileInfo
+}
+
+// Inspect all names, including ignored files and Git administration.
+// Bound names across the whole traversal, even on a substituted directory. Digest
+// unambiguous frames in lexical order, syncing directories after children.
+func (s *stage) inspect(ctx context.Context, plan *inventoryPlan, sync bool) ([32]byte, []observed, error) {
+	var zero [32]byte
+	if !s.sameLocation(s.path()) {
+		return zero, nil, ErrChanged
+	}
+	root, err := os.OpenRoot(s.path())
+	if err != nil {
+		return zero, nil, ErrCapability
+	}
+	defer root.Close()
+	h := sha256.New()
+	fmt.Fprintf(h, "%q %q %s\n", s.destination, s.receipt.Name, identity(s.parent))
+	var nodes []observed
+	left := int64(maxDisk)
+	namesLeft := maxEntries - 1 // root already accounted for
+	var visit func(string, int) error
+	visit = func(name string, depth int) error {
+		if ctx.Err() != nil {
+			return failure(ctx, ErrCanceled)
+		}
+		if depth > maxDepth || len(name) > 1024 {
+			return ErrLimit
+		}
+		info, err := root.Lstat(name)
+		if err != nil || (!info.IsDir() && !info.Mode().IsRegular()) || identity(info) == "" ||
+			info.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky|0022) != 0 {
+			return ErrChanged
+		}
+		if plan != nil {
+			want, exists := plan.entries[name]
+			if !exists || want.dir != info.IsDir() {
+				return ErrChanged
+			}
+		}
+		f, err := root.Open(name)
+		if err != nil {
+			return ErrChanged
+		}
+		defer f.Close()
+		opened, err := f.Stat()
+		if err != nil || !os.SameFile(info, opened) {
+			return ErrChanged
+		}
+		fmt.Fprintf(h, "%q %d %s\n", name, info.Mode(), identity(info))
+		if info.IsDir() {
+			names, err := f.Readdirnames(namesLeft + 1)
+			if err != nil && err != io.EOF {
+				return ErrCapability
+			}
+			if len(names) > namesLeft {
+				return ErrLimit
+			}
+			namesLeft -= len(names)
+			slices.Sort(names)
+			for _, child := range names {
+				if err := visit(filepath.Join(name, child), depth+1); err != nil {
+					return err
+				}
+			}
+		} else {
+			n := info.Size()
+			if n < 0 || n > maxFile || n > left {
+				return ErrLimit
+			}
+			left -= n
+			data, err := io.ReadAll(io.LimitReader(f, n+1))
+			if err != nil || int64(len(data)) != n {
+				return ErrChanged
+			}
+			if plan != nil {
+				want := plan.entries[name]
+				if (want.exact && !bytes.Equal(data, want.data)) || (want.mode != 0 && info.Mode().Perm() != want.mode) {
+					return ErrChanged
+				}
+			}
+			fmt.Fprintf(h, "%x\n", sha256.Sum256(data))
+		}
+		if sync && f.Sync() != nil {
+			return ErrCapability
+		}
+		after, err := root.Lstat(name)
+		if err != nil || !unchanged(info, after) {
+			return ErrChanged
+		}
+		nodes = append(nodes, observed{name, info})
+		return nil
+	}
+	if err := visit(".", 0); err != nil {
+		return zero, nil, err
+	}
+	if !s.sameLocation(s.path()) || (sync && len(nodes) != len(plan.entries)) {
+		return zero, nil, ErrChanged
+	}
+	return [32]byte(h.Sum(nil)), nodes, nil
+}
+
+func unchanged(before, after os.FileInfo) bool {
+	return os.SameFile(before, after) && before.Mode() == after.Mode() &&
+		before.Size() == after.Size() && before.ModTime().Equal(after.ModTime()) && identity(after) != ""
+}
+
+func (s *stage) match(ctx context.Context, partial *inventoryPlan) ([]observed, error) {
+	sum, nodes, err := s.inspect(ctx, partial, false)
+	if err != nil {
+		return nil, err
+	}
+	// A partial plan is available only within the original Stage call.
+	if (partial == nil || s.receipt.Digest != ([32]byte{})) && s.receipt.Digest != sum {
+		return nil, ErrChanged
+	}
+	return nodes, nil
+}
+
+// No recursive sweep. A late new entry will keep its directory nonempty.
+func (s *stage) remove(ctx context.Context, partial *inventoryPlan) error {
+	nodes, err := s.match(ctx, partial)
+	if err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(s.path())
+	if err != nil {
+		return ErrCleanup
+	}
+	defer root.Close()
+	for _, node := range nodes {
+		if ctx.Err() != nil {
+			return ErrCleanup
+		}
+		info, err := root.Lstat(node.name)
+		if err != nil || !os.SameFile(info, node.info) || (!info.IsDir() && !unchanged(node.info, info)) {
+			return ErrCleanup
+		}
+		if node.name == "." {
+			if !s.sameLocation(s.path()) || os.Remove(s.path()) != nil || syncParent(s.destination) != nil {
+				return ErrCleanup
+			}
+		} else if root.Remove(node.name) != nil {
+			return ErrCleanup
+		}
+	}
+	return nil
+}
