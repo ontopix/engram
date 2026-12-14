@@ -467,6 +467,15 @@ func validateSyncAttempts(invocation *Invocation) *ProtocolError {
 }
 
 func validateSync(invocation *Invocation) *ProtocolError {
+	if value, ok := invocation.Options.One("expect-remote"); ok {
+		if invocation.Options.Has("keep-replay") || invocation.Options.Has("max-attempts") {
+			return usageError("--expect-remote never replays or retries and cannot be combined with --keep-replay or --max-attempts")
+		}
+		id, tip, _ := strings.Cut(value, ":")
+		if len(id) != 64 || (len(tip) != 40 && len(tip) != 64) || strings.Trim(id+tip, "0123456789abcdef") != "" {
+			return usageError("--expect-remote requires the base returned by shared")
+		}
+	}
 	if err := validateSyncAttempts(invocation); err != nil {
 		return err
 	}

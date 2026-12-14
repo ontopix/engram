@@ -31,7 +31,9 @@ func Upstream(ctx context.Context, repository *gitraw.Repository) *managedread.U
 	}
 	result.ObservedTip = clone(observation.ObservedTip)
 	result.ObservedAt = clone(&observation.ObservedAt)
-	result.IntegratedAt = clone(observation.IntegratedAt)
+	if observation.IntegratedObserved() {
+		result.IntegratedAt = clone(observation.IntegratedAt)
+	}
 	if observation.ObservedTip != nil && repository.Head != nil {
 		result.Ahead, result.Behind = divergence(ctx, repository.Root, repository.Head.String(), *observation.ObservedTip)
 	}

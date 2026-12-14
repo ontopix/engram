@@ -27,9 +27,14 @@ type Pusher struct {
 	// networkgit.DefaultStepTimeout.
 	NetworkTimeout time.Duration
 	// RequireRemote rejects publication when the remote branch is absent
-	// instead of creating it. Synchronization sets it once it has seen the
-	// branch, so a branch deleted meanwhile is never silently recreated.
+	// instead of creating it. Synchronization always requires an existing
+	// branch, including after a process restart.
 	RequireRemote bool
+	// A synchronized publication pins the endpoint selected before audit.
+	// Guarded publication additionally pins both sides of the update.
+	ExpectedURL    string
+	ExpectedRemote string
+	ExpectedLocal  string
 
 	// afterObserve is a deterministic race/cancellation seam. Production
 	// pushers leave it nil. The operation rechecks cancellation after it runs.
@@ -76,6 +81,9 @@ func (p *Pusher) Observe(ctx context.Context, store *managedread.Store, remote, 
 			return nil, typed(ErrorCancelled, "select remote branch", ctx.Err())
 		}
 		return nil, typed(ErrorRepository, "select remote branch", err)
+	}
+	if p != nil && p.ExpectedURL != "" && selection.URL != p.ExpectedURL {
+		return nil, typed(ErrorConcurrency, "verify destination", ErrDestinationChanged)
 	}
 	credential, err := p.credential(selection.URL)
 	if err != nil {
@@ -128,6 +136,9 @@ func (p *Pusher) Push(ctx context.Context, store *managedread.Store, remote, bra
 		}
 		return nil, typed(ErrorRepository, "select remote branch", err)
 	}
+	if p != nil && p.ExpectedURL != "" && selection.URL != p.ExpectedURL {
+		return nil, typed(ErrorConcurrency, "verify destination", ErrDestinationChanged)
+	}
 	credential, err := p.credential(selection.URL)
 	if err != nil {
 		return nil, err
@@ -139,6 +150,9 @@ func (p *Pusher) Push(ctx context.Context, store *managedread.Store, remote, bra
 	}
 	if err := verifyAuditedRepository(ctx, repository, audit); err != nil {
 		return nil, err
+	}
+	if p != nil && p.ExpectedLocal != "" && audit.Tip != p.ExpectedLocal {
+		return nil, typed(ErrorConcurrency, "verify local decision", ErrLocalChanged)
 	}
 	result, err := resultFromAudit(selection, audit)
 	if err != nil {
@@ -175,6 +189,9 @@ func (p *Pusher) Push(ctx context.Context, store *managedread.Store, remote, bra
 	result.RemoteObserved = true
 	result.Before = cloneString(before)
 
+	if p != nil && p.ExpectedRemote != "" && (before == nil || *before != p.ExpectedRemote) {
+		return nil, typed(ErrorConcurrency, "verify decision base", ErrCASRace)
+	}
 	if before == nil && p != nil && p.RequireRemote {
 		result.State, result.Cause = PushRejected, RejectRemoteAbsent
 		result.Changed = boolPointer(false)
