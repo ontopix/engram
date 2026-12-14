@@ -4,6 +4,7 @@ package clonejournal
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/ontopix/engram/internal/encrypted/evidence"
@@ -27,6 +28,32 @@ func TestInvitationAndRestartDuringInstallation(t *testing.T) {
 	want(t, err, ErrBlocked)
 	_, err = j.CompleteInstall(ctx, s.Generation, nil)
 	want(t, err, ErrCapability)
+	// The receipt and authorization are durable preconditions even if the
+	// host can point at a checkout with exactly the expected head.
+	refuseUnapproved := func() {
+		t.Helper()
+		before := read(t, j)
+		called := false
+		_, err := j.CompleteInstall(ctx, before.Generation, func(context.Context, Pin, Installation) (evidence.Checkpoint, error) {
+			called = true
+			return j.Pin.Minimum, nil
+		})
+		want(t, err, ErrBlocked)
+		if called || read(t, j).Installation != before.Installation {
+			t.Fatal("unapproved installation reached inspection or changed state")
+		}
+	}
+	refuseUnapproved()
+	stage := InstallStage{Operation: short("operation"), Digest: hash("range"), Length: 100, Expires: 200,
+		ReceiptName: ".engram-e4-" + strings.Repeat("A", 26), ReceiptDigest: [32]byte{1}}
+	prepare := func(context.Context) (InstallStage, error) { return stage, nil }
+	move := func(context.Context, Observation, Installation) error { return nil }
+	s, err = j.StageInstall(ctx, s.Generation, s.Installation.Attempt, stage.Expires, prepare, func(context.Context) error { return nil }, move)
+	must(t, err)
+	reopened = read(t, j)
+	if reopened.Installation.Stage != stage || reopened.Installation.AuthorizedAt == 0 {
+		t.Fatal("missing staged authorization")
+	}
 	_, err = j.CompleteInstall(ctx, s.Generation, func(context.Context, Pin, Installation) (evidence.Checkpoint, error) {
 		bad := j.Pin.Minimum
 		bad.Tip = hash("unrelated directory")

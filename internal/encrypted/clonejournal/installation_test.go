@@ -6,6 +6,8 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"github.com/ontopix/engram/internal/encrypted/evidence"
 )
 
 func TestStageRequiresExactPendingIntent(t *testing.T) {
@@ -86,5 +88,64 @@ func TestExpiryBetweenApprovalAndMove(t *testing.T) {
 	after := read(t, j)
 	if after.TimeFloor != 199 || !after.Installation.pending() {
 		t.Fatal("lost expiry evidence")
+	}
+}
+
+func TestStageWithoutAuthorizationCannotComplete(t *testing.T) {
+	ctx := t.Context()
+	j := fixture(t, false)
+	s, err := j.BeginInstall(ctx, observed(t, j).Generation, short("install"))
+	must(t, err)
+	stage := InstallStage{Operation: short("id"), Digest: hash("data"), Length: 100, Expires: 200,
+		ReceiptName: ".engram-e4-" + strings.Repeat("B", 26), ReceiptDigest: [32]byte{2}}
+	_, err = j.StageInstall(ctx, s.Generation, s.Installation.Attempt, stage.Expires,
+		func(context.Context) (InstallStage, error) { return stage, nil },
+		func(context.Context) error { return privateFailure },
+		func(context.Context, Observation, Installation) error {
+			t.Fatal("moved after failed recheck")
+			return nil
+		})
+	want(t, err, ErrInvalid)
+	pending := read(t, j)
+	if pending.Installation.Stage != stage || pending.Installation.AuthorizedAt != 0 {
+		t.Fatal("wrong interrupted stage")
+	}
+	_, err = j.CompleteInstall(ctx, pending.Generation, func(context.Context, Pin, Installation) (evidence.Checkpoint, error) {
+		t.Fatal("inspected before durable authorization")
+		return j.Pin.Minimum, nil
+	})
+	want(t, err, ErrBlocked)
+	if read(t, j).Installation != pending.Installation {
+		t.Fatal("lost incomplete stage")
+	}
+}
+
+func TestRecordedInstallationWindow(t *testing.T) {
+	j := fixture(t, false)
+	s := observed(t, j)
+	o := s.Observed
+	stage := InstallStage{Operation: short("id"), Digest: hash("range"), Length: 2, Expires: 200,
+		ReceiptName: ".engram-e4-" + strings.Repeat("C", 26), ReceiptDigest: [32]byte{3}}
+	good := Installation{Attempt: short("install"), Head: o.Head, Stage: stage, StartedAt: 101, AuthorizedAt: 102}
+	if !good.authorized(o, 110) {
+		t.Fatal("valid authorization denied")
+	}
+	for _, change := range []func(*Installation){
+		func(i *Installation) { i.Stage.ReceiptDigest = [32]byte{} },
+		func(i *Installation) { i.StartedAt = o.At - 1 },
+		func(i *Installation) { i.AuthorizedAt = i.StartedAt - 1 },
+		func(i *Installation) { i.AuthorizedAt = 111 },
+		func(i *Installation) { i.Stage.Expires = i.AuthorizedAt },
+		func(i *Installation) { i.Head.Tip = hash("other") },
+	} {
+		bad := good
+		change(&bad)
+		if bad.authorized(o, 110) {
+			t.Fatal("invalid historical authorization")
+		}
+	}
+	o.PolicyExpires = good.AuthorizedAt
+	if good.authorized(o, 110) {
+		t.Fatal("policy expired at authorization")
 	}
 }

@@ -104,6 +104,11 @@ verified installed checkpoint. A missing or mismatched checkout leaves the
 intent pending. Never blindly repeat the installation. A later observation
 does not overwrite integration evidence.
 
+A pending attempt alone cannot finish installation. The journal requires
+a valid staged receipt and a recorded successful recheck after the attempt
+started and before both deadlines. A matching checkout cannot replace
+either. These conditions are checked before calling the inspector.
+
 See [receive_test.go](receive_test.go) and
 [TestInvitationAndRestartDuringInstallation](journal_test.go).
 

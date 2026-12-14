@@ -176,6 +176,14 @@ func (j Journal) BeginInstall(ctx context.Context, generation uint64, attempt st
 	})
 }
 
+// Both the recorded receipt and successful recheck must precede recovery.
+// Inspecting a matching checkout cannot authorize a move retroactively.
+func (i Installation) authorized(o Observation, floor int64) bool {
+	return i.pending() && i.Head == o.Head && i.Stage.valid(i.Head) &&
+		o.At > 0 && i.StartedAt >= o.At && i.AuthorizedAt >= i.StartedAt &&
+		i.AuthorizedAt <= floor && i.AuthorizedAt < min(i.Stage.Expires, o.PolicyExpires)
+}
+
 // CompleteInstall also reconciles an interrupted installation. inspect must
 // independently validate the actual installed checkout, recovery identity,
 // branch, accepted head, index and working draft for this attempt. A failed
@@ -186,7 +194,7 @@ func (j Journal) CompleteInstall(ctx context.Context, generation uint64, inspect
 	}
 	return j.change(ctx, generation, func(t *transaction) error {
 		s := &t.state
-		if !s.Installation.pending() || s.Installation.Stage != (InstallStage{}) && s.Installation.AuthorizedAt == 0 {
+		if j.Pin.Creation || !s.Installation.authorized(s.Observed, s.TimeFloor) {
 			return ErrBlocked
 		}
 		if err := s.installable(); err != nil {
