@@ -619,6 +619,12 @@ candidate even when acceptance is rejected.
 engram init [PATH] [--schema TYPE_REF]... [--dry-run]
 ```
 
+Both modes check whether the projected files can represent the complete
+managed store. An empty routine support directory is valid in a portable
+snapshot but cannot be represented in a Git tree. Initialization returns
+`capability` with the path before writing. Review and remove unused empty
+directories or supply the intended support files before retrying.
+
 Creates a managed store and its initial accepted commit. Omitted `PATH` means
 the current directory; a relative path is resolved from it. The target may be
 absent or an existing real directory, but must not already own unrelated Git

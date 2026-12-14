@@ -136,7 +136,7 @@ func (e *Engine) commit(ctx context.Context, input commitInput) (result *Result,
 		}
 		if audit.Tip != observation.repository.Head.String() || audit.Validation.Status != checker.StatusComplete || audit.Validation.HasErrors() {
 			validation := audit.Validation
-			return resultForAudit(observation, audit.Validation), &Error{Kind: FailureValidation, Phase: PhaseAudited, Validation: &validation, Err: ErrValidation}
+			return resultForAudit(observation, audit.Validation, input.dryRun), &Error{Kind: FailureValidation, Phase: PhaseAudited, Validation: &validation, Err: ErrValidation}
 		}
 	}
 	if err := e.checkpoint(PhaseAudited); err != nil {
@@ -686,10 +686,10 @@ func resultFromHook(observation *repositoryObservation, dryRun, initialization b
 	return result
 }
 
-func resultForAudit(observation *repositoryObservation, validation checker.Result) *Result {
+func resultForAudit(observation *repositoryObservation, validation checker.Result, dryRun bool) *Result {
 	copy := validation
 	copy.Findings = append([]checker.Finding{}, validation.Findings...)
-	return &Result{Ref: observation.repository.HeadRef, Base: oidPointer(observation.repository.Head), Validation: &copy}
+	return &Result{DryRun: dryRun, Ref: observation.repository.HeadRef, Base: oidPointer(observation.repository.Head), Validation: &copy}
 }
 
 func oidPointer(value *gitraw.OID) *string {

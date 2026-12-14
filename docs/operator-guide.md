@@ -498,6 +498,21 @@ foreign, live-owner, or concurrently changed state remains blocked for manual
 inspection. Preserve the store and its sibling `*.engram-*-v1.json` state when
 escalating a failure.
 
+### Storage confidentiality
+
+Treat the checkout, its Git objects, backups, logs and snapshot exports as
+readable by their host. A private GitHub repository still receives the
+managed history in cleartext at the Git object level. TLS protects the
+connection. It does not conceal the content from the repository service.
+
+The [Git presentation rules](spec/annex-git.md#23-writable-presentation)
+require byte transparency. A Git clean/smudge filter such as
+[git-crypt](https://github.com/AGWA/git-crypt#limitations) on a logical
+path fails E601. The managed writer uses raw object bytes. Do not rely on
+a filter to protect an upload. Exclude private information before the
+first shared commit, including names in paths, attachments and commit
+messages. Removing a current file does not erase its past revisions.
+
 ## Backup, restore, and migration
 
 Back up the whole store root, including `.git`; copying only Markdown files
