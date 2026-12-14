@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/ontopix/engram/internal/checker"
 	"github.com/ontopix/engram/internal/cli"
@@ -33,7 +34,7 @@ func RegisterDraft(app *cli.App) {
 }
 
 func runFmt(ctx context.Context, invocation *cli.Invocation) cli.Result {
-	root, locker, result := openDraft(ctx, invocation)
+	root, locker, _, result := openDraft(ctx, invocation)
 	if result != nil {
 		return *result
 	}
@@ -55,7 +56,7 @@ func runNew(ctx context.Context, invocation *cli.Invocation, stdin io.Reader) cl
 	if invocation == nil || len(invocation.Arguments) != 2 {
 		return commandError(cli.ErrorInternal, "new invocation has invalid arguments")
 	}
-	root, locker, result := openDraft(ctx, invocation)
+	root, locker, _, result := openDraft(ctx, invocation)
 	if result != nil {
 		return *result
 	}
@@ -94,7 +95,7 @@ func runSchemaCopy(ctx context.Context, invocation *cli.Invocation) cli.Result {
 	if invocation == nil || len(invocation.Arguments) != 1 {
 		return commandError(cli.ErrorInternal, "schema.copy invocation has invalid arguments")
 	}
-	root, locker, result := openDraft(ctx, invocation)
+	root, locker, _, result := openDraft(ctx, invocation)
 	if result != nil {
 		return *result
 	}
@@ -112,22 +113,50 @@ func runMove(ctx context.Context, invocation *cli.Invocation) cli.Result {
 	if invocation == nil || len(invocation.Arguments) != 2 {
 		return commandError(cli.ErrorInternal, "mv invocation has invalid arguments")
 	}
-	root, locker, result := openDraft(ctx, invocation)
+	root, locker, audit, result := openDraft(ctx, invocation)
 	if result != nil {
 		return *result
 	}
+	base := audit.Snapshots[audit.Tip]
+	if base == nil {
+		return commandError(cli.ErrorRepository, "accepted snapshot unavailable for move planning")
+	}
+	locker.expectedTip = audit.Tip
 	moved, err := draft.Move(ctx, root, invocation.Arguments[0], invocation.Arguments[1], draft.MoveOptions{
-		DryRun: invocation.Options.Has("dry-run"), Rendezvous: locker,
+		DryRun: invocation.Options.Has("dry-run"), Rendezvous: locker, Accepted: base,
 	})
 	if err != nil {
 		return draftFailure(err, "move record")
 	}
-	return cli.Result{Outcome: cli.OutcomeOK, Value: moved}
+	return cli.Result{Outcome: cli.OutcomeOK, Value: moved, Text: moveText(moved)}
+}
+
+type moveText draft.MoveResult
+
+func (m moveText) RenderText(output io.Writer) error {
+	action := "Moved"
+	if m.DryRun {
+		action = "Would move"
+	}
+	var text strings.Builder
+	fmt.Fprintf(&text, "%s %q to %q\nSource and destination use %s\n", action, m.From, m.To, m.Schema)
+	for _, name := range m.Paths {
+		fmt.Fprintf(&text, "  Rewrite links in %q\n", name)
+	}
+	for _, name := range m.Catalogs {
+		fmt.Fprintf(&text, "  Regenerate catalog in %q\n", name)
+	}
+	for _, name := range m.RoutinePaths {
+		fmt.Fprintf(&text, "Warning: changing %q requires a new external authorization decision before running the accepted routine again.\n", name)
+	}
+	_, err := io.WriteString(output, text.String())
+	return err
 }
 
 type draftLocker struct {
 	gitDirectory string
 	root         string
+	expectedTip  string
 }
 
 type draftRendezvousHandle interface {
@@ -157,6 +186,9 @@ func (l draftLocker) LockDraft(ctx context.Context, _ string) (draft.Unlock, err
 		if err == nil && (audit.Validation.Status != checker.StatusComplete || audit.Validation.HasErrors()) {
 			err = errors.New("selected store ceased to be a conforming managed store")
 		}
+		if err == nil && l.expectedTip != "" && audit.Tip != l.expectedTip {
+			err = errors.New("accepted tip changed during move planning")
+		}
 	}
 	if err != nil {
 		return nil, errors.Join(err, releaseDraftRendezvous(handle))
@@ -184,27 +216,27 @@ func releaseDraftRendezvous(handle draftRendezvousHandle) error {
 	}
 }
 
-func openDraft(ctx context.Context, invocation *cli.Invocation) (string, draft.Locker, *cli.Result) {
+func openDraft(ctx context.Context, invocation *cli.Invocation) (string, *draftLocker, *managedread.AcceptedAudit, *cli.Result) {
 	root, err := selectedStore(invocation)
 	if err != nil {
 		result := failure(err, cli.ErrorRepository, "select store")
-		return "", nil, &result
+		return "", nil, nil, &result
 	}
 	store, err := managedread.Open(ctx, root)
 	if err != nil {
 		result := managedFailure(err, "open managed store")
-		return "", nil, &result
+		return "", nil, nil, &result
 	}
 	audit, err := store.AuditAccepted(ctx)
 	if err != nil {
 		result := managedFailure(err, "audit managed store")
-		return "", nil, &result
+		return "", nil, nil, &result
 	}
 	if audit.Validation.Status != checker.StatusComplete || audit.Validation.HasErrors() {
 		result := commandError(cli.ErrorRepository, "selected store is not a conforming managed store")
-		return "", nil, &result
+		return "", nil, nil, &result
 	}
-	return store.Repository().Root, draftLocker{gitDirectory: store.Repository().GitDir, root: store.Repository().Root}, nil
+	return store.Repository().Root, &draftLocker{gitDirectory: store.Repository().GitDir, root: store.Repository().Root}, audit, nil
 }
 
 func readDraftInput(name string, stdin io.Reader) ([]byte, error) {

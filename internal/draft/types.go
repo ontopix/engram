@@ -205,6 +205,9 @@ type NewResult struct {
 type MoveOptions struct {
 	DryRun     bool
 	Rendezvous Locker
+	// Accepted is the audited base for record policies. A portable caller
+	// without history gets conservative checks against the working draft.
+	Accepted *checker.Snapshot
 }
 
 // MoveResult is the stable result shape of mv. Paths contains final logical
@@ -217,6 +220,10 @@ type MoveResult struct {
 	To       string   `json:"to"`
 	Paths    []string `json:"paths"`
 	Catalogs []string `json:"catalogs"`
+	// The human preview names the shared contract and highlights routine
+	// rewrites already present in the protocol's paths array.
+	Schema       string   `json:"-"`
+	RoutinePaths []string `json:"-"`
 }
 
 // SchemaCopyOptions selects an existing logical content-directory scope.

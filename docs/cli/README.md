@@ -1164,6 +1164,14 @@ Moves one record between distinct literal store-relative record paths. The
 source must exist, the destination must be absent, and its content-directory
 parent must already exist. Version v1 does not move directories.
 
+Both paths must resolve the record's exact reference to the same schema
+scope, logical type, revision and policy. A shared ancestor definition works
+across directories. Even identical copies in sibling scopes define independent
+families. The text preview names the resolved definition and policy. A change
+of contract is a `conflict` that identifies both definitions. Review their
+prose and constraints and prepare a deliberate migration of the record and
+its links together. `mv` never selects a substitute revision.
+
 As one helper operation, `mv` moves the file, regenerates affected catalogs,
 and rewrites inbound wikilinks plus local Markdown link/image destinations
 whose meaning would otherwise change. Link sources are records, maps, schema
@@ -1174,9 +1182,22 @@ query/fragment suffixes, and every unrelated source byte. Unsupported or
 ambiguous source presentations cause a conflict; the command never guesses or
 partially rewrites. There is no option to suppress required rewrites.
 
+Both modes check the planned bytes against the accepted snapshot before
+editing the working draft. An immutable record (E501) or an append-only
+record (E502) can block the move itself or a required link rewrite. The
+conflict identifies the protected paths. Keep the original target available
+when a historical link must survive, and document any continuation separately.
+Links added only in an unaccepted suffix can still change if the entire
+accepted prefix survives. Unrelated draft policy violations remain for
+`check --staged`. A successful preview does not certify the full changeset.
+
 `paths` reports documents whose non-catalog link bytes change, using final
 paths; `catalogs` reports changed README catalogs. `--dry-run` computes the
-same arrays without writing. Rename integrity follows
+same arrays without writing. Text output flags changed routine files. In
+JSON, treat each entry in `paths` under a `.engram/routines/<slug>/` directory
+as the same warning. A controller needs a new external authorization decision
+before running a changed accepted routine ([routine declarations §5](../spec/annex-routines.md#5-external-execution-and-authority)).
+Rename integrity follows
 [core §7.4](../spec/README.md#74-identity-and-renames).
 
 ### 6.5 `schema`
