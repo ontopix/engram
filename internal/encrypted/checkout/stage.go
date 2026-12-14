@@ -237,6 +237,9 @@ func (s *stage) match(ctx context.Context, partial *inventoryPlan) ([]observed, 
 
 // No recursive sweep. A late new entry will keep its directory nonempty.
 func (s *stage) remove(ctx context.Context, partial *inventoryPlan) error {
+	if s.installed {
+		return ErrChanged
+	}
 	nodes, err := s.match(ctx, partial)
 	if err != nil {
 		return err

@@ -1,0 +1,79 @@
+//go:build darwin && arm64
+
+package checkout
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"path/filepath"
+
+	"github.com/ontopix/engram/internal/encrypted/bundle"
+	"github.com/ontopix/engram/internal/gitraw"
+)
+
+// DestinationID commits to the exact approved absolute path and the physical
+// private parent. It is stable across the move. Branch is pinned separately.
+func DestinationID(destination string) (string, error) {
+	if len(destination) > 1024 {
+		return "", ErrLimit
+	}
+	parent, err := privateParent(destination)
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	fmt.Fprintf(h, "engram-e4-checkout\x00%s\x00%s", destination, identity(parent))
+	return fmt.Sprintf("%x", h.Sum(nil)), nil
+}
+
+// VerifyInstalled inspects only the moved checkout. The controller supplies
+// the protected receipt of a successful Stage and its exact original inputs.
+// No Git process may see an unrecognized checkout, even during recovery.
+func VerifyInstalled(ctx context.Context, destination, branch string, expected bundle.Range, receipt Receipt) error {
+	if ctx == nil || !receipt.valid() || !expected.Tip.Valid() || len(branch) > 1024 || len(destination) > 1024 {
+		return ErrInvalid
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if ctx.Err() != nil {
+		return failure(ctx, ErrCanceled)
+	}
+	parent, err := privateParent(destination)
+	if err != nil {
+		return err
+	}
+	original := filepath.Join(filepath.Dir(destination), receipt.Name)
+	if err := absent(original); err != nil {
+		return err
+	}
+	s := stage{destination: destination, parent: parent, receipt: receipt, installed: true}
+	if err := s.acquire(false); err != nil {
+		return err
+	}
+	defer s.close()
+	// The receipt covers the exact already audited bytes, modes and physical
+	// identities, including every .git entry. Reject a byte-identical copy.
+	if _, err := s.match(ctx, nil); err != nil {
+		return err
+	}
+	repo, err := gitraw.Discover(ctx, destination)
+	if err != nil {
+		return failure(ctx, ErrCapability)
+	}
+	plan, err := inventory(ctx, repo, expected, bundle.SyntheticLimits())
+	if err != nil {
+		return err
+	}
+	if err := plan.audit(ctx, destination, branch); err != nil {
+		return err
+	}
+	// A crash can separate a visible rename from its directory barrier.
+	if err := syncParent(destination); err != nil {
+		return ErrUncertain
+	}
+	if _, err := s.match(ctx, nil); err != nil {
+		return err
+	}
+	return absent(original)
+}

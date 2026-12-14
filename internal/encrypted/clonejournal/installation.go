@@ -4,6 +4,9 @@ package clonejournal
 
 import (
 	"context"
+	"crypto/sha256"
+	"strings"
+	"time"
 
 	"github.com/ontopix/engram/internal/encrypted/evidence"
 )
@@ -14,18 +17,145 @@ type Installation struct {
 	Attempt                string
 	Head                   evidence.Checkpoint
 	StartedAt, CompletedAt int64
+	Stage                  InstallStage `json:",omitzero"`
+	AuthorizedAt           int64        `json:",omitzero"`
+}
+
+// InstallStage is private evidence of a single, fully audited sibling.
+// Head supplies the inner format and tip. An empty Base denotes a full range.
+// Expires bounds the host approval independently of the policy.
+type InstallStage struct {
+	Operation, Base, Digest string
+	Length, Expires         int64
+	ReceiptName             string
+	ReceiptDigest           [32]byte
+}
+
+func (s InstallStage) valid(head evidence.Checkpoint) bool {
+	name, ok := strings.CutPrefix(s.ReceiptName, ".engram-e4-")
+	return ok && len(name) == 26 && strings.Trim(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567") == "" &&
+		s.ReceiptDigest != ([32]byte{}) && id(s.Operation, 32) && hashes(s.Digest) &&
+		s.Length > 0 && s.Length <= 1<<30 && s.Expires > 0 &&
+		(s.Base == "" || oid(head.Inner, s.Base) && s.Base != head.Tip)
 }
 
 func (i Installation) pending() bool { return i.Attempt != "" && i.CompletedAt == 0 }
 
 func (s State) installable() error {
-	if s.RefreshRequired || len(s.Holds) != 0 || s.Observed.At == 0 {
+	if s.Receiving || s.RefreshRequired || s.Conflict.Kind != "" || len(s.Holds) != 0 || s.Observed.At == 0 {
 		return ErrBlocked
 	}
-	if s.TimeFloor >= s.Observed.PolicyExpires {
+	if s.TimeFloor >= s.Observed.PolicyExpires || s.Installation.Stage.Expires != 0 && s.TimeFloor >= s.Installation.Stage.Expires {
 		return ErrTime
 	}
 	return nil
+}
+
+// StageInstall serializes preparation, protected receipt, host recheck and
+// the single delivery to move. A partially recorded stage is never resumed.
+// Callbacks are synchronous, private, cancellation-aware host boundaries.
+// An error from move can mean that the checkout is already visible.
+func (j Journal) StageInstall(ctx context.Context, generation uint64, attempt string, expires int64,
+	prepare func(context.Context) (InstallStage, error), recheck func(context.Context) error,
+	move func(context.Context, Observation, Installation) error) (State, error) {
+	if prepare == nil || recheck == nil || move == nil {
+		return State{}, ErrCapability
+	}
+	return j.change(ctx, generation, func(t *transaction) error {
+		s := &t.state
+		i := &s.Installation
+		if !i.pending() || attempt != i.Attempt || i.Head != s.Observed.Head ||
+			i.Stage != (InstallStage{}) || i.AuthorizedAt != 0 || j.Pin.Creation {
+			return ErrBlocked
+		}
+		until := min(expires, s.Observed.PolicyExpires)
+		var stage InstallStage
+		err := t.installStep(until, func(ctx context.Context) error {
+			var err error
+			stage, err = prepare(ctx)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		if !stage.valid(i.Head) || stage.Expires != expires {
+			return ErrInvalid
+		}
+		i.Stage = stage
+		if err := t.commit(); err != nil {
+			return err
+		}
+		if err := t.installStep(until, recheck); err != nil {
+			return err
+		}
+		// A crash in recheck cannot turn an abandoned sibling into a
+		// reconcilable installation. Persist authorization separately.
+		i.AuthorizedAt = s.TimeFloor
+		if err := t.commit(); err != nil {
+			return err
+		}
+		return t.installStep(until, func(ctx context.Context) error {
+			return move(ctx, s.Observed, *i)
+		})
+	})
+}
+
+// Resample protected time at every boundary, including after failed checks.
+// Now has whole-second resolution and may run on a synthetic epoch. Reserve
+// the fractional second and cap the monotonic deadline before every callback.
+func (t *transaction) installStep(until int64, step func(context.Context) error) error {
+	start := time.Now()
+	if err := t.advanceClock(); err != nil {
+		return err
+	}
+	if err := t.state.installable(); err != nil {
+		return err
+	}
+	if until <= t.state.TimeFloor || until-t.state.TimeFloor <= 1 {
+		return ErrTime
+	}
+	deadline := start.Add(time.Duration(min(120, until-t.state.TimeFloor-1)) * time.Second)
+	ctx, cancel := context.WithDeadline(t.ctx, deadline)
+	defer cancel()
+	if err := t.checkInstallImage(ctx); err != nil {
+		return err
+	}
+	result := step(ctx)
+	if err := t.advanceClock(); err != nil {
+		return err
+	}
+	if t.state.TimeFloor >= until {
+		return ErrTime
+	}
+	if result != nil {
+		return ErrInvalid
+	}
+	return ctx.Err()
+}
+
+// Reopen the directory listing, local bytes and external seal under the
+// original lock. Do not repair or adopt any newly introduced stage here.
+func (t *transaction) checkInstallImage(ctx context.Context) error {
+	if seal, err := t.Anchor.Load(ctx); err != nil || seal != t.seal {
+		return ErrState
+	}
+	if err := t.checkDir(); err != nil {
+		return err
+	}
+	dir, err := t.root.Open(".")
+	if err != nil {
+		return ErrStorage
+	}
+	defer dir.Close()
+	names, err := dir.Readdirnames(2)
+	if err != nil || len(names) != 1 || names[0] != current {
+		return ErrStorage
+	}
+	raw, err := t.readFile(current)
+	if err != nil || sha256.Sum256(raw) != t.seal.Digest {
+		return ErrState
+	}
+	return ctx.Err()
 }
 
 // BeginInstall must succeed before the caller starts checkout installation.
@@ -56,7 +186,7 @@ func (j Journal) CompleteInstall(ctx context.Context, generation uint64, inspect
 	}
 	return j.change(ctx, generation, func(t *transaction) error {
 		s := &t.state
-		if !s.Installation.pending() {
+		if !s.Installation.pending() || s.Installation.Stage != (InstallStage{}) && s.Installation.AuthorizedAt == 0 {
 			return ErrBlocked
 		}
 		if err := s.installable(); err != nil {

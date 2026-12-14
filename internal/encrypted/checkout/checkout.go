@@ -71,9 +71,13 @@ type stage struct {
 	parent      os.FileInfo
 	dir         *os.File // keeps the original inode pinned and exclusively locked
 	receipt     Receipt
+	installed   bool // read-only inspection after the exclusive move
 }
 
 func (s *stage) path() string {
+	if s.installed {
+		return s.destination
+	}
 	return filepath.Join(filepath.Dir(s.destination), s.receipt.Name)
 }
 
@@ -224,12 +228,16 @@ func (p *Prepared) Abort(ctx context.Context) error {
 	return s.abortErr
 }
 
+func (r Receipt) valid() bool {
+	name, ok := strings.CutPrefix(r.Name, prefix)
+	return ok && len(name) == 26 && strings.Trim(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567") == "" &&
+		r.Digest != ([sha256.Size]byte{})
+}
+
 // Discard removes an abandoned stage only with the exact protected journal
 // receipt and destination. Missing or changed evidence needs reconciliation.
 func Discard(ctx context.Context, destination string, receipt Receipt) error {
-	name, ok := strings.CutPrefix(receipt.Name, prefix)
-	if ctx == nil || !ok || len(name) != 26 || strings.Trim(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567") != "" ||
-		receipt.Digest == ([sha256.Size]byte{}) {
+	if ctx == nil || !receipt.valid() {
 		return ErrInvalid
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
