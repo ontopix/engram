@@ -41,7 +41,7 @@ The design and its security implications are in
 - Every `commit` JSON result has a `sync` member and every `status` result an
   `upstream` member; both are null unless they apply. Clients that reject
   unknown members must accept them.
-- `add`, `fmt`, `new`, `mv`, `commit`, `revert`, `pull`, `push`, and
+- `add`, `fmt`, `new`, `mv`, `schema copy`, `commit`, `revert`, `pull`, `push`, and
   `doctor --recover` now wait for another engram process changing the same
   clone instead of failing on a lower-level lock.
 

@@ -73,9 +73,10 @@ audit cache, for no semantic gain.
 
 A grant binds:
 
-- the store root and Git directory by canonical path and file identity, so a
-  different checkout placed at the same path, or a linked worktree, does not
-  inherit it;
+- the store root and Git directory by canonical path and file identity, plus
+  a random checkout identifier created in the checkout's own Git directory,
+  so a different checkout placed at the same path, even one that reuses the
+  old file-system identifiers, or a linked worktree, does not inherit it;
 - the local accepted branch; and
 - the exact destination: remote name, full remote ref, and URL.
 
@@ -144,8 +145,11 @@ Read-only commands and dry runs do not take it.
 
 ### 4.1 One attempt
 
-1. Resolve the destination; require it to equal the grant, when one applies,
-   and the first attempt's resolution.
+1. Require the clone to be idle: no active or interrupted replay, no pending
+   pull transition, and no managed recovery. A replay's private branch must
+   never be observed against, or published to, the remote. Then resolve the
+   destination, from the granted remote and branch when a grant applies, and
+   require it to equal the grant and the first attempt's resolution.
 2. Observe the remote tip. If it equals the local tip, the result is
    `up-to-date`.
 3. Integrate through `pull`: fast-forward, or replay local accepted commits
@@ -176,7 +180,9 @@ time it was fully integrated, in `<common-git-dir>/engram/sync/`. The record
 is advisory: `status` uses it to report `ahead` and `behind` counts against
 local objects, without network access, and `pull --if-stale DURATION` returns
 `state: "fresh"` without contacting the remote when the selected remote was
-integrated within `DURATION`.
+integrated within `DURATION` and the current branch's audited lineage contains
+the integrated tip. The record is shared by linked worktrees, so lineage, not
+the record alone, decides.
 
 `--if-stale` is worth adding because read-mostly agents otherwise either pull
 on every session, which costs a network round trip and a history audit each

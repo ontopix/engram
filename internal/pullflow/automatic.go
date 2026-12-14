@@ -3,6 +3,7 @@ package pullflow
 import (
 	"context"
 	"errors"
+	"os"
 	"reflect"
 	"strings"
 	"unicode/utf8"
@@ -10,6 +11,7 @@ import (
 	"github.com/ontopix/engram/internal/changeset"
 	"github.com/ontopix/engram/internal/checker"
 	"github.com/ontopix/engram/internal/gitraw"
+	"github.com/ontopix/engram/internal/journal"
 	"github.com/ontopix/engram/internal/managedread"
 	"github.com/ontopix/engram/internal/replay"
 	"github.com/ontopix/engram/internal/treeimage"
@@ -212,4 +214,36 @@ func originalSubject(ctx context.Context, repository *gitraw.Repository, id stri
 	}
 	subject, _, _ := strings.Cut(string(commit.Message), "\n")
 	return strings.TrimSpace(subject)
+}
+
+// ErrManagedRecovery means an interrupted managed transaction still needs
+// explicit recovery.
+var ErrManagedRecovery = errors.New("an interrupted managed transaction requires recovery")
+
+// RequireIdle fails unless the clone has no active or interrupted pull
+// replay, no pending pull transition, and no pending managed-transaction
+// recovery. Synchronization checks it before it observes or publishes
+// anything, so neither a private replay branch nor a half-recovered accepted
+// ref can ever be treated as publishable state.
+func RequireIdle(repository *gitraw.Repository) error {
+	if repository == nil {
+		return typed(ErrorRepository, "inspect clone state", errors.New("nil repository"))
+	}
+	if _, present, err := readControllerFile(transitionPath(repository)); err != nil || present {
+		if err == nil {
+			err = ErrRecovery
+		}
+		return typed(ErrorConflict, "inspect pull recovery", err)
+	}
+	if active, err := Active(repository); err != nil {
+		return typed(ErrorConflict, "inspect active replay", errors.Join(ErrRecovery, err))
+	} else if active != nil {
+		return typed(ErrorConflict, "inspect active replay", ErrActiveReplay)
+	}
+	if _, err := os.Lstat(journal.Path(repository.GitDir)); err == nil {
+		return typed(ErrorConflict, "inspect managed recovery", ErrManagedRecovery)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return typed(ErrorIO, "inspect managed recovery", err)
+	}
+	return nil
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"time"
 
 	"github.com/ontopix/engram/internal/advisorylock"
@@ -16,6 +17,9 @@ import (
 // process on the same clone before failing with lock-busy.
 const DefaultOperationLockWait = 30 * time.Second
 
+// operationLockWait is DefaultOperationLockWait; tests shorten it.
+var operationLockWait = DefaultOperationLockWait
+
 // ReasonLockBusy refines a concurrency error whose operation lock stayed
 // held for the whole wait.
 const ReasonLockBusy = "lock-busy"
@@ -24,16 +28,17 @@ const ReasonLockBusy = "lock-busy"
 // ref, symbolic HEAD, index, or worktree, or synchronizes it, with the
 // invocations that do so. Read-only modes such as --dry-run run unlocked.
 var operationLeaseCommands = map[cli.CommandName]func(*cli.Invocation) bool{
-	cli.CommandAdd:    always,
-	cli.CommandFmt:    func(i *cli.Invocation) bool { return !i.Options.Has("check") && !i.Options.Has("dry-run") },
-	cli.CommandNew:    notDryRun,
-	cli.CommandMove:   notDryRun,
-	cli.CommandCommit: notDryRun,
-	cli.CommandRevert: notDryRun,
-	cli.CommandPull:   always,
-	cli.CommandPush:   always,
-	cli.CommandSync:   always,
-	cli.CommandDoctor: func(i *cli.Invocation) bool { return i.Options.Has("recover") },
+	cli.CommandAdd:        always,
+	cli.CommandFmt:        func(i *cli.Invocation) bool { return !i.Options.Has("check") && !i.Options.Has("dry-run") },
+	cli.CommandNew:        notDryRun,
+	cli.CommandSchemaCopy: notDryRun,
+	cli.CommandMove:       notDryRun,
+	cli.CommandCommit:     notDryRun,
+	cli.CommandRevert:     notDryRun,
+	cli.CommandPull:       always,
+	cli.CommandPush:       always,
+	cli.CommandSync:       always,
+	cli.CommandDoctor:     func(i *cli.Invocation) bool { return i.Options.Has("recover") },
 }
 
 func always(*cli.Invocation) bool { return true }
@@ -70,21 +75,28 @@ func (h operationLeaseHandler) Run(ctx context.Context, invocation *cli.Invocati
 	if invocation == nil || !h.applies(invocation) || invocation.Command == nil {
 		return h.inner.Run(ctx, invocation)
 	}
-	// Doctor with a positional path inspects a target that may not be a
-	// managed store yet; it uses its own exact-target ownership.
+	var root string
 	if h.name == cli.CommandDoctor && len(invocation.Arguments) != 0 {
-		return h.inner.Run(ctx, invocation)
-	}
-	root, err := selectedStore(invocation)
-	if err != nil {
-		return h.inner.Run(ctx, invocation)
+		root = invocation.Arguments[0]
+	} else {
+		var err error
+		if root, err = selectedStore(invocation); err != nil {
+			return h.inner.Run(ctx, invocation)
+		}
 	}
 	repository, err := gitraw.Discover(ctx, root)
 	if err != nil {
 		// The command reports its own diagnostic for an unusable store.
 		return h.inner.Run(ctx, invocation)
 	}
-	wait := DefaultOperationLockWait
+	// Doctor with a positional path may target an interrupted init or clone
+	// that is not a managed checkout yet, or a directory inside some other
+	// repository; it then uses its own exact-target ownership. Only an
+	// existing checkout rooted exactly at the path shares the clone's lock.
+	if h.name == cli.CommandDoctor && len(invocation.Arguments) != 0 && !sameDirectory(root, repository.Root) {
+		return h.inner.Run(ctx, invocation)
+	}
+	wait := operationLockWait
 	if value, ok := invocation.Options.One("lock-timeout"); ok {
 		parsed, protocolErr := cli.ParseDurationOption("--lock-timeout", value, cli.MaxLockTimeout)
 		if protocolErr != nil {
@@ -116,4 +128,21 @@ func leaseFailure(ctx context.Context, path string, err error) cli.Result {
 		}}
 	}
 	return commandError(cli.ErrorIO, fmt.Sprintf("acquire the clone's operation lock: %v", err))
+}
+
+func sameDirectory(left, right string) bool {
+	canonical := func(name string) (string, bool) {
+		absolute, err := filepath.Abs(name)
+		if err != nil {
+			return "", false
+		}
+		resolved, err := filepath.EvalSymlinks(absolute)
+		if err != nil {
+			return "", false
+		}
+		return filepath.Clean(resolved), true
+	}
+	a, okA := canonical(left)
+	b, okB := canonical(right)
+	return okA && okB && a == b
 }

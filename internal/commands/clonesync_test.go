@@ -17,6 +17,7 @@ import (
 	"github.com/ontopix/engram/internal/gitraw"
 	"github.com/ontopix/engram/internal/hookexec"
 	"github.com/ontopix/engram/internal/hooks"
+	"github.com/ontopix/engram/internal/journal"
 	"github.com/ontopix/engram/internal/managedwrite"
 	"github.com/ontopix/engram/internal/syncgrant"
 	"github.com/ontopix/engram/internal/syncstate"
@@ -491,5 +492,165 @@ func TestSyncNeverRecreatesARemoteBranchDeletedMeanwhile(t *testing.T) {
 	}
 	if out := managedGit(t, pair.remote, "for-each-ref", "refs/heads/main"); strings.TrimSpace(out) != "" {
 		t.Fatalf("the deleted branch was recreated: %q", out)
+	}
+}
+
+func remoteRefs(t *testing.T, remote string) string {
+	t.Helper()
+	return managedGit(t, remote, "for-each-ref", "--format=%(refname) %(objectname)")
+}
+
+// TestSyncRefusesAnActiveReplayOnEveryPath covers the fast paths that skip
+// pull: a private replay branch whose tip equals the remote, and a branch
+// the remote does not have.
+func TestSyncRefusesAnActiveReplayOnEveryPath(t *testing.T) {
+	pair := newSyncPair(t)
+	app := syncApp(t, pair.registry, nil)
+	assertEnvelope(t, commitChange(t, app, pair.b, "topics/why-files.md", "B edits."), "commit", cli.OutcomeOK, 0)
+	assertEnvelope(t, runApp(t, app, pair.b, "sync"), "sync", cli.OutcomeOK, 0)
+	assertEnvelope(t, commitChange(t, app, pair.a, "topics/why-files.md", "A edits."), "commit", cli.OutcomeOK, 0)
+	assertEnvelope(t, runApp(t, app, pair.a, "sync", "--keep-replay"), "sync", cli.OutcomeIssues, 1)
+	if status := decodeObject(t, runApp(t, app, pair.a, "status").Result); status["mode"] != "pull-replay" {
+		t.Fatalf("status = %#v", status)
+	}
+	before := remoteRefs(t, pair.remote)
+
+	for _, arguments := range [][]string{{"sync", "origin", "main"}, {"sync", "origin"}, {"sync"}} {
+		refused := runApp(t, app, pair.a, arguments...)
+		assertEnvelope(t, refused, "sync", cli.OutcomeError, 2)
+		if refused.Error == nil || refused.Error.Kind != cli.ErrorConflict {
+			t.Fatalf("%v error = %#v", arguments, refused.Error)
+		}
+		if after := remoteRefs(t, pair.remote); after != before {
+			t.Fatalf("%v changed remote refs:\nbefore %s\nafter %s", arguments, before, after)
+		}
+	}
+	assertEnvelope(t, runApp(t, app, pair.a, "pull", "--abort"), "pull", cli.OutcomeOK, 0)
+}
+
+func TestSyncRefusesPendingManagedRecovery(t *testing.T) {
+	pair := newSyncPair(t)
+	app := syncApp(t, pair.registry, nil)
+	assertEnvelope(t, commitChange(t, app, pair.a, "topics/why-files.md", "A writes."), "commit", cli.OutcomeOK, 0)
+	repository, err := gitraw.Discover(context.Background(), pair.a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := journal.Path(repository.GitDir)
+	if err := os.MkdirAll(filepath.Dir(pending), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pending, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before := remoteRefs(t, pair.remote)
+	refused := runApp(t, app, pair.a, "sync")
+	assertEnvelope(t, refused, "sync", cli.OutcomeError, 2)
+	if refused.Error == nil || refused.Error.Kind != cli.ErrorConflict || remoteRefs(t, pair.remote) != before {
+		t.Fatalf("error = %#v", refused.Error)
+	}
+}
+
+func TestGrantForANonUpstreamBranchSynchronizesOnlyThatBranch(t *testing.T) {
+	pair := newSyncPair(t)
+	app := syncApp(t, pair.registry, nil)
+	managedGit(t, pair.a, "push", "--no-verify", "origin", "main:shared")
+	mainBefore := strings.TrimSpace(managedGit(t, pair.remote, "rev-parse", "refs/heads/main"))
+	assertEnvelope(t, runApp(t, app, pair.a, "config", "sync", "grant", "origin", "shared"), "config.sync.grant", cli.OutcomeOK, 0)
+	if shown := decodeObject(t, runApp(t, app, pair.a, "config", "sync", "show").Result); shown["status"] != "active" {
+		t.Fatalf("show = %#v", shown)
+	}
+
+	automatic := commitChange(t, app, pair.a, "topics/why-files.md", "A writes for shared.")
+	assertEnvelope(t, automatic, "commit", cli.OutcomeOK, 0)
+	report, _ := decodeObject(t, automatic.Result)["sync"].(map[string]any)
+	if report == nil || report["outcome"] != "ok" {
+		t.Fatalf("commit sync = %#v", report)
+	}
+	shared := strings.TrimSpace(managedGit(t, pair.remote, "rev-parse", "refs/heads/shared"))
+	if shared != head(t, pair.a) || pair.remoteTip(t) != mainBefore {
+		t.Fatalf("shared=%s main=%s local=%s", shared, pair.remoteTip(t), head(t, pair.a))
+	}
+
+	assertEnvelope(t, commitChange(t, app, pair.a, "topics/why-files.md", "A writes again.", "--no-sync"), "commit", cli.OutcomeOK, 0)
+	bare := runApp(t, app, pair.a, "sync")
+	assertEnvelope(t, bare, "sync", cli.OutcomeOK, 0)
+	if result := decodeObject(t, bare.Result); result["remote_ref"] != "refs/heads/shared" || result["state"] != "synced" {
+		t.Fatalf("bare sync = %#v", result)
+	}
+	if strings.TrimSpace(managedGit(t, pair.remote, "rev-parse", "refs/heads/shared")) != head(t, pair.a) || pair.remoteTip(t) != mainBefore {
+		t.Fatal("bare sync advanced the wrong branch")
+	}
+}
+
+func TestIfStaleRequiresTheIntegratedTipInTheCurrentBranch(t *testing.T) {
+	pair := newSyncPair(t)
+	app := syncApp(t, pair.registry, nil)
+	side := filepath.Join(t.TempDir(), "side")
+	managedGit(t, pair.a, "worktree", "add", "-b", "side", side, "main")
+	r0 := head(t, side)
+
+	assertEnvelope(t, commitChange(t, app, pair.b, "topics/derived-state.md", "R1."), "commit", cli.OutcomeOK, 0)
+	assertEnvelope(t, runApp(t, app, pair.b, "sync"), "sync", cli.OutcomeOK, 0)
+	assertEnvelope(t, runApp(t, app, pair.a, "pull", "origin", "main"), "pull", cli.OutcomeOK, 0)
+	r1 := pair.remoteTip(t)
+	if head(t, pair.a) != r1 || head(t, side) != r0 {
+		t.Fatal("fixture did not leave main at R1 and side at R0")
+	}
+
+	pulled := runApp(t, app, side, "pull", "origin", "main", "--if-stale", "1h")
+	assertEnvelope(t, pulled, "pull", cli.OutcomeOK, 0)
+	if state := decodeObject(t, pulled.Result)["state"]; state != "fast-forwarded" || head(t, side) != r1 {
+		t.Fatalf("side pull state = %v, head %s", state, head(t, side))
+	}
+	if state := decodeObject(t, runApp(t, app, side, "pull", "origin", "main", "--if-stale", "1h").Result)["state"]; state != "fresh" {
+		t.Fatalf("second side pull state = %v", state)
+	}
+
+	appendFile(t, filepath.Join(pair.a, "topics", "why-files.md"), "\nUnstaged.\n")
+	dirty := runApp(t, app, pair.a, "pull", "origin", "main", "--if-stale", "1h")
+	assertEnvelope(t, dirty, "pull", cli.OutcomeError, 2)
+	if dirty.Error == nil || dirty.Error.Kind != cli.ErrorConflict {
+		t.Fatalf("dirty if-stale error = %#v", dirty.Error)
+	}
+}
+
+func TestOperationLockCoversSchemaCopyAndDoctorPathRecover(t *testing.T) {
+	pair := newSyncPair(t)
+	app := syncApp(t, pair.registry, nil)
+	previous := operationLockWait
+	operationLockWait = 50 * time.Millisecond
+	t.Cleanup(func() { operationLockWait = previous })
+	repository, err := gitraw.Discover(context.Background(), pair.a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err := advisorylock.TryAcquire(syncstate.OperationLockPath(repository.CommonGitDir), "test holder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Release()
+
+	for _, arguments := range [][]string{
+		{"--store", pair.a, "schema", "copy", "person@v1", "--format", "json"},
+		{"doctor", pair.a, "--recover", "--format", "json"},
+	} {
+		var stdout, stderr bytes.Buffer
+		app.Run(context.Background(), arguments, &stdout, &stderr)
+		var envelope wireEnvelope
+		if err := json.Unmarshal(stdout.Bytes(), &envelope); err != nil {
+			t.Fatalf("%v: decode %q: %v", arguments, stdout.String(), err)
+		}
+		if envelope.Error == nil || envelope.Error.Reason != "lock-busy" {
+			t.Fatalf("%v error = %#v", arguments, envelope.Error)
+		}
+	}
+	// A read-only dry run and a plain doctor never wait for the lock.
+	assertEnvelope(t, runApp(t, app, pair.a, "schema", "copy", "person@v1", "--dry-run"), "schema.copy", cli.OutcomeOK, 0)
+	var stdout, stderr bytes.Buffer
+	// The fixture lacks unrelated integration, so doctor may report issues;
+	// it must complete rather than wait.
+	if status := app.Run(context.Background(), []string{"doctor", pair.a, "--format", "json"}, &stdout, &stderr); status == 2 {
+		t.Fatalf("plain doctor failed: %s", stdout.String())
 	}
 }

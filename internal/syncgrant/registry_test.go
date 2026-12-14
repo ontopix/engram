@@ -47,7 +47,7 @@ func TestRegistryPutLookupRemove(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	binding, err := Identify(repository)
+	binding, err := Establish(repository)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestReplacedCheckoutDoesNotInheritGrant(t *testing.T) {
 	storeRoot := filepath.Join(root, "store")
 	repository := testRepository(t, storeRoot)
 	registry, _ := New(filepath.Join(root, "config", FileName))
-	binding, err := Identify(repository)
+	binding, err := Establish(repository)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func TestReplacedCheckoutDoesNotInheritGrant(t *testing.T) {
 func TestRegistryInsideStoreIsRejected(t *testing.T) {
 	root := t.TempDir()
 	repository := testRepository(t, filepath.Join(root, "store"))
-	binding, err := Identify(repository)
+	binding, err := Establish(repository)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +137,7 @@ func TestRegistryInsideStoreIsRejected(t *testing.T) {
 func TestMalformedRegistryIsRejected(t *testing.T) {
 	root := t.TempDir()
 	repository := testRepository(t, filepath.Join(root, "store"))
-	binding, err := Identify(repository)
+	binding, err := Establish(repository)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,25 +168,65 @@ func TestMalformedRegistryIsRejected(t *testing.T) {
 func TestGrantValidation(t *testing.T) {
 	root := t.TempDir()
 	repository := testRepository(t, filepath.Join(root, "store"))
-	binding, err := Identify(repository)
+	binding, err := Establish(repository)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Every negative case below must differ from a valid grant only in the
+	// field it mutates.
+	if err := testGrant(binding).Validate(); err != nil {
+		t.Fatalf("base grant is invalid: %v", err)
+	}
 	for name, mutate := range map[string]func(*Grant){
-		"zero attempts":   func(g *Grant) { g.MaxAttempts = 0 },
-		"too many":        func(g *Grant) { g.MaxAttempts = MaxAttemptsLimit + 1 },
-		"tag ref":         func(g *Grant) { g.RemoteRef = "refs/tags/v1" },
-		"option remote":   func(g *Grant) { g.Remote = "--upload-pack=x" },
-		"empty url":       func(g *Grant) { g.URL = "" },
-		"bad timestamp":   func(g *Grant) { g.GrantedAt = "yesterday" },
-		"relative store":  func(g *Grant) { g.Store.Path = "store" },
-		"newline in url":  func(g *Grant) { g.URL = "https://example.test/a\nb" },
-		"detached branch": func(g *Grant) { g.Branch = "HEAD" },
+		"no checkout id":    func(g *Grant) { g.Checkout = "" },
+		"short checkout id": func(g *Grant) { g.Checkout = strings.Repeat("a", 63) },
+		"upper checkout id": func(g *Grant) { g.Checkout = strings.Repeat("A", 64) },
+		"zero attempts":     func(g *Grant) { g.MaxAttempts = 0 },
+		"too many":          func(g *Grant) { g.MaxAttempts = MaxAttemptsLimit + 1 },
+		"tag ref":           func(g *Grant) { g.RemoteRef = "refs/tags/v1" },
+		"option remote":     func(g *Grant) { g.Remote = "--upload-pack=x" },
+		"empty url":         func(g *Grant) { g.URL = "" },
+		"bad timestamp":     func(g *Grant) { g.GrantedAt = "yesterday" },
+		"relative store":    func(g *Grant) { g.Store.Path = "store" },
+		"newline in url":    func(g *Grant) { g.URL = "https://example.test/a\nb" },
+		"detached branch":   func(g *Grant) { g.Branch = "HEAD" },
 	} {
 		grant := testGrant(binding)
 		mutate(&grant)
 		if err := grant.Validate(); err == nil || !strings.Contains(err.Error(), "malformed") {
 			t.Errorf("%s: validate = %v", name, err)
 		}
+	}
+}
+
+// TestRecycledFileIdentityDoesNotInheritGrant simulates a file system that
+// hands a recreated checkout the same path and file identifiers: only the
+// checkout identifier distinguishes it.
+func TestRecycledFileIdentityDoesNotInheritGrant(t *testing.T) {
+	root := t.TempDir()
+	repository := testRepository(t, filepath.Join(root, "store"))
+	registry, _ := New(filepath.Join(root, "config", FileName))
+	granted, err := Establish(repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.Put(t.Context(), testGrant(granted)); err != nil {
+		t.Fatal(err)
+	}
+	recycled := granted
+	recycled.Checkout = ""
+	if grant, err := registry.Lookup(recycled); err != nil || grant != nil {
+		t.Fatalf("checkout without identifier inherited the grant: %#v, %v", grant, err)
+	}
+	recycled.Checkout = strings.Repeat("0", 64)
+	if grant, err := registry.Lookup(recycled); err != nil || grant != nil {
+		t.Fatalf("checkout with another identifier inherited the grant: %#v, %v", grant, err)
+	}
+	again, err := Establish(repository)
+	if err != nil || again != granted {
+		t.Fatalf("establishing twice changed the binding: %#v, %v", again, err)
+	}
+	if grant, err := registry.Lookup(again); err != nil || grant == nil {
+		t.Fatalf("the granted checkout lost its grant: %#v, %v", grant, err)
 	}
 }

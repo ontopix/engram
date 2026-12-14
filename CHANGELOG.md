@@ -32,7 +32,12 @@ annexes are unchanged; the CLI contract adds commands and optional members.
 - `status` gains a nullable `upstream` member with `ahead` and `behind` counts
   against the last observed remote tip, without network access.
 - `pull --if-stale DURATION` returns `state: "fresh"` without network access
-  when the clone integrated the remote within `DURATION`.
+  when the clone integrated the remote within `DURATION` and the current
+  branch contains the integrated tip; otherwise it is an ordinary pull.
+- Sync refuses to observe or publish while a replay is active or any recovery
+  is pending. A grant selects its own remote and branch, which need not be the
+  upstream, and is bound to a random checkout identifier so that a checkout
+  recreated at the same path never inherits it.
 - `doctor` adds the required rows `sync.grant` and `sync.lock`.
 
 ## 1.0.0-rc.10 — 2026-12-14

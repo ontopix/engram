@@ -9,6 +9,8 @@ package syncgrant
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -53,7 +55,17 @@ type Binding struct {
 	Store  hooks.StoreIdentity `json:"store"`
 	GitDir hooks.StoreIdentity `json:"git_dir"`
 	Branch string              `json:"branch"`
+	// Checkout is a random identifier created in the checkout's own Git
+	// administration directory when it is first granted. Paths and file
+	// identifiers can be reused by a checkout recreated at the same place,
+	// for example when a file system recycles inode numbers; this cannot.
+	Checkout string `json:"checkout"`
 }
+
+// checkoutIDName is the checkout identifier's file below a worktree's own
+// Git directory. Git never transfers it, so no clone or copy of the store's
+// history can carry it.
+var checkoutIDName = filepath.Join("engram", "sync", "checkout-id")
 
 // Destination is the exact remote branch a grant authorizes.
 type Destination struct {
@@ -109,10 +121,82 @@ func Identify(repository *gitraw.Repository) (Binding, error) {
 	if err != nil {
 		return Binding{}, fmt.Errorf("resolve Git directory identity: %w", err)
 	}
-	return Binding{Store: store, GitDir: gitDir, Branch: repository.HeadRef}, nil
+	checkout, err := readCheckoutID(repository.GitDir)
+	if err != nil {
+		return Binding{}, err
+	}
+	return Binding{Store: store, GitDir: gitDir, Branch: repository.HeadRef, Checkout: checkout}, nil
 }
 
-// Lookup returns the grant for binding, or nil when there is none.
+// Establish is Identify for granting: it first creates the checkout's random
+// identifier when the checkout has none.
+func Establish(repository *gitraw.Repository) (Binding, error) {
+	if repository == nil {
+		return Binding{}, errors.New("nil repository")
+	}
+	if err := createCheckoutID(repository.GitDir); err != nil {
+		return Binding{}, err
+	}
+	return Identify(repository)
+}
+
+func readCheckoutID(gitDir string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(gitDir, checkoutIDName))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read checkout identifier: %w", err)
+	}
+	value := strings.TrimSpace(string(data))
+	if !validCheckoutID(value) {
+		return "", fmt.Errorf("checkout identifier %s is malformed", filepath.Join(gitDir, checkoutIDName))
+	}
+	return value, nil
+}
+
+func createCheckoutID(gitDir string) error {
+	name := filepath.Join(gitDir, checkoutIDName)
+	if _, err := os.Lstat(name); err == nil {
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspect checkout identifier: %w", err)
+	}
+	var random [32]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return fmt.Errorf("create checkout identifier: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
+		return fmt.Errorf("create checkout identifier: %w", err)
+	}
+	file, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		// A concurrent grant created it first; theirs is as good as ours.
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("create checkout identifier: %w", err)
+	}
+	_, writeErr := file.WriteString(hex.EncodeToString(random[:]) + "\n")
+	syncErr := file.Sync()
+	closeErr := file.Close()
+	if err := errors.Join(writeErr, syncErr, closeErr); err != nil {
+		_ = os.Remove(name)
+		return fmt.Errorf("create checkout identifier: %w", err)
+	}
+	return nil
+}
+
+func validCheckoutID(value string) bool {
+	if len(value) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(value)
+	return err == nil && strings.ToLower(value) == value
+}
+
+// Lookup returns the grant for binding, or nil when there is none. A
+// checkout that was never granted has no identifier and therefore no grant.
 func (r *Registry) Lookup(binding Binding) (*Grant, error) {
 	if err := r.ensureExternal(binding); err != nil {
 		return nil, err
@@ -120,6 +204,9 @@ func (r *Registry) Lookup(binding Binding) (*Grant, error) {
 	current, _, err := r.read()
 	if err != nil {
 		return nil, err
+	}
+	if binding.Checkout == "" {
+		return nil, nil
 	}
 	if index := current.find(binding); index >= 0 {
 		grant := current.Grants[index]
@@ -170,7 +257,7 @@ func (r *Registry) Remove(ctx context.Context, binding Binding) (bool, error) {
 // Validate checks one grant's closed shape.
 func (g Grant) Validate() error {
 	switch {
-	case !validIdentity(g.Store) || !validIdentity(g.GitDir):
+	case !validIdentity(g.Store) || !validIdentity(g.GitDir) || !validCheckoutID(g.Checkout):
 		return fmt.Errorf("%w: invalid physical identity", ErrMalformed)
 	case !validRef(g.Branch, "refs/heads/") || !validRef(g.RemoteRef, "refs/heads/"):
 		return fmt.Errorf("%w: invalid branch", ErrMalformed)

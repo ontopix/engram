@@ -230,6 +230,9 @@ func (s *Syncer) Sync(ctx context.Context, root string, options Options) (*Resul
 		return nil, err
 	}
 	repository := store.Repository()
+	if err := pullflow.RequireIdle(repository); err != nil {
+		return nil, fromPull(err, "inspect clone state")
+	}
 	if repository.Head == nil {
 		return nil, &Error{Kind: ErrorRepository, Operation: "synchronize", Err: errors.New("the accepted branch has no commit")}
 	}
@@ -322,6 +325,12 @@ func (r *run) attempt(ctx context.Context, attempt int) (done, retry bool, err e
 		return false, false, err
 	}
 	repository := store.Repository()
+	// An active replay names a private branch in HEAD, and pending recovery
+	// leaves the accepted ref unsettled. Neither may be observed against the
+	// remote, let alone published, on any path, including the fast paths.
+	if err := pullflow.RequireIdle(repository); err != nil {
+		return false, false, fromPull(err, "inspect clone state")
+	}
 	if repository.Head == nil || repository.HeadRef != *r.start.Ref {
 		return false, false, &Error{Kind: ErrorConcurrency, Reason: ReasonLocalChanged, Operation: "synchronize", Err: errors.New("HEAD no longer names the synchronized branch")}
 	}
@@ -384,6 +393,12 @@ func (r *run) attempt(ctx context.Context, attempt int) (done, retry bool, err e
 	store, err = r.open(ctx)
 	if err != nil {
 		return false, false, err
+	}
+	if err := pullflow.RequireIdle(store.Repository()); err != nil {
+		return false, false, fromPull(err, "inspect clone state")
+	}
+	if current := store.Repository(); current.HeadRef != *r.start.Ref {
+		return false, false, &Error{Kind: ErrorConcurrency, Reason: ReasonLocalChanged, Operation: "synchronize", Err: errors.New("HEAD no longer names the synchronized branch")}
 	}
 	if _, err := r.destination(ctx, store); err != nil {
 		return false, false, err

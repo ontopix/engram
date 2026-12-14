@@ -134,8 +134,7 @@ func (a *clonesyncAdapter) runSync(ctx context.Context, invocation *cli.Invocati
 			return grantFailure(err)
 		}
 		if grant != nil {
-			pin := grant.Destination
-			options.Pin = &pin
+			options.Remote, options.Branch, options.Pin = grantedSelection(grant)
 			if options.MaxAttempts == 0 {
 				options.MaxAttempts = grant.MaxAttempts
 			}
@@ -280,7 +279,7 @@ func (a *clonesyncAdapter) runGrant(ctx context.Context, invocation *cli.Invocat
 		}
 		attempts = parsed
 	}
-	binding, err := syncgrant.Identify(store.Repository())
+	binding, err := syncgrant.Establish(store.Repository())
 	if err != nil {
 		return commandError(cli.ErrorRepository, fmt.Sprintf("identify clone: %v", err))
 	}
@@ -333,6 +332,14 @@ func (a *clonesyncAdapter) runShow(ctx context.Context, invocation *cli.Invocati
 		result.Status, result.Detail = grantState(ctx, store, grant)
 	}
 	return cli.Result{Outcome: cli.OutcomeOK, Value: result}
+}
+
+// grantedSelection selects the granted remote and branch, which need not be
+// the accepted branch's upstream, and pins the exact granted destination so
+// that the resolved URL and ref must still match it.
+func grantedSelection(grant *syncgrant.Grant) (remote, branch string, pin *syncgrant.Destination) {
+	destination := grant.Destination
+	return grant.Remote, strings.TrimPrefix(grant.RemoteRef, "refs/heads/"), &destination
 }
 
 // grantState reports whether grant still names the destination this clone's
@@ -438,8 +445,8 @@ func (h commitSyncHandler) Run(ctx context.Context, invocation *cli.Invocation) 
 					trigger = "grant"
 				}
 			case grant != nil:
-				pin := grant.Destination
-				options = &clonesync.Options{Pin: &pin, MaxAttempts: grant.MaxAttempts}
+				options = &clonesync.Options{MaxAttempts: grant.MaxAttempts}
+				options.Remote, options.Branch, options.Pin = grantedSelection(grant)
 				if trigger == "" {
 					trigger = "grant"
 				}

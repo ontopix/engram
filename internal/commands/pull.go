@@ -272,26 +272,39 @@ func pullFailure(err error) cli.Result {
 	return result
 }
 
-// freshPull returns a complete fresh result when this clone integrated the
-// selected remote branch within maximum, and nil when a network pull is
-// needed. It never contacts the remote. Validation is the local accepted
-// lineage audit, so a fresh result never claims more than local evidence.
+// freshPull returns a complete fresh result when the current branch already
+// contains the remote tip this clone integrated within maximum, and nil when
+// an ordinary pull must run. It never contacts the remote. An active replay,
+// pending recovery, or a draft that is not clean always falls through to the
+// ordinary pull, which reports it. The integration record is shared by every
+// worktree of the repository, so freshness also requires the integrated tip
+// in this branch's own audited accepted lineage.
 func freshPull(ctx context.Context, store *managedread.Store, remote, branch string, maximum time.Duration) (*pullflow.Result, error) {
 	name, remoteRef, url, err := pullflow.Destination(ctx, store, remote, branch)
 	if err != nil {
 		return nil, err
 	}
 	repository := store.Repository()
+	if pullflow.RequireIdle(repository) != nil || repository.Head == nil {
+		return nil, nil
+	}
 	observation, err := syncstate.Load(repository.CommonGitDir, syncstate.Key{URL: url, RemoteRef: remoteRef})
-	if err != nil || observation == nil || observation.IntegratedAt == nil || repository.Head == nil {
+	if err != nil || observation == nil || observation.IntegratedAt == nil || observation.IntegratedTip == nil {
 		return nil, nil
 	}
 	integratedAt, err := time.Parse(time.RFC3339Nano, *observation.IntegratedAt)
 	if err != nil || time.Since(integratedAt) > maximum || time.Since(integratedAt) < 0 {
 		return nil, nil
 	}
+	status, err := store.Status(ctx)
+	if err != nil || len(status.Staged) != 0 || len(status.Unstaged) != 0 {
+		return nil, nil
+	}
 	audit, err := store.AuditAccepted(ctx)
-	if err != nil {
+	if err != nil || audit.Raw == nil || audit.Validation.Status != checker.StatusComplete || audit.Validation.HasErrors() {
+		return nil, nil
+	}
+	if !lineageContains(audit, *observation.IntegratedTip) {
 		return nil, nil
 	}
 	state := managedread.GitState{Ref: cloneStringForCommand(&repository.HeadRef), Commit: cloneStringForCommand(&audit.Tip)}
@@ -299,6 +312,17 @@ func freshPull(ctx context.Context, store *managedread.Store, remote, branch str
 		State: pullflow.Fresh, Remote: name, RemoteRef: remoteRef, Before: state, After: state,
 		Conflicts: []string{}, Changes: []changeset.Change{}, Validation: audit.Validation, Audits: audit.Audits,
 	}, nil
+}
+
+// lineageContains reports whether commit is in the audited linear accepted
+// lineage, which is exactly the set of commits the tip contains.
+func lineageContains(audit *managedread.AcceptedAudit, commit string) bool {
+	for _, audited := range audit.Raw.Commits {
+		if audited.ID.String() == commit {
+			return true
+		}
+	}
+	return false
 }
 
 // recordPullObservation keeps the advisory observation that status and

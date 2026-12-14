@@ -262,11 +262,14 @@ engram and its Git children. Set it only for the invocations that need it.
 ### 2.3 Operation lock
 
 Cooperating engram processes on one clone change it one at a time. `add`,
-`fmt` (except `--check` and `--dry-run`), `new`, `mv`, `commit`, and `revert`
-(except `--dry-run`), `pull`, `push`, `sync`, and `doctor --recover` hold an
+`fmt` (except `--check` and `--dry-run`), `new`, `mv`, `schema copy`, `commit`,
+and `revert` (except `--dry-run`), `pull`, `push`, `sync`, and `doctor --recover`
+hold an
 advisory operating-system lock on `<common-git-dir>/engram/sync/operation.lock`
-for their whole run. Linked worktrees of one repository share it. Read-only
-commands and dry runs never take it.
+for their whole run. Linked worktrees of one repository share it. Positional
+`doctor PATH --recover` takes it when `PATH` is the root of an existing
+checkout; an interrupted `init` or `clone` target keeps doctor's own
+exact-target ownership. Read-only commands and dry runs never take it.
 
 A command waits up to 30 seconds for the lock; `sync --lock-timeout DURATION`
 sets another bound, at most `10m`, and `0s` tries once. When the wait ends, the
@@ -895,7 +898,11 @@ directory, beside the hook trust registry, and never inside a repository.
 
 `grant` resolves `REMOTE` and `BRANCH` like `pull`, without network access,
 and records the clone's physical identity, its accepted branch, and the exact
-remote name, full remote ref, and URL. `--max-attempts` (1–10, default 3)
+remote name, full remote ref, and URL. The physical identity includes a random
+checkout identifier that `grant` creates in the checkout's own Git directory
+(`engram/sync/checkout-id`), because a checkout recreated at the same path can
+reuse the old path and file-system identifiers; Git never transfers that
+file. `--max-attempts` (1–10, default 3)
 becomes the bound for granted synchronization. A remote whose fetch and push
 locations differ cannot be granted. Granting the same destination again is an
 unchanged success; granting another one replaces the grant. `revoke` removes
@@ -1361,10 +1368,13 @@ than overwriting them. Plain `pull` and `engram commit` are rejected while a
 replay is active.
 
 With `--if-stale DURATION` (at most `168h`), pull first checks the clone's own
-record of the selected remote. If its tip was fully integrated within
-`DURATION`, pull performs no network access, audits the local accepted
-lineage, and returns `state: "fresh"` with `fetched: 0`. Otherwise it is an
-ordinary pull. A fresh result says only that this clone integrated the remote
+record of the selected remote. It returns `state: "fresh"` with `fetched: 0`,
+without network access, only when that remote tip was fully integrated within
+`DURATION`, the audited accepted lineage of the current branch contains that
+tip, no replay or recovery is pending, and the draft is clean. The record is
+shared by every worktree of the repository, so the lineage check keeps a
+worktree that did not integrate the tip from reporting it as fresh. Otherwise
+it is an ordinary pull, with its ordinary checks and errors. A fresh result says only that this clone integrated the remote
 recently; it does not observe the remote.
 
 Complete states are `up-to-date`, `fast-forwarded`, `replayed`, `conflict`,
@@ -1414,8 +1424,14 @@ engram sync [REMOTE [BRANCH]] [--max-attempts N] [--keep-replay] [--lock-timeout
 Integrates the remote's accepted history and publishes the local one, as
 `pull` followed by `push`, repeating both while the remote moves. Remote and
 branch selection matches `pull`. Without arguments, a synchronization grant,
-when the clone has one, supplies and pins the destination and the attempt
-bound. Explicit arguments are the invocation's own authority and ignore the
+when the clone has one, selects its granted remote and branch, which need not
+be the upstream, pins the exact URL and ref, and supplies the attempt bound.
+
+Sync refuses to start, and each attempt refuses to observe or publish, while a
+pull replay is active or interrupted, a pull transition is pending, or a
+managed transaction needs recovery: a `conflict` error, with no network
+access and no remote change. Resolve with `pull --continue`, `pull --abort`,
+or `doctor --recover` first. Explicit arguments are the invocation's own authority and ignore the
 grant.
 
 Each attempt:
