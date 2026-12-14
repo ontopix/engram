@@ -1628,7 +1628,7 @@ for suspected logical paths:
 | `presentation.roundtrip` | `required` | Host path and file-byte round trip |
 | `cache.exclusion` | `required` | Repository-local exclusion of `.engram/cache/` |
 | `heuristic.duplicate` | `heuristic` | One possible duplicate record |
-| `heuristic.orphan` | `heuristic` | One possible orphan record |
+| `heuristic.orphan` | `heuristic` | Record without an editorial link from another document, subject to the calendar exceptions below |
 
 Each check has `name`, `class`, `status` (`ok`, `warning`, `error`), nullable
 `path`, and nullable unstable `detail`. Required failures return `issues`;
@@ -1637,6 +1637,19 @@ matches the clone's remote configuration is a `sync.grant` warning, and an
 unreadable grant registry is an error. A held operation lock is `ok` and names
 its holder; a lock file whose holder has exited is free. `sync.grant` never
 shows the destination URL.
+
+`heuristic.orphan` looks for local links in other records, including
+frontmatter wikilinks, and in authored map and schema prose. It excludes
+generated catalog and routine listings. Switching between `all`, `dirs` and
+`none` therefore preserves the editorial signal. The warning detail mentions
+catalog visibility, pinning, references from routine Markdown and self-links
+when present. These can explain how someone reaches an uncited record.
+
+Doctor skips this warning for a valid `YYYY-MM-DD.md` matching the record's
+`date`, or a `YYYY-wWW.md` or `YYYY-MM.md` whose `period_start` and
+`period_end` span that exact ISO week or calendar month, inclusive. These
+conventions let a journal use dates for lookup. A date-like filename alone
+does not suppress the warning.
 
 `--recover` is an explicit, bounded local recovery request. It acts only on
 recognized CLI-owned state after proving that no live owner controls it. It
