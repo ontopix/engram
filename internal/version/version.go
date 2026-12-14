@@ -14,8 +14,8 @@ var (
 )
 
 const (
-	coreRevision     = "2026-12-09"
-	coreSHA256       = "bfdd275701a5b8a0ee3d7216001aefd1b9bc5453ff9646f85723baa8e9195ea9"
+	coreRevision     = "2026-12-14"
+	coreSHA256       = "3caa20fad432d7c41ef03e3a630d31d7d501c8968e86ce3e12775a7fc749a5c0"
 	gitRevision      = "2026-11-11"
 	gitSHA256        = "ae33d291978acf77ce7c6e72d8b9ffe3bccd19a3abb24837b00f56d1d905ee94"
 	routinesRevision = "2026-12-09"

@@ -34,6 +34,10 @@ type Entry struct {
 
 type Image map[string]Entry
 
+// ErrUnrepresentable means the managed file index cannot preserve a
+// directory that participates in portable snapshot validation.
+var ErrUnrepresentable = errors.New("managed index cannot represent this snapshot")
+
 // Capture performs two no-follow observations of every path when stable is
 // true. A mismatch is rejected rather than normalized or retried.
 func Capture(root string, stable bool) (Image, error) {
@@ -142,6 +146,15 @@ func FromSnapshot(tree *snapshot.Tree, baseModes map[string]gitraw.TreeMode) (Im
 			mode = 0o755
 		}
 		result[name] = Entry{Kind: Regular, Data: append([]byte(nil), file.Data...), Mode: mode}
+	}
+	// Routine support directories can be empty and can be link targets.
+	// Only ancestors of indexed files survive a managed round trip.
+	for _, routine := range tree.Routines {
+		for _, directory := range routine.Directories {
+			if directory != routine.Path && result[directory].Kind != Directory {
+				return nil, fmt.Errorf("%w: routine support directory %q contains no files", ErrUnrepresentable, directory)
+			}
+		}
 	}
 	return result, nil
 }

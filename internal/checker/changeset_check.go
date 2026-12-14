@@ -8,7 +8,6 @@ import (
 	"reflect"
 
 	"github.com/ontopix/engram/internal/changeset"
-	"github.com/ontopix/engram/internal/documentprofile"
 	"github.com/ontopix/engram/internal/snapshot"
 	"github.com/ontopix/engram/internal/typeref"
 )
@@ -90,7 +89,6 @@ func CheckTransition(base, candidate *Snapshot, initialization bool) (Result, []
 		}
 	}
 
-	requiredTargets := requiredWikilinkTargets(candidate)
 	for name, file := range base.Tree.Files {
 		if file.Role != snapshot.RoleRecord {
 			continue
@@ -99,7 +97,11 @@ func CheckTransition(base, candidate *Snapshot, initialization bool) (Result, []
 		if remains && candidateFile.Role == snapshot.RoleRecord {
 			continue
 		}
-		if _, retained := requiredTargets[name]; retained {
+		links := candidate.inbound.missing[name]
+		if candidate.inbound.incomplete || links.unknown {
+			result.Status = StatusIndeterminate
+		}
+		if links.required {
 			findings.add("E503", name, "candidate retains a required inbound wikilink")
 		}
 	}
@@ -209,59 +211,6 @@ func isSchemaInputFinding(code string) bool {
 func selectedSchemaCandidate(tree *snapshot.Tree, directory, typeName string) string {
 	selected, _, _ := resolveSchemaPath(tree, schemaFamilies(tree), directory, typeName)
 	return selected
-}
-
-func requiredWikilinkTargets(candidate *Snapshot) map[string]struct{} {
-	result := make(map[string]struct{})
-	addBody := func(document []string) {
-		for _, raw := range document {
-			if link, err := documentprofile.ParseWikilink(raw); err == nil {
-				result[link.RecordPath()] = struct{}{}
-			}
-		}
-	}
-	for _, record := range candidate.Records {
-		raw := make([]string, len(record.Markdown.Wikilinks))
-		for index := range record.Markdown.Wikilinks {
-			raw[index] = record.Markdown.Wikilinks[index].Raw
-		}
-		addBody(raw)
-
-		definition := candidate.Schemas[record.SchemaPath]
-		typed := make(map[string]bool)
-		if definition != nil && definition.SchemaValid {
-			for _, occurrence := range definition.Validator.ExtractLinks(record.Frontmatter.JSONValue()) {
-				typed[occurrence.InstanceLocation] = true
-				if !occurrence.Field.MustExist {
-					continue
-				}
-				if link, recognized, err := documentprofile.ParseScalarWikilink(occurrence.Value); recognized && err == nil {
-					result[link.RecordPath()] = struct{}{}
-				}
-			}
-		}
-		for _, occurrence := range documentprofile.YAMLWikilinks(record.Frontmatter) {
-			if typed[occurrence.Pointer] || occurrence.Err != nil {
-				continue
-			}
-			result[occurrence.Link.RecordPath()] = struct{}{}
-		}
-	}
-	for _, directoryMap := range candidate.Maps {
-		raw := make([]string, len(directoryMap.Markdown.Wikilinks))
-		for index := range directoryMap.Markdown.Wikilinks {
-			raw[index] = directoryMap.Markdown.Wikilinks[index].Raw
-		}
-		addBody(raw)
-	}
-	for _, definition := range candidate.Schemas {
-		raw := make([]string, len(definition.Markdown.Wikilinks))
-		for index := range definition.Markdown.Wikilinks {
-			raw[index] = definition.Markdown.Wikilinks[index].Raw
-		}
-		addBody(raw)
-	}
-	return result
 }
 
 func jsonValuesEqual(left, right any) bool {

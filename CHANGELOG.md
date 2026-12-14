@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Core v1 (2026-12-14) clarifies E503 sources and evaluability. Removing
+  a record with unavailable link inputs makes the transition
+  `indeterminate` while preserving established violations. Routine links
+  remain subject to their own snapshot checks. Both the catalog and
+  routines regions are materialized exceptions to the derived-state rule.
+
 ## 1.0.0-rc.11 — 2026-12-14
 
 Clone synchronization. The store format, the core specification, and both

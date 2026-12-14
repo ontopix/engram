@@ -13,6 +13,55 @@ import (
 	"github.com/ontopix/engram/internal/typeref"
 )
 
+// E503 needs only targets that do not resolve to candidate records. Collect
+// them during snapshot validation so both checks use the same occurrences.
+// A known violation and an unknown requirement can coexist at one path.
+type inboundLinks struct {
+	incomplete bool // some source could contain a link to any removed path
+	missing    map[string]missingTarget
+}
+
+type missingTarget struct {
+	required bool
+	unknown  bool
+}
+
+func (links *inboundLinks) add(target string, requirementKnown bool) {
+	if links.missing == nil {
+		links.missing = make(map[string]missingTarget)
+	}
+	entry := links.missing[target]
+	if requirementKnown {
+		entry.required = true
+	} else {
+		entry.unknown = true
+	}
+	links.missing[target] = entry
+}
+
+func coreLinkSource(role snapshot.FileRole) bool {
+	return role == snapshot.RoleRecord || role == snapshot.RoleMap || role == snapshot.RoleSchema
+}
+
+// The text decoded successfully. Exact delimiters still identify the body
+// independently of YAML validity. Only records can also hide scalar links.
+func (a *snapshotAnalysis) checkBodyAfterFrontmatterError(file snapshot.File) {
+	sections, err := documentprofile.SplitFrontmatter(file.Data)
+	if err != nil || file.Role == snapshot.RoleRecord {
+		a.inbound.incomplete = true
+	}
+	if err == nil {
+		a.checkBodyLinks(file.Path, markdownprofile.Parse(file.Data[sections.Body.Start:sections.Body.End]))
+	}
+}
+
+func (a *snapshotAnalysis) checkBodyLinks(name string, document markdownprofile.Document) {
+	a.checkMarkdownLinks(name, document)
+	for _, occurrence := range document.Wikilinks {
+		a.checkWikilink(name, occurrence.Raw)
+	}
+}
+
 func (a *snapshotAnalysis) checkBodiesAndLinks() {
 	for _, name := range sortedRecordNames(a.records) {
 		record := a.records[name]
@@ -31,10 +80,7 @@ func (a *snapshotAnalysis) checkBodiesAndLinks() {
 				}
 			}
 		}
-		a.checkMarkdownLinks(name, record.Markdown)
-		for _, occurrence := range record.Markdown.Wikilinks {
-			a.checkWikilink(name, occurrence.Raw, true)
-		}
+		a.checkBodyLinks(name, record.Markdown)
 		typedPointers := make(map[string]struct{})
 		if definition != nil && definition.SchemaValid {
 			for _, occurrence := range definition.Validator.ExtractLinks(record.Frontmatter.JSONValue()) {
@@ -50,20 +96,15 @@ func (a *snapshotAnalysis) checkBodiesAndLinks() {
 				a.findings.add("E403", name, occurrence.Err.Error())
 				continue
 			}
-			a.resolveWikilink(name, occurrence.Link, true)
+			// Without the selected schema, this scalar could be optional.
+			a.resolveWikilink(name, occurrence.Link, definition != nil && definition.SchemaValid)
 		}
 	}
 	for name, directoryMap := range a.maps {
-		a.checkMarkdownLinks(name, directoryMap.Markdown)
-		for _, occurrence := range directoryMap.Markdown.Wikilinks {
-			a.checkWikilink(name, occurrence.Raw, true)
-		}
+		a.checkBodyLinks(name, directoryMap.Markdown)
 	}
 	for name, definition := range a.schemas {
-		a.checkMarkdownLinks(name, definition.Markdown)
-		for _, occurrence := range definition.Markdown.Wikilinks {
-			a.checkWikilink(name, occurrence.Raw, true)
-		}
+		a.checkBodyLinks(name, definition.Markdown)
 	}
 	// Routine Markdown is validated as a record body is (annex-routines §7).
 	// A wikilink resolves to a record only, so a routine file is never a
@@ -72,7 +113,7 @@ func (a *snapshotAnalysis) checkBodiesAndLinks() {
 	for name, document := range a.routineMarkdown {
 		a.checkRoutineMarkdownLinks(name, document, routineEntries)
 		for _, occurrence := range document.Wikilinks {
-			a.checkWikilink(name, occurrence.Raw, true)
+			a.checkWikilink(name, occurrence.Raw)
 		}
 	}
 }
@@ -89,6 +130,9 @@ func (a *snapshotAnalysis) checkTypedLink(sourcePath, value string, allowedTypes
 	}
 	target := link.RecordPath()
 	file, exists := a.tree.Files[target]
+	if mustExist && (!exists || file.Role != snapshot.RoleRecord) {
+		a.inbound.add(target, true)
+	}
 	if !exists {
 		if _, boundaryExists := a.tree.Boundaries[target]; boundaryExists || containsString(a.tree.Directories, target) {
 			a.findings.add("E401", sourcePath, "typed-link target is not a record")
@@ -115,23 +159,25 @@ func (a *snapshotAnalysis) checkTypedLink(sourcePath, value string, allowedTypes
 	a.findings.add("E402", sourcePath, "typed-link target type is not admitted")
 }
 
-func (a *snapshotAnalysis) checkWikilink(sourcePath, raw string, mustExist bool) {
+func (a *snapshotAnalysis) checkWikilink(sourcePath, raw string) {
 	link, err := documentprofile.ParseWikilink(raw)
 	if err != nil {
 		a.findings.add("E403", sourcePath, err.Error())
 		return
 	}
-	a.resolveWikilink(sourcePath, link, mustExist)
+	a.resolveWikilink(sourcePath, link, true)
 }
 
-func (a *snapshotAnalysis) resolveWikilink(sourcePath string, link documentprofile.Wikilink, mustExist bool) {
+func (a *snapshotAnalysis) resolveWikilink(sourcePath string, link documentprofile.Wikilink, requirementKnown bool) {
 	target := link.RecordPath()
-	file, exists := a.tree.Files[target]
-	if !exists || file.Role != snapshot.RoleRecord {
-		if mustExist {
-			a.findings.add("E401", sourcePath, "wikilink target is not an existing record")
-		}
+	if file, exists := a.tree.Files[target]; exists && file.Role == snapshot.RoleRecord {
 		return
+	}
+	if coreLinkSource(a.tree.Files[sourcePath].Role) {
+		a.inbound.add(target, requirementKnown)
+	}
+	if _, present := a.tree.Boundaries[target]; requirementKnown || present {
+		a.findings.add("E401", sourcePath, "wikilink target is not an existing record")
 	}
 }
 

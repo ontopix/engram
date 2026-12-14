@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/ontopix/engram/internal/changeset"
@@ -624,7 +625,7 @@ func classify(phase Phase, err error) error {
 		return err
 	}
 	switch {
-	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded), errors.Is(err, treeimage.ErrUnrepresentable):
 		return typed(FailureCapability, phase, err)
 	case errors.Is(err, rendezvous.ErrBusy), errors.Is(err, managedread.ErrConcurrent), errors.Is(err, ErrConcurrent):
 		return typed(FailureConcurrency, phase, errors.Join(ErrConcurrent, err))
@@ -677,6 +678,7 @@ func resultFromHook(observation *repositoryObservation, dryRun, initialization b
 	result := &Result{DryRun: dryRun, Ref: observation.repository.HeadRef, Base: oidPointer(observation.repository.Head), Initialization: initialization}
 	var hookError *hookexec.Error
 	if errors.As(err, &hookError) && hookError.Validation != nil {
+		result.Changes = slices.Clone(hookError.Changes)
 		validation := *hookError.Validation
 		validation.Findings = append([]checker.Finding{}, hookError.Validation.Findings...)
 		result.Validation = &validation
