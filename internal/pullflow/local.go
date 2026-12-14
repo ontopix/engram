@@ -78,6 +78,9 @@ type transitionRequest struct {
 	modes      map[string]gitraw.TreeMode
 	index      []byte
 	allowDraft bool
+	// Optional caller precondition, checked under the writer locks just
+	// before verifying the recorded preimages and dispatching the ref CAS.
+	recheck func() error
 }
 
 type refUpdateOutcome uint8
@@ -219,13 +222,14 @@ func (p *Puller) transition(ctx context.Context, request transitionRequest) (mut
 		release = false
 		return nil, recoveryError("advance local transition owner", record, false, false, err)
 	}
-	if err := p.checkpoint(phaseForTransition(request, PhaseFastForwarding)); err != nil {
-		cancelErr := p.cancelTransition(current, record, journalBytes, lock, err)
-		activeTransitionTokens.Delete(lock.Owner().Token)
-		release = false
-		return nil, cancelErr
+	err = p.checkpoint(phaseForTransition(request, PhaseFastForwarding))
+	if err == nil && request.recheck != nil {
+		err = request.recheck()
 	}
-	if err := verifyTransitionInputs(ctx, current, record); err != nil {
+	if err == nil {
+		err = verifyTransitionInputs(ctx, current, record)
+	}
+	if err != nil {
 		cancelErr := p.cancelTransition(current, record, journalBytes, lock, err)
 		activeTransitionTokens.Delete(lock.Owner().Token)
 		release = false

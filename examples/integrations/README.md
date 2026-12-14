@@ -23,6 +23,10 @@ All three keep the same boundaries:
 - Ordinary filesystem tools assemble a working draft. Persistent changes are
   staged deliberately and accepted only through a conforming managed writer.
 
+For an explicitly retained replay, the optional
+[catalog resolution helper](catalog-resolution/README.md) previews and
+stages a complete resolution when only generated catalog entries conflict.
+
 Codex and Claude Code projects may either attach an existing local store
 imperatively or commit an `engram.yaml` and let `engram setup` acquire missing
 current-state-validated stores under ignored `.memory/`. Add `--check-history`

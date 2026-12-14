@@ -362,43 +362,10 @@ func (a *snapshotAnalysis) checkCatalogs() {
 		if mode == documentprofile.CatalogNone {
 			continue
 		}
-		directory := path.Dir(name)
-		if name == "README.md" {
-			directory = "."
-		}
-		if a.hasIssue("E107", directory) {
+		if a.hasIssue("E107", path.Dir(name)) {
 			continue
 		}
-		var directories []documentprofile.CatalogDirectory
-		available := true
-		for _, child := range a.tree.Directories {
-			if child == "." || path.Dir(child) != directory {
-				continue
-			}
-			childMap := a.maps[joinLogical(child, "README.md")]
-			if childMap == nil || childMap.Description == nil {
-				available = false
-				break
-			}
-			directories = append(directories, documentprofile.CatalogDirectory{Name: path.Base(child), Description: *childMap.Description})
-		}
-		var records []documentprofile.CatalogRecord
-		if available && mode == documentprofile.CatalogAll {
-			for _, record := range a.records {
-				if path.Dir(record.Path) != directory {
-					continue
-				}
-				if record.Description == nil || !record.PinnedValid {
-					available = false
-					break
-				}
-				records = append(records, documentprofile.CatalogRecord{Name: path.Base(record.Path), Description: *record.Description, Pinned: record.Pinned})
-			}
-		}
-		if !available {
-			continue
-		}
-		generated, err := documentprofile.GenerateCatalog(mode, directories, records)
+		generated, err := generateCatalog(directoryMap, a.tree, a.maps, a.records)
 		if err != nil {
 			continue
 		}
@@ -406,6 +373,45 @@ func (a *snapshotAnalysis) checkCatalogs() {
 			a.findings.add("E405", name, "catalog region differs from exact regeneration")
 		}
 	}
+}
+
+// GenerateCatalog derives one region from the snapshot's direct children.
+// Callers editing a candidate must still check the complete resulting snapshot
+// and transition. A generated region alone cannot establish their validity.
+func (s *Snapshot) GenerateCatalog(name string) ([]byte, error) {
+	if s == nil || s.Tree == nil || s.Maps[name] == nil {
+		return nil, fmt.Errorf("missing directory map %q", name)
+	}
+	return generateCatalog(s.Maps[name], s.Tree, s.Maps, s.Records)
+}
+
+func generateCatalog(m *Map, tree *snapshot.Tree, maps map[string]*Map, records map[string]*Record) ([]byte, error) {
+	mode := documentprofile.CatalogMode(m.Catalog)
+	directory := path.Dir(m.Path)
+	var children []documentprofile.CatalogDirectory
+	for _, child := range tree.Directories {
+		if child == "." || path.Dir(child) != directory {
+			continue
+		}
+		childMap := maps[joinLogical(child, "README.md")]
+		if childMap == nil || childMap.Description == nil {
+			return nil, fmt.Errorf("missing catalog description for %q", child)
+		}
+		children = append(children, documentprofile.CatalogDirectory{Name: path.Base(child), Description: *childMap.Description})
+	}
+	var entries []documentprofile.CatalogRecord
+	if mode == documentprofile.CatalogAll {
+		for _, record := range records {
+			if path.Dir(record.Path) != directory {
+				continue
+			}
+			if record.Description == nil || !record.PinnedValid {
+				return nil, fmt.Errorf("missing catalog metadata for %q", record.Path)
+			}
+			entries = append(entries, documentprofile.CatalogRecord{Name: path.Base(record.Path), Description: *record.Description, Pinned: record.Pinned})
+		}
+	}
+	return documentprofile.GenerateCatalog(mode, children, entries)
 }
 
 // checkRoutineListings enforces annex-routines §8: the README of a directory
