@@ -1,8 +1,48 @@
-# engram 1.0.0-rc.11 release notes
+# engram 1.0.0-rc.12 release notes
 
-This prerelease adds clone synchronization: `engram sync`, opt-in
-synchronization after `commit`, and one operation lock per clone. The store
-format is unchanged, and the command surface only grows.
+## Verified shared decisions
+
+Use [`shared`](cli/README.md#104-shared) for a specific shared branch and
+`status` for the local checkout. `shared` audits the last observed revision
+without network access. `--refresh` fetches it without integrating or running
+hooks. `--export` creates an isolated snapshot. `sync --expect-remote BASE`
+conditions a manual publication on the destination and tip returned by that
+read. Keep sensitive work in a separate clone without automatic publication.
+
+### Upgrade from rc.11
+
+- **Branch creation is explicit.** `sync` stops with `remote-deleted` even
+  if the branch was already absent at startup. Older clients could recreate
+  it silently between invocations. Initialize a new branch with an authorized
+  `push` after reviewing all pending commits. Revoke older auto-sync grants
+  when migrating a shared deployment. Upgrade the tools that share a single
+  physical clone together. Older `pull --if-stale` clients can mistake an
+  older integration for a newer observation in that checkout.
+- **Review validation results.** E503 can now be indeterminate when input is
+  missing. Continue showing established errors. Expect empty findings arrays
+  and definitive changes on rejected final candidates. A dry run that cannot
+  represent an empty support directory fails early just like initialization.
+- **Review scripts using moves.** Cross-contract moves and protected link
+  rewrites stop before the working draft changes. Plan an explicit migration.
+  Review routine authorizations after a successful link rewrite. Generated
+  navigation alone no longer suppresses an editorial orphan warning.
+- **No store conversion from rc.11.** History checks use short-lived batched
+  Git reads and revalidate object availability on every traversal. The
+  managed Git and routine annexes retain their existing formats. Run
+  `check --history` on a copy, then test a local acceptance without syncing.
+  Use the [operator guide](operator-guide.md#shared-decisions) for rollout
+  and rollback.
+- Examples include a scoped package installer, a proposal for generated
+  catalog conflicts, the [evidence reader](../examples/integrations/generic-json/reader/README.md)
+  and a [routine controller](../examples/integrations/routine-controller/README.md)
+  with a simulated delivery destination. Build optional Go helpers from the
+  matching source checkout. Native CI covers Linux and macOS. Windows is
+  cross-built and has no native test job.
+
+## Earlier candidates
+
+The rc.11 changes added clone synchronization, opt-in synchronization after
+`commit` and one operation lock per clone.
 
 It carries the rc.10 synchronization hardening, the rc.9 skills for routines,
 and the rc.8 routine directories. A routine is now a directory with a
