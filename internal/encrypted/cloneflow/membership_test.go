@@ -99,7 +99,7 @@ func TestMembershipAdmissionAndRemoval(t *testing.T) {
 	p2 := l.state.Floor
 	if p2.Sequence != 5 || p2.Revision != 2 || p2.Epoch != 1 || p2.Tip != p.release.Result.Tip ||
 		!slices.Equal(l.state.Active.Epochs, l.state.Initial.Epochs) || len(l.state.Active.Members) != 3 ||
-		len(l.state.Spent) != 1 || l.state.Spent[0] != admit.proofs[0].Nonce || receipt == "" {
+		!slices.Equal(l.state.Spent, append(slices.Clone(f.spent), admit.proofs[0].Nonce)) || receipt == "" {
 		t.Fatal("admission rotated, changed data or lost its proof")
 	}
 	reader := l.membershipAcquire(t, receipt)
@@ -114,7 +114,7 @@ func TestMembershipAdmissionAndRemoval(t *testing.T) {
 	if held.Observed.Head != p2 || held.Pending.Digest != l.state.Changes[1].Authorization.Audit {
 		t.Fatal("pending removal did not freeze the admitted reader")
 	}
-	remove.membershipActivate(t, "")
+	rotationReceipt := remove.membershipActivate(t, "")
 	p3 := l.state.Floor
 	if p3.Sequence != 7 || p3.Revision != 3 || p3.Epoch != 2 || p3.Tip != p2.Tip || len(l.transfers) != 4 ||
 		!reflect.DeepEqual(l.state.Changes[0], first) || !slices.Equal(l.state.Active.Members, l.state.Initial.Members) ||
@@ -147,6 +147,32 @@ func TestMembershipAdmissionAndRemoval(t *testing.T) {
 			t.Fatal("remaining member lacks the verified rotation receipt")
 		}
 	}
+
+	// Publish the first actual data after the rotation. The removed
+	// member may still hold K[1]. It must fail on the new D itself.
+	next := publishRestored(t, f.cfg, additionalWriter{signing: f.writer, material: f.author}, p3, rotationReceipt, p3, l.j, f.expires)
+	if next.Sequence != p3.Sequence+1 || next.Tip == p3.Tip || next.Policy != p3.Policy || next.Epoch != 2 {
+		t.Fatal("post-rotation publication used the wrong parent")
+	}
+	before, err := l.observer.log.Read(t.Context())
+	must(t, err)
+	var trace *auditTrail
+	_, result, err := l.observer.reader.receive(t.Context(), l.observer.log, before.Generation, l.observer.key, nil, &trace)
+	must(t, err)
+	if result.Checkpoint != next || result.Data == nil || result.Data.Range().Base.String() != p3.Tip || trace == nil ||
+		int64(len(trace.entries)) != next.Sequence || trace.epochKey != l.state.Active.Epochs[1] {
+		t.Fatal("remaining reader missed the first post-rotation increment")
+	}
+	entry := trace.entries[len(trace.entries)-1]
+	if len(entry.Payloads) != 1 {
+		t.Fatal("expected a single small data part")
+	}
+	cipher := entry.Payloads["parts/00000000"]
+	membershipCannotOpen(t, reader.reader, ageprovider.Data, 1, epochs[0], cipher)
+	plain, err := f.publisher.age.Decrypt(t.Context(), ageprovider.Data, 1, epochs[1], source(cipher))
+	must(t, err)
+	clear(plain)
+	membershipDenied(t, reader, f.cfg, held.Observed, a3, p3)
 }
 
 func TestMembershipDispatchRefusals(t *testing.T) {
@@ -168,7 +194,7 @@ func TestMembershipDispatchRefusals(t *testing.T) {
 			last := s.Changes[0]
 			if !s.Frozen() || f.writer != nil || l.pausedWriter == nil || s.Floor != l.genesis.release.Result ||
 				last.DispatchedAt == 0 || last.ConfirmedAt != 0 || last.ClosedAt != 0 ||
-				last.DeniedAt != 0 || len(s.Spent) != 1 || s.Spent[0] != c.proofs[0].Nonce {
+				last.DeniedAt != 0 || !slices.Equal(s.Spent, append(slices.Clone(f.spent), c.proofs[0].Nonce)) {
 				t.Fatal("refusal lost the fence, disposition or proof")
 			}
 			if fault == "expire-A" {

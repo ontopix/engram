@@ -271,13 +271,17 @@ func (c *membershipChange) membershipActivate(t *testing.T, fault string) string
 	}
 	resume, err := c.observer.membershipCompare(ctx, t, c.release, head, got.Digest)
 	must(t, err)
+	frozen := s.Generation
 	s, err = j.Resume(ctx, s.Generation, resume, membershipVerify(r, s, head, resume))
 	must(t, err)
 	c.state, err = j.Read(ctx)
 	must(t, err)
 	last := s.Changes[len(s.Changes)-1]
+	stop := s.Stops[len(s.Stops)-1]
 	if !reflect.DeepEqual(s, c.state) || s.Frozen() || !reflect.DeepEqual(s.Active, c.proposed) || last.Confirmation != confirmed ||
-		last.ConfirmedAt == 0 || last.Exposure != c.exposure || s.Stops[len(s.Stops)-1].Resume != resume {
+		last.ConfirmedAt == 0 || last.Exposure != c.exposure || s.Generation != frozen+2 ||
+		!slices.Equal(stop.ResumeAttempts, []adminjournal.Comparison{resume}) || stop.Resume != resume ||
+		stop.ResumedAt < resume.Observed || stop.ResumedAt >= resume.Expires || stop.ResumedAt != s.TimeFloor {
 		t.Fatal("missing protected activation or comparison")
 	}
 	c.f.writer, c.pausedWriter = c.pausedWriter, nil

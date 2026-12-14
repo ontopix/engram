@@ -49,7 +49,7 @@ func membershipStart(t *testing.T, f *fixture, p publication) *membershipLab {
 		author:    membershipInvite(t, f.cfg, f.author, cp, p.receipt, f.expires-60),
 		observer:  membershipInvite(t, f.cfg, f.member, cp, p.receipt, f.expires-60),
 		applicant: Material{Identity: id, Retired: []access.Retirement{}, Grant: evidence.Grant{Recipient: hash([]byte(recipient)), Access: "reader"}},
-		j:         adminjournal.Journal{Binding: cp.Binding, Branch: "refs/heads/local", Images: membershipImages(private(t)), Anchor: &witness{}, Now: now},
+		j:         incrementAdministration(t, f, p),
 	}
 	_, initial, err := l.author.membershipRead(ctx, cp)
 	must(t, err)
@@ -62,11 +62,14 @@ func membershipStart(t *testing.T, f *fixture, p publication) *membershipLab {
 		p.receipt == "" || active.Epochs[0] != p.creation.EpochFingerprint || !slices.Equal(membershipRecipients(active), p.creation.Recipients) {
 		t.Fatal("invalid genesis handoff")
 	}
-	// E4 consumed its creation-only challenges. This separate enrollment
-	// store starts empty and carries all post-genesis spends across changes.
-	base := adminjournal.Baseline{Floor: cp, Active: active, Audit: initial.Digest, Retired: []access.Retirement{}, Discarded: []string{}, Spent: []string{}}
-	l.state, err = l.j.Create(ctx, base, membershipVerify(r, adminjournal.State{}, cp, base))
+	// The separate writer observation must reproduce the administration
+	// baseline, including all spent enrollment nonces from initial creation.
+	l.state, err = l.j.Read(ctx)
 	must(t, err)
+	if l.state.Audit != initial.Digest || l.state.Floor != cp || !reflect.DeepEqual(l.state.Active, active) ||
+		!slices.Equal(l.state.Spent, f.spent) || len(l.state.Spent) != 3 {
+		t.Fatal("incomplete creation handoff")
+	}
 	return l
 }
 

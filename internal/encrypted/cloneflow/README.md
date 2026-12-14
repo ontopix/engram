@@ -92,6 +92,25 @@ in memory to the native genesis vector and checks an invalid intermediate
 transition under the same freeze. The journal package separately covers
 intervening data, rejected rescans and acceptance of a verified successor.
 
+## E5 membership changes
+
+The membership test uses the same [administration journal](../adminjournal/)
+and [immutable image store](../journalstore/) as the writer pause tests.
+Its baseline carries the three spent enrollment commitments from genesis.
+A2/P2 admits another reader without changing D1 or the inner tip. A3/P3
+removes the reader and rotates the epoch. The next signed data record
+uses the new epoch. The test checks the actual ciphertext with both epoch
+identities and verifies the removed reader retains its denial markers.
+
+The dispatch gate checks the intended parent and live authority before
+the transfer. It is separate from historical signature verification.
+A simulated clock advance after the conditional update allows the host
+to retain the inclusion of an already accepted policy without conferring
+permission to make a new transfer or end the pause. Resuming writers
+first consumes a fresh comparison under the freeze. Only a second
+journal update can record the decision after the protected clock check.
+The host rechecks the active policy and pause on each publication.
+
 ## E5 restricted custody
 
 The [custody experiment](custody_test.go) clears the ordinary identities,
@@ -129,8 +148,10 @@ writer branch, an authenticated private invitation and a separate reader.
    records possible exposure. This makes the attempt uncertain even if the
    final transport gate subsequently fails. The gate checks the assembled
    child, protected state, destination, local authorization and time again.
-   The maximum trusted sample from private staging is persisted before
-   comparing the final clock. An administrative freeze blocks the send.
+   A shared clock carries the maximum trusted sample through acquisition,
+   envelope release and private staging. It is persisted before the
+   transport starts and again before the final clock comparison.
+   An administrative freeze blocks the send.
    A writer with an unsettled transfer cannot acknowledge a complete pause.
    Only the exact direct child can reach the conditional update.
 4. After a lost reply the controller reopens the [disk journal](../journalstore/)
@@ -152,9 +173,13 @@ writer branch, an authenticated private invitation and a separate reader.
 
 | Test | Scope |
 | --- | --- |
+| `TestMembershipAdmissionAndRemoval` | Read the original history, revoke access, rotate the epoch and publish a new increment. Verify the old key fails on the new ciphertext and the new key works. |
+| `TestMembershipDispatchRefusals` | Expiry at both gates, withdrawn authority and a rejected transfer preserve the pause and prior evidence. |
+| `TestMembershipHistoricalReadback` | Verify inclusion after the authorization deadline without authorizing another transfer or resuming writers. |
 | `TestEncryptedIncrementLostAcknowledgment` | One accepted D2, lost reply, journal reopen, refusal to retry, one confirmed inclusion, equality, D3, D2 below D3 and a guarded local fast-forward on the reader. |
 | `TestEncryptedIncrementUnknownBelowIndependentSuccessor` | A second enrolled writer reconstructs D2 from scratch and publishes D3 while the original writer still has an unresolved D2. The first writer verifies D2 directly through D3 without a resend. |
 | `TestEncryptedIncrementRevokedBeforeTransfer` | Pending A2 stops ordinary preflight. Missing acquisition evidence stops handoff. A durable administrative freeze stops the transfer before CAS and cannot be lifted using the unchanged parent. |
+| `TestEncryptedIncrementDeliveryClockRegression` | A later journal sample below the private envelope release time stops the transfer and preserves the higher floor. |
 | `TestEncryptedIncrementClockRegression` | Clock regression during staging stops the transfer. Reopening retains both the highest time and the unknown disposition. |
 | `TestE4RoundTrip` | SHA-1 inside SHA-256 and the reverse. Compares every reachable raw object, index entry, tracked file, accepted tip, snapshot findings and transition audits. Checks a wrong identity, attempted grant change, wrong audit digest, separate installation receipt and private markers in the decompressed outer closure. |
 | `TestE4RoundTrip` invitation controls | Validly signed invitations for another activation receipt, destination or branch are rejected, with identical peers, grant and checkpoint. The same bytes verify under their actual scope. |

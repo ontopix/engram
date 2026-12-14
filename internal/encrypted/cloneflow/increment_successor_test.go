@@ -43,20 +43,29 @@ func TestEncryptedIncrementUnknownBelowIndependentSuccessor(t *testing.T) {
 // No state from A's publication journal is consumed or copied into B.
 func publishFromSecondWriter(t *testing.T, a *fixture, initial publication, expected evidence.Checkpoint, admin adminjournal.Journal) evidence.Checkpoint {
 	t.Helper()
+	if a.additional == nil || a.additional.signing.Equal(a.writer) || a.additional.material.Grant.Recipient == a.author.Grant.Recipient {
+		t.Fatal("writer identities overlap")
+	}
+	return publishRestored(t, a.cfg, *a.additional, initial.release.Result, initial.receipt, expected, admin, a.expires)
+}
+
+// The writer receives just its own signing and decryption identities and
+// an independently authorized checkpoint. Its inner clone starts absent.
+func publishRestored(t *testing.T, cfg Config, keys additionalWriter, minimum evidence.Checkpoint, receipt string, expected evidence.Checkpoint, admin adminjournal.Journal, expires int64) evidence.Checkpoint {
+	t.Helper()
 	ctx := t.Context()
-	cfg := a.cfg
 	cfg.Scratch = private(t)
 	reader, err := Open(ctx, cfg)
 	must(t, err)
-	dest := filepath.Join(private(t), "second-writer")
-	b := &fixture{cfg: cfg, writer: a.additional.signing, author: a.additional.material, publisher: reader, origin: dest, expires: a.expires}
-	j, order, invite := inviteIncrement(t, b, reader, initial.release.Result, initial.receipt, dest, "refs/heads/local", b.author)
+	dest := filepath.Join(private(t), "restored-writer")
+	b := &fixture{cfg: cfg, writer: keys.signing, author: keys.material, publisher: reader, origin: dest, expires: expires}
+	j, order, invite := inviteIncrement(t, b, reader, minimum, receipt, dest, "refs/heads/local", b.author)
 	start, err := j.Read(ctx)
 	must(t, err)
 	s, got, err := reader.Receive(ctx, j, start.Generation, b.author, nil)
 	must(t, err)
 	if got.Data == nil || got.Checkpoint != expected {
-		t.Fatal("second writer failed to reconstruct D2")
+		t.Fatal("restored writer missed its approved parent")
 	}
 	approval := install.Approval{Pin: j.Pin, Observed: s.Observed, Destination: dest,
 		Attempt: nonce(), Operation: got.Data.OperationID(), Range: got.Data.Range(), Expires: order.expires}
@@ -77,7 +86,7 @@ func publishFromSecondWriter(t *testing.T, a *fixture, initial publication, expe
 	must(t, syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB))
 	physical, err := lock.Stat()
 	must(t, err)
-	tip := incrementSource(t, b, "Private update by independently authorized writer B")
+	tip := incrementSource(t, b, "Private update by an authorized restored writer")
 	host := &incrementHost{f: b, root: physical, pin: datajournal.Pin{Binding: cfg.Binding, Checkout: j.Pin.Checkout, Branch: j.Pin.Branch},
 		readAllowed: true, administration: admin}
 	store, slot, err := journalstore.Data(private(t), &witness{})
@@ -99,7 +108,7 @@ func publishFromSecondWriter(t *testing.T, a *fixture, initial publication, expe
 	sent, err := writer.handoff(ctx, state, draft, counted, hash([]byte(nonce())))
 	must(t, err)
 	if !sent.ExactReadback || sent.Expected != got.Checkpoint.Commit || counted.calls != 1 {
-		t.Fatal("second writer did not publish one direct child")
+		t.Fatal("restored writer did not publish one direct child")
 	}
 	after, err := log.Read(ctx)
 	must(t, err)
@@ -107,8 +116,8 @@ func publishFromSecondWriter(t *testing.T, a *fixture, initial publication, expe
 	must(t, err)
 	final := confirmed.Last()
 	if final.Phase != datajournal.Confirmed || final.Receipt.Head.Tip != tip.String() || final.Receipt.Child.Writer != req.Authority.Writer ||
-		final.Receipt.Parent != got.Checkpoint || req.Authority.Writer == hash(a.writer.Public().(ed25519.PublicKey)) {
-		t.Fatal("second writer did not confirm an independent update")
+		final.Receipt.Parent != got.Checkpoint {
+		t.Fatal("restored writer failed to confirm the update")
 	}
 	return final.Receipt.Head
 }

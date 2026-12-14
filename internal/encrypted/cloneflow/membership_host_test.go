@@ -3,13 +3,9 @@
 package cloneflow
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -21,48 +17,6 @@ import (
 	"github.com/ontopix/engram/internal/encrypted/policychange"
 	"github.com/ontopix/engram/internal/encrypted/wire"
 )
-
-// One synchronous controller owns the disposable binding. Images live in a
-// separate private directory. Only the E4 witness selects a committed image.
-type membershipImages string
-
-func (dir membershipImages) Get(ctx context.Context, seal clonejournal.Seal) ([]byte, error) {
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	return os.ReadFile(filepath.Join(string(dir), hex.EncodeToString(seal.Digest[:])))
-}
-
-func (dir membershipImages) Put(ctx context.Context, seal clonejournal.Seal, raw []byte) error {
-	if ctx.Err() != nil || seal.Generation == 0 || sha256.Sum256(raw) != seal.Digest {
-		return ErrTrust
-	}
-	path := filepath.Join(string(dir), hex.EncodeToString(seal.Digest[:]))
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if errors.Is(err, os.ErrExist) {
-		prior, e := dir.Get(ctx, seal)
-		if e != nil || !bytes.Equal(prior, raw) {
-			return ErrTrust
-		}
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	_, err = f.Write(raw)
-	if err == nil {
-		err = f.Sync()
-	}
-	if closeErr := f.Close(); err != nil || closeErr != nil {
-		return ErrTrust
-	}
-	parent, err := os.Open(string(dir))
-	if err != nil {
-		return err
-	}
-	defer parent.Close()
-	return parent.Sync()
-}
 
 // Hash only explicit, private decision fields. Several lab types deliberately
 // redact formatted output, so a formatted representation is not a commitment.

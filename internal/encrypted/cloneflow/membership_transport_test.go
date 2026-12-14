@@ -23,10 +23,11 @@ import (
 // The real localbare receiver validates the full closure and pack checksum.
 type membershipTransport struct {
 	outergit.Transport
-	corrupt  bool
-	calls    int
-	objects  uint32
-	rejected error
+	corrupt         bool
+	calls           int
+	objects         uint32
+	rejected        error
+	afterAcceptance func()
 }
 
 func (m *membershipTransport) CompareAndSwap(ctx context.Context, u outergit.Update, pack io.Reader) (outergit.LocalResult, error) {
@@ -49,57 +50,54 @@ func (m *membershipTransport) CompareAndSwap(ctx context.Context, u outergit.Upd
 		pack = bytes.NewReader(raw)
 	}
 	out, err := m.Transport.CompareAndSwap(ctx, u, pack)
+	if err == nil && out.CASAttempted && m.afterAcceptance != nil {
+		m.afterAcceptance()
+	}
 	m.rejected = err
 	return out, err
 }
 
-// Advance verifies the base, the proposed extension and the remote read-back.
-// This experiment admits only an unchanged writer and the original D1.
-func (c *membershipChange) membershipVerifier(parent, head evidence.Checkpoint) func(context.Context, outergit.Binding, []outergit.Entry) error {
-	return func(ctx context.Context, b outergit.Binding, line []outergit.Entry) error {
-		r := c.f.publisher
-		if b != r.dst || len(line) < len(c.line) || len(line) > len(c.line)+1 || !reflect.DeepEqual(line[2], c.genesis.entries[2]) {
-			return ErrTrust
-		}
-		for i, prior := range c.line {
-			if prior.ID != line[i].ID {
-				return ErrChanged
-			}
-		}
-		admin, err := r.profile.VerifyAdmin(ctx, r.wirePin(), limits(), line)
-		if err != nil {
-			return err
-		}
-		roster := map[string][]wire.Writer{}
-		for _, entry := range line {
-			if entry.Kind == outergit.Policy {
-				id, err := wire.RecordID(entry.Record, entry.Signature)
-				if err != nil {
-					return err
-				}
-				roster[id] = []wire.Writer{{Member: c.f.author.Grant.Recipient, Key: c.writer}}
-			}
-		}
-		signed, err := admin.VerifyWriters(ctx, roster)
-		if err != nil {
-			return err
-		}
-		want := parent
-		if len(line) > len(c.line) {
-			want = head
-			if err := signed.CheckDispatch(wire.Dispatch{Parent: parent.Commit, Previous: parent.Record,
-				Now: func() (time.Time, error) { return time.Now(), ctx.Err() }}); err != nil {
-				return err
-			}
-		}
-		got := signed.Head()
-		if got.OID != want.Commit || got.ID != want.Record || got.PolicyID != want.Policy || got.Sequence != want.Sequence ||
-			got.Revision != want.Revision || got.Epoch != want.Epoch || got.Target != want.Target || got.Deadline != want.Deadline ||
-			got.DataID != c.genesis.release.Result.Record || got.Frozen != (want.Target != "") {
-			return ErrAudit
-		}
-		return nil
+// The same verifier authenticates prior and accepted bytes at any time.
+// Only the local handoff checks authority to start a new transfer.
+func (c *membershipChange) membershipSigned(ctx context.Context, b outergit.Binding, line []outergit.Entry, parent, head evidence.Checkpoint) (*wire.SignedHistory, error) {
+	r := c.f.publisher
+	if b != r.dst || len(line) < len(c.line) || len(line) > len(c.line)+1 || !reflect.DeepEqual(line[2], c.genesis.entries[2]) {
+		return nil, ErrTrust
 	}
+	for i, prior := range c.line {
+		if prior.ID != line[i].ID {
+			return nil, ErrChanged
+		}
+	}
+	admin, err := r.profile.VerifyAdmin(ctx, r.wirePin(), limits(), line)
+	if err != nil {
+		return nil, err
+	}
+	roster := map[string][]wire.Writer{}
+	for _, entry := range line {
+		if entry.Kind == outergit.Policy {
+			id, err := wire.RecordID(entry.Record, entry.Signature)
+			if err != nil {
+				return nil, err
+			}
+			roster[id] = []wire.Writer{{Member: c.f.author.Grant.Recipient, Key: c.writer}}
+		}
+	}
+	signed, err := admin.VerifyWriters(ctx, roster)
+	if err != nil {
+		return nil, err
+	}
+	want := parent
+	if len(line) > len(c.line) {
+		want = head
+	}
+	got := signed.Head()
+	if got.OID != want.Commit || got.ID != want.Record || got.PolicyID != want.Policy || got.Sequence != want.Sequence ||
+		got.Revision != want.Revision || got.Epoch != want.Epoch || got.Target != want.Target || got.Deadline != want.Deadline ||
+		got.DataID != c.genesis.release.Result.Record || got.Frozen != (want.Target != "") {
+		return nil, ErrAudit
+	}
+	return signed, nil
 }
 
 // Sample the protected clock and check both mandates after all endpoint and
@@ -147,17 +145,40 @@ func (c *membershipChange) membershipSend(t *testing.T, parent, head evidence.Ch
 	tx, err := localbare.Open(ctx, r.bare, r.dst, r.identity)
 	must(t, err)
 	watch := &membershipTransport{Transport: tx, corrupt: fault == "reject-P"}
-	client := outergit.Client{Binding: r.dst, Transport: watch, Verify: c.membershipVerifier(parent, head)}
+	late := fault == "late-readback"
+	if late {
+		watch.afterAcceptance = func() { c.j.Now = func(context.Context) (int64, error) { return c.deadline, nil } }
+	}
+	client := outergit.Client{Binding: r.dst, Transport: watch, Verify: func(ctx context.Context, b outergit.Binding, line []outergit.Entry) error {
+		_, e := c.membershipSigned(ctx, b, line, parent, head)
+		return e
+	}}
+	line := append(c.line[:len(c.line):len(c.line)], outergit.Entry{ID: head.Commit, Parent: parent.Commit, Envelope: env})
+	local, err := c.membershipSigned(ctx, r.dst, line, parent, head)
+	must(t, err)
+	dispatch := wire.Dispatch{Parent: parent.Commit, Previous: parent.Record, Now: func() (time.Time, error) {
+		at, e := c.j.Now(ctx)
+		if e != nil || at < c.state.TimeFloor {
+			return time.Time{}, adminjournal.ErrTime
+		}
+		return time.Unix(at, 0), nil
+	}}
 	want := outergit.Update{Binding: r.dst, Expected: parent.Commit, Tip: head.Commit, Kind: env.Kind}
 	var gate error
 	sent, err := client.Advance(ctx, parent.Commit, func(ctx context.Context, u outergit.Update) error {
+		if gate = local.CheckDispatch(dispatch); gate != nil {
+			return gate
+		}
 		gate = c.membershipDispatch(ctx, want, u, parent, fault)
 		return gate
 	}, env)
 	if sent.Update != want || sent.PairAttempted() || watch.calls > 1 || watch.calls == 1 && watch.objects != uint32(4+len(env.Payloads)) {
 		t.Fatal("unexpected transfer identity, count or inventory")
 	}
-	if fault != "" {
+	if late && !errors.Is(local.CheckDispatch(dispatch), wire.ErrDeadline) {
+		t.Fatal("readback was not after the deadline")
+	}
+	if fault != "" && !late {
 		if watch.corrupt {
 			if gate != nil || !errors.Is(err, outergit.ErrUncertain) || watch.calls != 1 || !errors.Is(watch.rejected, outergit.ErrInvalid) ||
 				sent.Dispatch != outergit.TransferPossible || !sent.Local.Closed || sent.Local.CASAttempted || sent.ExactReadback {
@@ -182,4 +203,27 @@ func (c *membershipChange) membershipSend(t *testing.T, parent, head evidence.Ch
 	c.line = append(c.line, outergit.Entry{ID: head.Commit, Parent: parent.Commit, Envelope: env})
 	c.transfers = append(c.transfers, sent)
 	return true
+}
+
+// An accepted release can be learned after its authorization deadline.
+// Retain exact inclusion and exposure. Never use late read-back to
+// authorize another handoff or to remove the freeze.
+func TestMembershipHistoricalReadback(t *testing.T) {
+	f := fixtureFor(t, "sha1", "sha256")
+	l := membershipStart(t, f, f.publish(t))
+	c := l.membershipReview(t, true)
+	c.membershipAuthorize(t, "")
+	env := c.membershipPrepare(t)
+	parent, head := l.state.Pending, c.delivery.Policy
+	if !c.membershipSend(t, parent, head, env, "late-readback") {
+		t.Fatal("lost late inclusion")
+	}
+	s := l.state
+	inc := adminjournal.Inclusion{Attempt: c.release.Attempt, Parent: parent, Head: head, Audit: membershipDigest("signed readback", parent, head, c.intent.PolicyDigest)}
+	retained, err := l.j.KeepPolicy(t.Context(), s.Generation, inc, membershipVerify(f.publisher, s, head, inc))
+	must(t, err)
+	change := retained.Changes[len(retained.Changes)-1]
+	if retained.TimeFloor < c.deadline || !retained.Frozen() || change.Denial != inc || change.ExposedAt == 0 || change.ConfirmedAt != 0 || retained.Floor != s.Floor {
+		t.Fatal("historical inclusion changed live authority or lost exposure")
+	}
 }

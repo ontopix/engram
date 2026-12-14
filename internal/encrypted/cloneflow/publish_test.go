@@ -64,9 +64,7 @@ func (f *fixture) publisherClient(t *testing.T, c clonejournal.Creation, release
 		// Trust for this one synthetic genesis comes from the approved proposal.
 		// The full independent receipt path reopens the authenticated directories.
 		roster := map[string][]wire.Writer{}
-		parent, previous := "", ""
 		if len(line) == 3 {
-			parent, previous = c.Authorization.Commit, c.Authorization.Record
 			roster[release.Result.Policy] = []wire.Writer{{Member: writerFingerprint, Key: f.writer.Public().(ed25519.PublicKey)}}
 			if f.additional != nil {
 				roster[release.Result.Policy] = append(roster[release.Result.Policy], wire.Writer{Member: f.additional.material.Grant.Recipient, Key: f.additional.signing.Public().(ed25519.PublicKey)})
@@ -80,7 +78,9 @@ func (f *fixture) publisherClient(t *testing.T, c clonejournal.Creation, release
 		if len(line) == 1 && head.ID != c.Authorization.Record || len(line) == 3 && head.ID != release.Result.Record {
 			return ErrTrust
 		}
-		return signed.CheckDispatch(wire.Dispatch{Create: len(line) == 1, Parent: parent, Previous: previous, Now: func() (time.Time, error) { return time.Now(), ctx.Err() }})
+		// Exact parent and deadlines are checked at each handoff by
+		// Prepare and finalCheck. A late read-back verifies historical facts.
+		return ctx.Err()
 	}}
 }
 
