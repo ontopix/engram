@@ -53,12 +53,16 @@ func (s *Store) AuditAccepted(ctx context.Context) (result *AcceptedAudit, err e
 			err = finalErr
 		}
 	}()
-	operationStore := s.atRepository(repository)
-	result, err = operationStore.auditAccepted(ctx)
+	raw, err := repository.Audit(ctx)
+	if err != nil {
+		return nil, err
+	}
+	result, err = ValidateLineage(ctx, raw)
 	if err != nil {
 		return nil, err
 	}
 	accepted := result.Snapshots[result.Tip]
+	operationStore := s.atRepository(repository)
 	presentationFindings, fingerprint, err := operationStore.auditPresentation(ctx, repository, accepted)
 	if err != nil {
 		return nil, err
@@ -68,13 +72,12 @@ func (s *Store) AuditAccepted(ctx context.Context) (result *AcceptedAudit, err e
 	return result, nil
 }
 
-func (s *Store) auditAccepted(ctx context.Context) (*AcceptedAudit, error) {
-	if s == nil || s.repository == nil {
-		return nil, fmt.Errorf("managedread: nil store")
-	}
-	raw, err := s.repository.Audit(ctx)
-	if err != nil {
-		return nil, err
+// ValidateLineage checks snapshots and transitions from one completed raw
+// traversal, without resolving any object a second time. Local and incoming
+// callers separately check presentation for their respective tips.
+func ValidateLineage(ctx context.Context, raw *gitraw.Audit) (*AcceptedAudit, error) {
+	if raw == nil || !raw.Complete {
+		return nil, fmt.Errorf("managedread: incomplete raw lineage")
 	}
 	result := &AcceptedAudit{
 		Tip: raw.Tip.String(),
@@ -84,7 +87,7 @@ func (s *Store) auditAccepted(ctx context.Context) (*AcceptedAudit, error) {
 		},
 		Audits:    make([]HistoryAudit, 0, len(raw.Commits)),
 		Raw:       raw,
-		Snapshots: make(map[string]*checker.Snapshot),
+		Snapshots: make(map[string]*checker.Snapshot, len(raw.Commits)),
 	}
 	findings := make(map[[2]string]checker.Finding)
 	for _, finding := range raw.Findings {
@@ -92,10 +95,10 @@ func (s *Store) auditAccepted(ctx context.Context) (*AcceptedAudit, error) {
 		addManagedFinding(findings, checker.Finding{Code: finding.Code, Path: finding.Path, Detail: detail})
 	}
 
-	commits := make(map[string]gitraw.AuditedCommit, len(raw.Commits))
 	for _, audited := range raw.Commits {
-		id := audited.ID.String()
-		commits[id] = audited
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if audited.Snapshot == nil {
 			continue
 		}
@@ -103,13 +106,16 @@ func (s *Store) auditAccepted(ctx context.Context) (*AcceptedAudit, error) {
 		if err != nil {
 			return nil, err
 		}
-		result.Snapshots[id] = portable
+		result.Snapshots[audited.ID.String()] = portable
 		for _, finding := range portable.Validation.Findings {
 			addManagedFinding(findings, finding)
 		}
 	}
 
 	for _, audited := range raw.Commits {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		candidateID := audited.ID.String()
 		candidate := result.Snapshots[candidateID]
 		if candidate == nil || audited.Commit == nil {
@@ -123,9 +129,6 @@ func (s *Store) auditAccepted(ctx context.Context) (*AcceptedAudit, error) {
 				continue
 			}
 			parent := audited.Commit.Parents[0].String()
-			if _, visited := commits[parent]; !visited {
-				continue
-			}
 			base = result.Snapshots[parent]
 			if base == nil {
 				continue
@@ -147,6 +150,9 @@ func (s *Store) auditAccepted(ctx context.Context) (*AcceptedAudit, error) {
 	}
 
 	result.Validation.Findings = sortedManagedFindings(findings)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return result, nil
 }
 
@@ -231,13 +237,15 @@ func mergeManagedFindings(validation *checker.Result, additional []checker.Findi
 
 type memorySource struct {
 	children map[string][]snapshot.Entry
-	files    map[string][]byte
+	files    map[string]snapshot.File
 }
 
 func newMemorySource(tree *snapshot.Tree) *memorySource {
+	// Borrow the raw files during validation. ReadFile copies each payload
+	// once so the returned portable and raw snapshots stay independent.
 	source := &memorySource{
 		children: map[string][]snapshot.Entry{".": nil},
-		files:    make(map[string][]byte, len(tree.Files)),
+		files:    tree.Files,
 	}
 	for _, directory := range tree.Directories {
 		if directory != "." {
@@ -262,9 +270,6 @@ func newMemorySource(tree *snapshot.Tree) *memorySource {
 			}
 		}
 	}
-	for name, file := range tree.Files {
-		source.files[name] = append([]byte(nil), file.Data...)
-	}
 	for directory := range source.children {
 		sort.Slice(source.children[directory], func(i, j int) bool {
 			return bytes.Compare([]byte(source.children[directory][i].Name), []byte(source.children[directory][j].Name)) < 0
@@ -282,9 +287,9 @@ func (s *memorySource) ReadDir(logicalPath string) ([]snapshot.Entry, error) {
 }
 
 func (s *memorySource) ReadFile(logicalPath string) ([]byte, error) {
-	data, ok := s.files[logicalPath]
+	file, ok := s.files[logicalPath]
 	if !ok {
 		return nil, fmt.Errorf("unknown projected file %q", logicalPath)
 	}
-	return append([]byte(nil), data...), nil
+	return append([]byte(nil), file.Data...), nil
 }

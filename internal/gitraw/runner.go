@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -141,31 +140,16 @@ func (r *Repository) ReadObject(ctx context.Context, oid OID) (Object, error) {
 	if r == nil || oid.Format() != r.Format || !oid.Valid() {
 		return Object{}, &Error{Kind: FailureMalformed, Op: "read-object", OID: oid, Detail: "object ID does not match repository format"}
 	}
-	output, err := r.runner.output(ctx, []byte(oid.String()+"\n"), "cat-file", "--batch")
+	var object Object
+	err := r.withBatch(ctx, func(reader Reader) error {
+		var err error
+		object, err = reader.ReadObject(ctx, oid)
+		return err
+	})
 	if err != nil {
-		return Object{}, &Error{Kind: FailureMalformed, Op: "read-object", OID: oid, Detail: "Git could not decode a present raw object", Err: err}
+		return Object{}, err
 	}
-	lineEnd := bytes.IndexByte(output, '\n')
-	if lineEnd < 0 {
-		return Object{}, &Error{Kind: FailureMalformed, Op: "read-object", OID: oid, Detail: "cat-file response has no header terminator"}
-	}
-	header := string(output[:lineEnd])
-	if header == oid.String()+" missing" {
-		return Object{}, &Error{Kind: FailureMissing, Op: "read-object", OID: oid}
-	}
-	fields := strings.Split(header, " ")
-	if len(fields) != 3 || fields[0] != oid.String() {
-		return Object{}, &Error{Kind: FailureMalformed, Op: "read-object", OID: oid, Detail: "invalid cat-file response header"}
-	}
-	size, conversionErr := strconv.ParseUint(fields[2], 10, 63)
-	if conversionErr != nil || size > uint64(len(output)) {
-		return Object{}, &Error{Kind: FailureMalformed, Op: "read-object", OID: oid, Detail: "invalid cat-file object size"}
-	}
-	payload := output[lineEnd+1:]
-	if uint64(len(payload)) != size+1 || payload[len(payload)-1] != '\n' {
-		return Object{}, &Error{Kind: FailureMalformed, Op: "read-object", OID: oid, Detail: "cat-file response does not match declared size"}
-	}
-	return Object{OID: oid, Type: ObjectType(fields[1]), Data: append([]byte(nil), payload[:len(payload)-1]...)}, nil
+	return object, nil
 }
 
 type commandOutput struct {
@@ -203,7 +187,7 @@ func (r gitRunner) output(ctx context.Context, input []byte, arguments ...string
 	return output, nil
 }
 
-func (r gitRunner) outputStatus(ctx context.Context, input []byte, arguments ...string) ([]byte, int, error) {
+func (r gitRunner) command(ctx context.Context, arguments ...string) *exec.Cmd {
 	global := []string{
 		"-c", "core.longpaths=true",
 		"--no-pager", "--no-optional-locks", "--no-replace-objects",
@@ -215,6 +199,11 @@ func (r gitRunner) outputStatus(ctx context.Context, input []byte, arguments ...
 	}
 	command := exec.CommandContext(ctx, r.executable, append(global, arguments...)...)
 	command.Env = isolatedGitEnvironment(os.Environ())
+	return command
+}
+
+func (r gitRunner) outputStatus(ctx context.Context, input []byte, arguments ...string) ([]byte, int, error) {
+	command := r.command(ctx, arguments...)
 	command.Stdin = bytes.NewReader(input)
 	var output commandOutput
 	command.Stdout = &output.stdout

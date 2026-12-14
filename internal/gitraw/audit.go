@@ -103,6 +103,24 @@ func findLinearCommit(ctx context.Context, reader Reader, tip, target OID) (*Com
 // AuditLineage walks raw parent IDs itself. A merge stops before its tree or
 // either parent is resolved; missing required targets remain capability errors.
 func AuditLineage(ctx context.Context, reader Reader, tip OID) (*Audit, error) {
+	if repository, ok := reader.(*Repository); ok {
+		var audit *Audit
+		err := repository.withBatch(ctx, func(batch Reader) error {
+			var err error
+			audit, err = auditLineage(ctx, batch, tip)
+			return err
+		})
+		if err != nil && audit != nil {
+			// A late protocol or process failure invalidates even a walk
+			// that had already reached the root.
+			audit.Complete = false
+		}
+		return audit, err
+	}
+	return auditLineage(ctx, reader, tip)
+}
+
+func auditLineage(ctx context.Context, reader Reader, tip OID) (*Audit, error) {
 	audit := &Audit{Tip: tip}
 	seen := make(map[OID]struct{})
 	findings := make(map[string]*Finding)
