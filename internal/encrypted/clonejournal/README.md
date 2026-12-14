@@ -63,6 +63,14 @@ inside the lock. Never pass through repository assertions as their results.
    signed audit receipt and return its digest in Receipt. Only the recorded
    pair and initial tip can satisfy this operation. Exposure survives success.
 
+For both transfers call `RecheckDispatch` after the last blocking operation
+inside the handoff callback. For A1 this includes persisting the intent.
+For the pair this includes checking the destination after exposure. Use
+the returned protected time to validate the exact local mandate, proof
+expiry and any required verification instruction immediately. The host
+retains the single-use authority. The time check cannot renew it or permit
+a retry. Failure keeps the intent and any existing exposure evidence.
+
 See [TestCreationReadbackAndExposure](journal_test.go) and the generated
 inputs in [fixture_test.go](fixture_test.go).
 

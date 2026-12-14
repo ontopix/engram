@@ -125,3 +125,43 @@ func (j Journal) Expose(ctx context.Context, generation uint64, compare func(con
 		return t.commit()
 	})
 }
+
+// RecheckDispatch samples protected time after the last blocking check of
+// an A1 or P1/D1 handoff. The host still owns the single-use mandate. Check
+// it against the returned TimeFloor without any further blocking operation.
+// A failure retains the intent and all existing exposure evidence.
+func (j Journal) RecheckDispatch(ctx context.Context, generation uint64, pair bool) (State, error) {
+	return j.change(ctx, generation, func(t *transaction) error {
+		s := &t.state
+		c, r := s.Creation, s.Release
+		if !j.Pin.Creation || c.Attempt == "" || s.Receipt != "" || s.Observed.At != 0 || s.Conflict.Kind != "" {
+			return ErrBlocked
+		}
+		until := min(c.Expires, c.Authorization.Deadline)
+		if pair {
+			if s.ExposedAt == 0 || s.RefreshRequired || s.AuthorizedAt == 0 || len(s.Holds) != 1 ||
+				s.Holds[0].OID != c.Authorization.Commit || s.Exposure.Attempt != r.Attempt || s.Exposure.Head != c.Authorization {
+				return ErrBlocked
+			}
+			until = min(until, r.Expires, r.PolicyExpires, s.Exposure.Expires)
+		} else if s.AuthorizedAt != 0 || s.ExposedAt != 0 || r.Attempt != "" || len(s.Holds) != 0 {
+			return ErrBlocked
+		}
+		// If persisting a newer floor crosses a second boundary, sample
+		// again after that write. Never return an unpersisted time or spin
+		// indefinitely on a clock/storage pair that cannot stabilize.
+		for range 3 {
+			before := s.TimeFloor
+			if err := t.advanceClock(); err != nil {
+				return err
+			}
+			if s.TimeFloor >= until {
+				return ErrTime
+			}
+			if s.TimeFloor == before {
+				return nil
+			}
+		}
+		return ErrTime
+	})
+}

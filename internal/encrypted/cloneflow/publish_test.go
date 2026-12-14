@@ -6,7 +6,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"errors"
 	"fmt"
+	"io"
 	"reflect"
 	"slices"
 	"testing"
@@ -93,6 +95,11 @@ func (f *fixture) create(t *testing.T) (evidence.Checkpoint, string) {
 
 func (f *fixture) publish(t *testing.T) publication {
 	t.Helper()
+	return f.publishUntil(t, "")
+}
+
+func (f *fixture) publishUntil(t *testing.T, fault string) publication {
+	t.Helper()
 	ctx := t.Context()
 	r := f.publisher
 	approval, ring, epoch, proofs := r.approve(t, f.writer, f.member.Identity, f.expires)
@@ -113,18 +120,37 @@ func (f *fixture) publish(t *testing.T) publication {
 		t.Fatal("invalid A1")
 	}
 	var release clonejournal.Release
-	if !sign.approved(creation) || sign.authorization != creation.Authorization.Record {
+	if !sign.approvedAt(creation, time.Now().Unix()) || sign.authorization != creation.Authorization.Record {
 		t.Fatal("A1 differs from local decision")
 	}
 	pub := f.publisherClient(t, creation, &release, proofs.writer)
+	watch := &transferCount{Transport: pub.Transport}
+	pub.Transport = watch
 	sent, err := pub.Create(ctx, a, func(ctx context.Context, u outergit.Update) error {
 		if u.Binding != r.dst || u.Expected != "" || u.Kind != outergit.Authorize || u.Tip != creation.Authorization.Commit || u.Intermediate != "" {
 			return ErrTrust
 		}
 		var e error
 		state, e = sender.PrepareCreation(ctx, state.Generation, creation)
-		return e
+		if e != nil {
+			return e
+		}
+		if fault == "expire-A1" {
+			sender.Now = func(context.Context) (int64, error) { return proofs.expires, nil }
+		}
+		return sign.finalCheck(ctx, sender, &state, creation, clonejournal.Release{}, message{})
 	})
+	if fault == "expire-A1" {
+		if !errors.Is(err, outergit.ErrBlocked) || sent.Dispatch != outergit.BeforeHandoff || watch.calls != 0 {
+			t.Fatal("expired creation dispatched")
+		}
+		retained, e := sender.Read(ctx)
+		must(t, e)
+		if retained.TimeFloor != proofs.expires || retained.ExposedAt != 0 || retained.Creation.Attempt != creation.Attempt {
+			t.Fatal("wrong creation evidence")
+		}
+		return publication{}
+	}
 	must(t, err)
 	if !sent.ExactReadback || sent.PairAttempted() || !sent.Local.Closed {
 		t.Fatal("unexpected A1 outcome")
@@ -148,7 +174,7 @@ func (f *fixture) publish(t *testing.T) publication {
 	attempt := nonce()
 	releaseScope := hash([]byte(scope + attempt + creation.Authorization.Target))
 	confirm := func(ctx context.Context, c clonejournal.Creation) (clonejournal.Comparison, error) {
-		if ctx.Err() != nil || !reflect.DeepEqual(c, creation) || !sign.approved(c) {
+		if ctx.Err() != nil || !reflect.DeepEqual(c, creation) || !sign.approvedAt(c, time.Now().Unix()) {
 			return clonejournal.Comparison{}, ErrTrust
 		}
 		checkClean(t, f.origin, tip)
@@ -195,12 +221,30 @@ func (f *fixture) publish(t *testing.T) publication {
 		if u.Binding != r.dst || u.Kind != outergit.Policy || u.Expected != creation.Authorization.Commit || u.Intermediate != release.PolicyCommit || u.Tip != release.Result.Commit {
 			return ErrTrust
 		}
-		current, err := sender.Read(ctx)
-		if err != nil || current.Generation != state.Generation || current.ExposedAt == 0 || current.Release != release || current.Exposure.Expires <= time.Now().Unix() || !sign.approved(current.Creation) || time.Now().Unix() >= instruction.plan.Expires {
-			return ErrTrust
+		if err := r.CheckHead(ctx, creation.Authorization); err != nil {
+			return err
 		}
-		return r.CheckHead(ctx, creation.Authorization)
+		switch fault {
+		case "rollback-pair":
+			sender.Now = func(context.Context) (int64, error) { return state.TimeFloor - 1, nil }
+		case "expire-pair":
+			sender.Now = func(context.Context) (int64, error) { return proofs.expires, nil }
+		}
+		return sign.finalCheck(ctx, sender, &state, creation, release, instruction)
 	}, envs[0], envs[1])
+	if fault != "" {
+		if !errors.Is(err, outergit.ErrBlocked) || post.Dispatch != outergit.BeforeHandoff || watch.calls != 1 {
+			t.Fatal("unauthorized pair dispatched")
+		}
+		retained, e := sender.Read(ctx)
+		must(t, e)
+		if retained.ExposedAt == 0 || retained.Exposure != state.Exposure || retained.Release != release || retained.Receipt != "" ||
+			retained.Observed.At != 0 || len(retained.Holds) != 1 {
+			t.Fatal("pair denial lost exposure or advanced tip")
+		}
+		must(t, r.CheckHead(ctx, creation.Authorization))
+		return publication{}
+	}
 	must(t, err)
 	if !post.PairAttempted() || !post.ExactReadback || !post.Local.Closed {
 		t.Fatal("unconfirmed P1/D1")
@@ -282,18 +326,18 @@ func (f *fixture) scope(p clearance) string {
 		b.Channel, b.Ref, b.Root, b.Destination, b.Outer, b.Inner, hash(f.writer.Public().(ed25519.PublicKey)), span.Tip.String(), span.Digest, span.Length,
 		f.expires, p.writer, p.verifier, p.custodian, p.epoch, p.proofs, p.expires)))
 }
-func (m *mandate) current() bool {
+func (m *mandate) currentAt(at int64) bool {
 	f := m.f
 	return f.cfg.Binding == f.publisher.binding && f.cfg.Binding.Root == hash(f.admin.Public().(ed25519.PublicKey)) &&
 		m.proofs.verifier == f.member.Grant.Recipient && f.member.Grant.Access == "reader" && m.proofs.proofs != "" &&
-		m.scope == f.scope(m.proofs) && time.Now().Unix() < min(m.proofs.expires, f.expires-130)
+		m.scope == f.scope(m.proofs) && at > 0 && at < min(m.proofs.expires, f.expires-130)
 }
 
-func (m *mandate) approved(c clonejournal.Creation) bool {
+func (m *mandate) approvedAt(c clonejournal.Creation, at int64) bool {
 	p := m.proofs
 	want := []string{p.writer, p.verifier, p.custodian}
 	slices.Sort(want)
-	return m.current() && c.Scope == m.scope && c.Tip == m.f.export.Range().Tip.String() && c.EpochFingerprint == p.epoch &&
+	return m.currentAt(at) && c.Scope == m.scope && c.Tip == m.f.export.Range().Tip.String() && c.EpochFingerprint == p.epoch &&
 		slices.Equal(want, c.Recipients) && c.Authorization.Binding == m.f.cfg.Binding && c.Authorization.Target == m.target &&
 		c.Authorization.Record == m.authorization && c.Authorization.Deadline == m.f.expires-60 && c.Expires == m.f.expires-30
 }
@@ -301,7 +345,7 @@ func (m *mandate) approved(c clonejournal.Creation) bool {
 func (m *mandate) signer(kind string) wire.RecordSigner {
 	return func(ctx context.Context, got string, raw []byte) ([]byte, error) {
 		rec, err := wire.ParseRecord(raw)
-		if err != nil || ctx.Err() != nil || kind != got || rec.Kind != kind || !m.current() {
+		if err != nil || ctx.Err() != nil || kind != got || rec.Kind != kind || !m.currentAt(time.Now().Unix()) {
 			return nil, ErrTrust
 		}
 		want := wire.Record{Binding: m.f.publisher.wirePin(), Kind: kind}
@@ -350,5 +394,48 @@ func (m *mandate) signer(kind string) wire.RecordSigner {
 		}
 		*slot = id
 		return sig, nil
+	}
+}
+
+// finalCheck runs last in the transport prepare callback. No lookup of a
+// repository or external service may follow the protected clock sample.
+func (m *mandate) finalCheck(ctx context.Context, j clonejournal.Journal, state *clonejournal.State, c clonejournal.Creation, r clonejournal.Release, instruction message) error {
+	pair := r.Attempt != ""
+	checked, err := j.RecheckDispatch(ctx, state.Generation, pair)
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(checked.Creation, c) || checked.Release != r || !m.approvedAt(checked.Creation, checked.TimeFloor) ||
+		j.Pin.Approval != m.scope || j.Pin.Binding != c.Authorization.Binding {
+		return ErrTrust
+	}
+	if pair && (m.confirmed != c.Authorization || m.policy != r.Result.Policy || m.data != r.Result.Record ||
+		instruction.plan.Subject != r.Result || instruction.plan.Verification.Authorization != c.Authorization ||
+		instruction.plan.Operation != r.Attempt || instruction.plan.Scope != r.Scope ||
+		checked.TimeFloor >= instruction.plan.Expires || hash(instruction.raw) != r.Instruction) {
+		return ErrTrust
+	}
+	*state = checked
+	return ctx.Err()
+}
+
+type transferCount struct {
+	outergit.Transport
+	calls int
+}
+
+func (t *transferCount) CompareAndSwap(ctx context.Context, u outergit.Update, pack io.Reader) (outergit.LocalResult, error) {
+	t.calls++
+	return t.Transport.CompareAndSwap(ctx, u, pack)
+}
+
+func TestDispatchRequiresCurrentAuthority(t *testing.T) {
+	for _, fault := range []string{"expire-A1", "rollback-pair", "expire-pair"} {
+		t.Run(fault, func(t *testing.T) {
+			f := fixtureFor(t, "sha1", "sha256")
+			if p := f.publishUntil(t, fault); p.receipt != "" {
+				t.Fatal("unauthorized publication obtained a receipt")
+			}
+		})
 	}
 }
