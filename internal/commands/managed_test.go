@@ -26,7 +26,7 @@ func TestManagedStatusDiffCheckAndLogJSON(t *testing.T) {
 	status := runManagedJSON(t, "--store", root, "status", "--format", "json")
 	assertEnvelope(t, status, "status", cli.OutcomeOK, 0)
 	statusResult := decodeObject(t, status.Result)
-	assertExactKeys(t, statusResult, "mode", "accepted", "candidate_base", "staged", "unstaged", "replay")
+	assertExactKeys(t, statusResult, "mode", "accepted", "candidate_base", "staged", "unstaged", "replay", "upstream")
 	if statusResult["mode"] != "normal" || statusResult["replay"] != nil {
 		t.Fatalf("status = %#v", statusResult)
 	}

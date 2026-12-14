@@ -42,7 +42,11 @@ engram
 │   │   ├── add
 │   │   └── remove
 │   ├── harness
-│   └── show
+│   ├── show
+│   └── sync
+│       ├── grant
+│       ├── revoke
+│       └── show
 ├── status
 ├── diff
 ├── log
@@ -66,6 +70,7 @@ engram
 ├── doctor
 ├── pull
 ├── push
+├── sync
 └── version
 ```
 
@@ -76,7 +81,7 @@ Authority is intentionally centralized:
 | `init`, `clone` | Core snapshot/transition rules; Git annex §§2–4, §7, Appendix B |
 | `attach`, `detach` | Core §12; Git annex §6 |
 | `setup` | Core §11–12; Git annex §§3 and 6 for acquired attachments; skills and adapters annexes |
-| `config` | This CLI contract and the non-normative adapters annex |
+| `config` | This CLI contract and the non-normative adapters annex; `config sync` is this CLI contract only |
 | `status`, `diff`, `log` | Git annex §§3 and 5 |
 | `check` | Core §9; Git annex §§3 and 8 for managed forms |
 | `routines` | Routine declarations annex §§2–3 and §8 |
@@ -84,7 +89,7 @@ Authority is intentionally centralized:
 | `commit`, `revert` | Core §8; Git annex §4 and Appendix B |
 | `hooks` | Core §8 and Appendix C |
 | local Git guard | Git annex §5 |
-| `pull`, `push` | Git annex §7 and Appendix B |
+| `pull`, `push`, `sync` | Git annex §7 and Appendix B |
 | `doctor` | CLI integration checks; Git annex Appendix B for managed recovery |
 | `version` | This CLI contract |
 
@@ -126,7 +131,7 @@ description:
 | Work on the current draft | `add`, `fmt`, `new`, `mv`, `schema` |
 | Accept and undo changes | `commit`, `revert` |
 | Manage hooks and trust | `hooks` |
-| Synchronize repositories | `pull`, `push` |
+| Synchronize repositories | `pull`, `push`, `sync` |
 | Diagnose and inspect runtime | `doctor`, `version` |
 
 In human text mode, invoking `engram` without a command writes the same root
@@ -159,9 +164,10 @@ owner of an independent store.
 `--store PATH` selects that exact existing snapshot root. It is accepted by
 `status`, `diff`, `log`, `add`, discovery-based `check`, `routines`, `fmt`,
 `new`, `mv`, `schema list/show/copy`, `commit`, `revert`, `hooks`, `pull`,
-`push`, and `doctor` without a positional path. It is not accepted by `init`, `clone`,
-`attach`, `detach`, `setup`, `config`, `schema inventory`, `version`, explicit-path or
-snapshot-pair `check`, or positional-path `doctor`.
+`push`, `sync`, `config sync`, and `doctor` without a positional path. It is not
+accepted by `init`, `clone`, `attach`, `detach`, `setup`, the other `config`
+commands, `schema inventory`, `version`, explicit-path or snapshot-pair `check`,
+or positional-path `doctor`.
 
 Unless a command says otherwise, command paths are relative to the selected
 store. Logical paths in output are store-root-relative and use `/`. Host paths
@@ -175,11 +181,13 @@ successful text, not errors or JSON.
 
 ### 2.1 Network and authority boundary
 
-`clone`, `pull`, `push`, and declarative `setup` are the only built-in commands
-that initiate repository network access. Setup may clone a configured store
-only when its `.memory/<name>` destination is absent; it never fetches an
-existing store. Local inspection, editing, staging, attachment, acceptance,
-and recovery do not fetch or publish implicitly.
+`clone`, `pull`, `push`, `sync`, and declarative `setup` are the only built-in
+commands that initiate repository network access, plus `commit` when
+synchronization is requested with `--sync` or granted for the clone
+([§10.3](#103-sync)). Setup may clone a configured store only when its
+`.memory/<name>` destination is absent; it never fetches an existing store.
+Otherwise, local inspection, editing, staging, attachment, acceptance, and
+recovery do not fetch or publish implicitly.
 
 Repository-network Git never prompts and never waits without bound. `ssh`
 runs in batch mode, so a passphrase, password, or unknown host key fails the
@@ -195,7 +203,10 @@ response.
 Read, write, hook-execution, credential, fetch, and publication authority are
 separate. Selecting or attaching a store grants none of them. A trusted store
 hook is an external program with its own host authority; its authorization
-does not authorize synchronization. These boundaries follow
+does not authorize synchronization. A synchronization grant authorizes fetch
+and publication for one clone and one destination only; it lives in
+controller configuration, never in a store or its Git configuration, and it
+grants neither hook trust nor credentials. These boundaries follow
 [core §8.5](../spec/README.md#85-trust-and-executor-conformance) and
 [Git annex §7](../spec/annex-git.md#7-synchronizer-profile).
 
@@ -211,8 +222,8 @@ the environment:
 | `ENGRAM_HTTPS_TOKEN_ENV` | Name of the environment variable that holds the token. Unset or empty disables the grant. |
 | `ENGRAM_HTTPS_USERNAME` | Username sent with the token. Default `x-access-token`. |
 
-The grant applies to `clone`, setup acquisition, `pull`, and `push`, including
-their remote observations, and only when the selected URL is `https://`.
+The grant applies to `clone`, setup acquisition, `pull`, `push`, and `sync`,
+including their remote observations, and only when the selected URL is `https://`.
 `ssh://`, scp-form, and `file://` remotes behave exactly as without it. Git is
 offered the token only for the URL's exact scheme, host, and port, and HTTP
 redirects are refused while the grant is active, so the token never follows a
@@ -247,6 +258,23 @@ environment omits the variable that `ENGRAM_HTTPS_TOKEN_ENV` names, as it
 omits every `GIT_*` and `ENGRAM_*` variable. Like any environment secret, the
 token remains visible to same-user processes that can read the environment of
 engram and its Git children. Set it only for the invocations that need it.
+
+### 2.3 Operation lock
+
+Cooperating engram processes on one clone change it one at a time. `add`,
+`fmt` (except `--check` and `--dry-run`), `new`, `mv`, `commit`, and `revert`
+(except `--dry-run`), `pull`, `push`, `sync`, and `doctor --recover` hold an
+advisory operating-system lock on `<common-git-dir>/engram/sync/operation.lock`
+for their whole run. Linked worktrees of one repository share it. Read-only
+commands and dry runs never take it.
+
+A command waits up to 30 seconds for the lock; `sync --lock-timeout DURATION`
+sets another bound, at most `10m`, and `0s` tries once. When the wait ends, the
+command fails as a `concurrency` error with `reason: "lock-busy"`, and the
+message names the holder's process, host, command, and start time. The
+operating system releases the lock when its holder exits, so a crashed
+process never leaves it held; a leftover lock file is harmless. Durations use
+Go syntax, such as `500ms`, `30s`, or `2m`.
 
 ## 3. JSON protocol and exit status
 
@@ -290,6 +318,28 @@ command shape in §3.3. A common error normally uses result `{}` and exactly:
 ```json
 {"kind":"repository","message":"..."}
 ```
+
+An error may also carry an optional stable `reason` that refines its `kind`:
+
+```json
+{"kind":"concurrency","message":"...","reason":"lock-busy"}
+```
+
+`reason` is absent when no refinement applies. Its values are closed in
+protocol v1:
+
+| `reason` | `kind` | Meaning |
+|---|---|---|
+| `lock-busy` | `concurrency` | The clone's operation lock stayed held for the whole wait (§2.3) |
+| `retries-exhausted` | `concurrency` | The remote branch kept moving through every synchronization attempt |
+| `local-changed` | `concurrency` | The accepted branch changed outside synchronization while it ran |
+| `timeout` | `network` | A network step exceeded its time limit |
+| `auth` | `network` | The remote refused or could not obtain credentials |
+| `split-destination` | `repository` | The remote's fetch and publication locations differ |
+| `destination-changed` | `repository` | The remote no longer resolves to the granted or first-resolved destination |
+
+Clients must accept an absent `reason` for every kind and must not infer one
+from `message`.
 
 `message` is unstable human text. `kind` is stable:
 
@@ -491,7 +541,9 @@ flags do not change JSON shape.
 | `detach` | `project`, `store`, `memory_file` host paths; `changed` |
 | `setup` | `project`, nullable `config_file`, nullable `memory_dir`, `memory_file`, `entrypoint`, and `skills_dir` host paths; `harness`; `dry_run`; `changed`; ordered configured `attachments` with `name`, exact `url`, `store`, `action` (`clone`, `cloned`, `reuse`, `reused`, `rejected`), `validation_scope` (`current` or `history`), nullable validation for that scope, and root-to-tip `audits` only for `history`; ordered `files` with project-relative `path` and `action` (`created`, `updated`) |
 | `config.attachment.add`, `config.attachment.remove`, `config.harness`, `config.show` | `project` and `config_file` host paths; `changed`; `config` with integer `version`, optional `harness`, and ordered `attachments` containing exact `name` and `url` |
-| `status` | `mode` (`normal`, `pull-replay`), `accepted`, `candidate_base`, `staged`, `unstaged`, nullable `replay` |
+| `config.sync.grant`, `config.sync.revoke` | `changed` and nullable `grant` |
+| `config.sync.show` | nullable `grant`, `status` (`absent`, `active`, `destination-changed`, `split-destination`), nullable `detail` |
+| `status` | `mode` (`normal`, `pull-replay`), `accepted`, `candidate_base`, `staged`, `unstaged`, nullable `replay`, nullable `upstream` |
 | `diff` | `from`, `to` state selectors, logical `changes`, and `stat` with `added`, `modified`, `deleted` counts |
 | `log` | newest-first `commits` |
 | `add` | `changed` and the complete resulting `staged` changes |
@@ -503,13 +555,14 @@ flags do not change JSON shape.
 | `schema.inventory`, `schema.list` | `schemas` descriptions |
 | `schema.show` | one `schema` description and exact UTF-8 `content` |
 | `schema.copy` | `dry_run`, `changed`, inventory `schema`, destination logical `path` |
-| `commit` | `dry_run`, `created`, nullable `commit`, nullable definitive `changes`, nullable `validation` |
+| `commit` | `dry_run`, `created`, nullable `commit`, nullable definitive `changes`, nullable `validation`, nullable `sync` |
 | `revert` | commit-result members plus source ID `reverted` and ordered logical `conflicts` |
 | `hooks.list`, `hooks.trust` | selected `state`, `changed`, set `sha256`, set-level `trusted`, ordered `hooks` |
 | `hooks.revoke` | `changed` and ordered digest list `revoked_sets` |
 | `doctor` | `validation_scope` (`current` or `history`), ordered `checks`, plus `recovery` with `requested`, `needed`, `performed`, nullable `accepted` |
 | `pull` | `state`, `remote`, full `remote_ref`, `before`, `after`, `fetched`, `replayed`, `conflicts`, nullable `changes`, managed-store `validation`, nullable `candidate_validation`, root-to-tip `audits` |
 | `push` | `state`, `remote`, full `remote_ref`, `remote_observed`, nullable remote `before`, local `after`, `commits`, nullable `changed`, managed-store `validation`, root-to-tip `audits` |
+| `sync` | `state`, `remote`, full `remote_ref`, `attempts`, `before` and `after` Git states, nullable `remote_before` and `remote_after`, `fetched`, `replayed`, `published`, nullable `stop`, nullable managed-store `validation` |
 | `version` | `cli_version`, ordered `core_versions`, `annex_versions`, `git` capability object, `build` object |
 
 Nested objects are closed in protocol v1:
@@ -520,6 +573,18 @@ Nested objects are closed in protocol v1:
 - `status.replay` has Git states `original`, `private`, and `base` (`base.ref`
   is null), string `reason` (`conflict` or `rejected`), and ordered
   `conflicts` paths;
+- `status.upstream` has `remote`, full `remote_ref`, nullable `observed_tip`,
+  `observed_at`, and `integrated_at`, and nullable integer `ahead` and
+  `behind`;
+- a sync `grant` has host path `store`, full local `branch`, `remote`, full
+  `remote_ref`, exact `url`, integer `max_attempts`, and `granted_at`;
+- `commit.sync` has `trigger` (`flag` or `grant`), `outcome`, nullable sync
+  `result`, nullable `error` (the common error object), and nullable
+  recovery-bearing `mutation` (§3.2);
+- `sync.stop` has `cause`, ordered logical `paths` and `records`, nullable
+  `source` with `id`, `base`, and `message`, logical `changes`, nullable
+  `local_tip` and `remote_tip`, `replay` (`none`, `aborted`, `retained`),
+  ordered `next` command lines, and unstable `hint` text;
 - each `doctor` check has `name`, `class`, `status`, nullable `path`, and
   nullable `detail`; its `recovery` shape is defined in §11.1;
 - a `routines` description has the logical `path` of the routine directory,
@@ -814,6 +879,36 @@ errors; a malformed existing manifest is an integration error; a cooperating
 editor or changed captured input is a concurrency error; and a name/URL reuse
 conflict uses the `conflict` class.
 
+#### Synchronization grants
+
+```text
+engram config sync grant [REMOTE [BRANCH]] [--max-attempts N]
+engram config sync revoke
+engram config sync show
+```
+
+A grant authorizes `commit` to run `sync` after every commit it creates in
+this clone ([§10.3](#103-sync)). Unlike the other `config` commands, these
+operate on the selected store, accept `--store`, and edit no project file.
+Grants are stored in `sync-grants-v1.json` in the controller configuration
+directory, beside the hook trust registry, and never inside a repository.
+
+`grant` resolves `REMOTE` and `BRANCH` like `pull`, without network access,
+and records the clone's physical identity, its accepted branch, and the exact
+remote name, full remote ref, and URL. `--max-attempts` (1–10, default 3)
+becomes the bound for granted synchronization. A remote whose fetch and push
+locations differ cannot be granted. Granting the same destination again is an
+unchanged success; granting another one replaces the grant. `revoke` removes
+the clone's grant; a missing grant is an unchanged success.
+
+`show` reports the grant and whether it still applies: `active`,
+`destination-changed` when the remote configuration no longer resolves to the
+granted location, or `split-destination`. A grant that does not apply is
+never used; synchronization fails closed instead.
+
+A grant belongs to one checkout. A linked worktree, a fresh clone, or another
+directory moved to the same path has no grant until one is made for it.
+
 ## 5. Inspecting state
 
 ### 5.1 `status`
@@ -833,6 +928,14 @@ active pull replay, `mode` is `pull-replay` and `replay` identifies the
 original state, current private state, source base, immutable reason
 (`conflict` or `rejected`), and current ordered conflict paths. Otherwise
 `replay` is null.
+
+`upstream` compares the accepted branch with the last remote tip that `pull`,
+`push`, or `sync` observed for the branch's upstream, using local objects
+only. `ahead` and `behind` count commits; they are null when the observed tip
+is not available locally. `observed_at` is when the remote was last observed
+and `integrated_at` when its tip was last fully integrated. `upstream` is null
+when the branch has no upstream or the remote was never observed. Status does
+not contact the remote, so the counts are only as fresh as `observed_at`.
 
 `status` is local and read-only. Its accepted/draft distinction follows
 [Git annex §5](../spec/annex-git.md#5-working-drafts-staging-and-git-integration).
@@ -1097,8 +1200,8 @@ local schema governed by [core §6](../spec/README.md#6-types-and-schemas).
 ### 7.1 `commit`
 
 ```text
-engram commit -m MESSAGE [--dry-run]
-engram commit --dry-run
+engram commit -m MESSAGE [--sync|--no-sync]
+engram commit --dry-run [-m MESSAGE]
 ```
 
 Accepts the entire staged initial candidate through one managed transaction.
@@ -1121,7 +1224,20 @@ output while preserving unrelated draft bytes.
 
 An eligible index equal to accepted `HEAD` is a successful no-op even when the
 worktree has unstaged changes. An ineligible index is not a no-op. Validation
-rejection imports no hook output. Commit never fetches or pushes.
+rejection imports no hook output.
+
+Commit never fetches or pushes on its own authority. After it creates a
+commit, it runs [`sync`](#103-sync) when `--sync` is given or the clone has a
+synchronization grant ([§4.6](#46-config)), unless `--no-sync` is given.
+`--sync` uses the accepted branch's upstream, or the granted destination when
+one exists. The grant is read before preparation, so preparation hooks cannot
+change whether their own commit is synchronized. The commit is accepted
+whatever synchronization reports; `sync` in the result then reports it, and
+is null when synchronization did not run. A synchronization that does not
+complete with `ok` makes the commit's outcome `issues`, or `indeterminate`
+when publication cannot be established. A dry run, no-op, or rejection never
+synchronizes. An unreadable grant registry is never taken to mean "no grant":
+the commit is still accepted and `sync` reports the registry error.
 
 The transaction and recovery authority is
 [Git annex §4](../spec/annex-git.md#4-managed-transactions) and
@@ -1209,7 +1325,7 @@ and [Appendix B](../spec/annex-git.md#appendix-b--atomicity-and-recovery-profile
 ### 10.1 `pull`
 
 ```text
-engram pull [REMOTE [BRANCH]]
+engram pull [REMOTE [BRANCH]] [--if-stale DURATION]
 engram pull --continue
 engram pull --abort
 ```
@@ -1244,8 +1360,15 @@ branch and clean checkout. Both reject concurrent or unrelated changes rather
 than overwriting them. Plain `pull` and `engram commit` are rejected while a
 replay is active.
 
+With `--if-stale DURATION` (at most `168h`), pull first checks the clone's own
+record of the selected remote. If its tip was fully integrated within
+`DURATION`, pull performs no network access, audits the local accepted
+lineage, and returns `state: "fresh"` with `fetched: 0`. Otherwise it is an
+ordinary pull. A fresh result says only that this clone integrated the remote
+recently; it does not observe the remote.
+
 Complete states are `up-to-date`, `fast-forwarded`, `replayed`, `conflict`,
-`rejected`, and `aborted`. `before` is the original accepted state; `after` is
+`rejected`, `aborted`, and `fresh`. `before` is the original accepted state; `after` is
 the state currently named by `HEAD`, including a private replay branch.
 `fetched` counts distinct incoming lineage commits examined beyond the local
 lineage; `replayed` counts source changesets successfully processed. Candidate
@@ -1282,6 +1405,91 @@ pull authority does not imply it; HTTPS credentials follow
 [§2.2](#22-https-credentials). Remote updates follow
 [Git annex §7.3](../spec/annex-git.md#73-local-and-remote-updates).
 
+### 10.3 `sync`
+
+```text
+engram sync [REMOTE [BRANCH]] [--max-attempts N] [--keep-replay] [--lock-timeout DURATION]
+```
+
+Integrates the remote's accepted history and publishes the local one, as
+`pull` followed by `push`, repeating both while the remote moves. Remote and
+branch selection matches `pull`. Without arguments, a synchronization grant,
+when the clone has one, supplies and pins the destination and the attempt
+bound. Explicit arguments are the invocation's own authority and ignore the
+grant.
+
+Each attempt:
+
+1. resolves the destination, and requires it to equal the grant and the first
+   attempt's resolution. A remote whose fetch and push locations differ is a
+   `split-destination` error; a changed one is `destination-changed`;
+2. observes the remote tip; a tip equal to the local tip ends with
+   `up-to-date`;
+3. integrates exactly as `pull` does, with the same audit, replay, hooks, and
+   validation;
+4. audits the resulting local lineage from scratch and checks the destination
+   again; and
+5. publishes exactly as `push` does: a conditional fast-forward that never
+   forces, deletes, or rewrites. Once the branch has been seen, an absent
+   branch is not recreated.
+
+A remote that moved during integration or publication starts another attempt
+after a backoff of 200 ms doubling to 2 s, with ±25% jitter. `--max-attempts`
+(1–10) bounds attempts; the default is the grant's bound, otherwise 3. When
+every attempt is used, sync fails with `concurrency` and
+`reason: "retries-exhausted"`; anything integrated so far stays integrated and
+nothing unpublished is lost.
+
+| `state` | Status | Meaning |
+|---|---:|---|
+| `synced` | `0` | Something was integrated, published, or both; the remote names the local tip |
+| `up-to-date` | `0` | Nothing to integrate or publish |
+| `conflict` | `1` | Integration stopped on a content or history conflict; nothing was published |
+| `rejected` | `1` | Integration produced an invalid candidate, a lineage failed its audit, the remote refused the update, or the branch was deleted meanwhile; nothing was published |
+| `indeterminate` | `3` | Publication was dispatched and its effect cannot be established |
+
+`attempts` counts attempts made. `before` and `after` are the local accepted
+states; `remote_before` and `remote_after` are the first and last observed
+remote tips. `fetched` and `replayed` sum `pull`'s counts across attempts, and
+`published` counts commits the remote received.
+
+For `conflict` and `rejected`, `stop` explains the stop. `cause` is one of:
+
+| `cause` | Meaning |
+|---|---|
+| `content` | The same paths changed on both sides |
+| `candidate` | The replayed candidate failed preparation or validation |
+| `unrelated-history` | Local and remote share no accepted history |
+| `local-lineage`, `incoming-lineage` | The local or incoming accepted lineage failed its audit |
+| `remote-policy` | The remote refused the conditional update, for example through branch protection |
+| `remote-deleted` | The remote branch was deleted after sync observed it |
+
+`paths` are the conflicting logical paths and `records` the record paths among
+the source changes; `source` is the local commit being replayed, with its own
+subject line as `message`; `changes` are its logical changes; `local_tip` and
+`remote_tip` identify both sides; and `next` lists exact commands that
+continue from the reported state.
+
+By default a stopped replay is aborted through the `pull --abort` transition,
+so the clone returns to its exact pre-sync accepted state with a clean
+checkout, and `stop.replay` is `aborted`. The abort first verifies that the
+resolution draft is exactly the one it inspected; if anything changed
+meanwhile, nothing is discarded, the replay stays active, and `stop.replay`
+is `retained`. With `--keep-replay`, the replay is retained deliberately for
+resolution with `status`, `diff --staged`, `add`, and `pull --continue`,
+followed by another `sync`, or for `pull --abort`.
+
+Network failures are `network` errors with `reason` `auth` or `timeout` when
+those apply, and leave the clone as the failing step found it. If a failure
+follows an accepted-ref update, the error uses the recovery-bearing result of
+§3.2. Sync takes the operation lock (§2.3) for its whole run;
+`--lock-timeout` bounds the wait.
+
+Sync requires the same network, credential, and publication authority as
+`pull` and `push`; HTTPS credentials follow [§2.2](#22-https-credentials).
+The transitions are those of
+[Git annex §7](../spec/annex-git.md#7-synchronizer-profile) and Appendix B.
+
 ## 11. Advisory and runtime commands
 
 ### 11.1 `doctor`
@@ -1315,6 +1523,8 @@ for suspected logical paths:
 | `acquisition.state` | `required` | Clone state absent, live, recoverable, or inconsistent |
 | `recovery.state` | `required` | Managed locks and recovery records |
 | `replay.state` | `required` | Pull replay absent, active, or inconsistent |
+| `sync.grant` | `required` | Synchronization grant absent, active, or not applicable, with the last remote observation |
+| `sync.lock` | `required` | Operation lock free or held, with the holder |
 | `presentation.sparse` | `required` | Sparse presentation disabled |
 | `presentation.transforms` | `required` | Git config and attributes are byte-transparent |
 | `presentation.roundtrip` | `required` | Host path and file-byte round trip |
@@ -1324,7 +1534,11 @@ for suspected logical paths:
 
 Each check has `name`, `class`, `status` (`ok`, `warning`, `error`), nullable
 `path`, and nullable unstable `detail`. Required failures return `issues`;
-heuristic warnings and a coherent live operation remain `ok`.
+warnings and a coherent live operation remain `ok`. A grant that no longer
+matches the clone's remote configuration is a `sync.grant` warning, and an
+unreadable grant registry is an error. A held operation lock is `ok` and names
+its holder; a lock file whose holder has exited is free. `sync.grant` never
+shows the destination URL.
 
 `--recover` is an explicit, bounded local recovery request. It acts only on
 recognized CLI-owned state after proving that no live owner controls it. It
@@ -1352,8 +1566,9 @@ capability, and build information without discovering or modifying a store.
 ## 12. Deliberate omissions
 
 Version v1 has no schema profiles, public transaction handle, top-level changeset
-family, `engram git` family, individual-hook runner, `check --fix`, implicit
-synchronization during local commit, general destructive reset/checkout,
+family, `engram git` family, individual-hook runner, `check --fix`, synchronization
+that a store or repository configuration enables, force or deleting publication,
+general destructive reset/checkout,
 memory-serving API, required daemon/database/index, or wrappers for ordinary
 filesystem read/write/search. `status`, `diff --staged`, `check --staged`, and
 `commit` expose the candidate-and-acceptance flow without turning it into a

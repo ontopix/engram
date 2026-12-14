@@ -43,7 +43,7 @@ func TestDoctorCommandClosedJSONAndOutcome(t *testing.T) {
 	checks := result["checks"].([]any)
 	want := []string{
 		"repository.shape", "identity.binding", "guard.ownership", "initialization.state",
-		"acquisition.state", "recovery.state", "replay.state", "presentation.sparse",
+		"acquisition.state", "recovery.state", "replay.state", "sync.grant", "sync.lock", "presentation.sparse",
 		"presentation.transforms", "presentation.roundtrip", "cache.exclusion",
 	}
 	if len(checks) < len(want) {

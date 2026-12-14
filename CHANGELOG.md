@@ -1,5 +1,40 @@
 # Changelog
 
+## 1.0.0-rc.11 — 2026-12-14
+
+Clone synchronization. The store format, the core specification, and both
+annexes are unchanged; the CLI contract adds commands and optional members.
+
+- Added `engram sync [REMOTE [BRANCH]]`. It integrates the remote's accepted
+  history exactly as `pull` does and publishes exactly as `push` does, and
+  repeats both while the remote moves, up to `--max-attempts` (default 3, at
+  most 10) with a short jittered backoff. Publication stays a conditional
+  fast-forward; a remote branch deleted meanwhile is never recreated.
+- A conflict, or a result that fails validation, stops sync before anything is
+  published. By default the clone is restored exactly; `--keep-replay` keeps
+  the replay for resolution. The result's `stop` names the conflicting paths
+  and records, the local commit with its own subject, both tips, and the next
+  commands.
+- Added per-clone synchronization grants: `engram config sync grant`,
+  `revoke`, and `show`. A grant lives in the user configuration directory,
+  never in a store or its Git configuration, and binds one checkout to one
+  exact remote URL and branch. With a grant, `commit` synchronizes after every
+  commit it creates; `commit --sync` does so once without a grant and
+  `--no-sync` skips it once. The commit result gains a nullable `sync`
+  member, and the commit stays accepted whatever synchronization reports.
+- Commands that change a clone now hold one advisory operation lock per
+  clone. A second process waits up to 30 seconds (`sync --lock-timeout`), then
+  fails with `concurrency` and the new `error.reason` `lock-busy`, naming the
+  holder. Overlapping pulls on one clone no longer race.
+- Errors may carry an optional closed `reason`: `lock-busy`,
+  `retries-exhausted`, `local-changed`, `timeout`, `auth`,
+  `split-destination`, or `destination-changed`.
+- `status` gains a nullable `upstream` member with `ahead` and `behind` counts
+  against the last observed remote tip, without network access.
+- `pull --if-stale DURATION` returns `state: "fresh"` without network access
+  when the clone integrated the remote within `DURATION`.
+- `doctor` adds the required rows `sync.grant` and `sync.lock`.
+
 ## 1.0.0-rc.10 — 2026-12-14
 
 Hardening of pull, push, clone, and replay before clone synchronization. No

@@ -24,26 +24,32 @@ const modulePath = "github.com/ontopix/engram"
 //     is confined to the clone, declarative setup, pull, and push controllers
 //     (apart from command grammar and remote-selection metadata); and
 //   - those controllers can enter the command layer only through their named
-//     adapters. Doctor may inspect/reconcile exact recovery state, but does not
-//     get an unreviewed network entry point.
+//     adapters. Clone synchronization composes pull and push and enters the
+//     command layer only through its own adapter, which serves sync and the
+//     opt-in synchronization after commit. Doctor may inspect/reconcile exact
+//     recovery state, but does not get an unreviewed network entry point.
 func TestInterfaceGateRepositoryNetworkBoundary(t *testing.T) {
 	root := interfaceGateRepositoryRoot(t)
 	files := parseProductionFiles(t, filepath.Join(root, "internal"))
 
+	// Commit is network-capable only through explicit or granted
+	// synchronization after a successful acceptance.
 	wantNetworkCommands := map[CommandName]bool{
-		CommandClone: true,
-		CommandSetup: true,
-		CommandPull:  true,
-		CommandPush:  true,
+		CommandClone:  true,
+		CommandSetup:  true,
+		CommandPull:   true,
+		CommandPush:   true,
+		CommandSync:   true,
+		CommandCommit: true,
 	}
 	for _, golden := range protocolCommandGoldens {
 		_, network := wantNetworkCommands[golden.name]
-		if network != (golden.name == CommandClone || golden.name == CommandSetup || golden.name == CommandPull || golden.name == CommandPush) {
+		if network != (golden.name == CommandClone || golden.name == CommandSetup || golden.name == CommandPull || golden.name == CommandPush || golden.name == CommandSync || golden.name == CommandCommit) {
 			t.Fatalf("invalid network command classification for %q", golden.name)
 		}
 	}
-	if len(wantNetworkCommands) != 4 {
-		t.Fatalf("network command count = %d, want 4", len(wantNetworkCommands))
+	if len(wantNetworkCommands) != 6 {
+		t.Fatalf("network command count = %d, want 6", len(wantNetworkCommands))
 	}
 
 	networkVerbs := map[string]bool{
@@ -83,13 +89,20 @@ func TestInterfaceGateRepositoryNetworkBoundary(t *testing.T) {
 			"internal/commands/pull.go":   true,
 			"internal/commands/doctor.go": true,
 			"internal/doctor/recovery.go": true,
+			"internal/clonesync/sync.go":  true,
 		},
 		modulePath + "/internal/syncflow": {
-			"internal/commands/sync.go": true,
+			"internal/commands/sync.go":  true,
+			"internal/clonesync/sync.go": true,
+		},
+		modulePath + "/internal/clonesync": {
+			"internal/commands/clonesync.go": true,
 		},
 		modulePath + "/internal/remoteselect": {
-			"internal/pullflow/network.go": true,
-			"internal/syncflow/push.go":    true,
+			"internal/pullflow/network.go":   true,
+			"internal/syncflow/push.go":      true,
+			"internal/clonesync/sync.go":     true,
+			"internal/syncstate/upstream.go": true,
 		},
 	}
 	seenImports := make(map[string][]string)
@@ -115,9 +128,10 @@ func TestInterfaceGateRepositoryNetworkBoundary(t *testing.T) {
 	}
 	wantImports := map[string][]string{
 		modulePath + "/internal/acquire":      {"internal/commands/acquire.go", "internal/commands/setup.go", "internal/projectsetup/setup.go"},
-		modulePath + "/internal/pullflow":     {"internal/commands/pull.go", "internal/doctor/recovery.go"},
-		modulePath + "/internal/syncflow":     {"internal/commands/sync.go"},
-		modulePath + "/internal/remoteselect": {"internal/pullflow/network.go", "internal/syncflow/push.go"},
+		modulePath + "/internal/pullflow":     {"internal/commands/pull.go", "internal/doctor/recovery.go", "internal/clonesync/sync.go"},
+		modulePath + "/internal/syncflow":     {"internal/commands/sync.go", "internal/clonesync/sync.go"},
+		modulePath + "/internal/clonesync":    {"internal/commands/clonesync.go"},
+		modulePath + "/internal/remoteselect": {"internal/pullflow/network.go", "internal/syncflow/push.go", "internal/clonesync/sync.go", "internal/syncstate/upstream.go"},
 	}
 	for path, required := range wantImports {
 		for _, importer := range required {

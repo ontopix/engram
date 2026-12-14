@@ -6,7 +6,9 @@ import (
 
 	"github.com/ontopix/engram/internal/checker"
 	"github.com/ontopix/engram/internal/cli"
+	"github.com/ontopix/engram/internal/managedread"
 	"github.com/ontopix/engram/internal/syncflow"
+	"github.com/ontopix/engram/internal/syncstate"
 )
 
 // RegisterSync installs the network-facing synchronization commands whose
@@ -41,7 +43,32 @@ func runPush(ctx context.Context, invocation *cli.Invocation) cli.Result {
 	if err != nil {
 		return syncFailure(err, "push accepted lineage")
 	}
+	recordPushObservation(store, pushed)
 	return pushCommandResult(pushed)
+}
+
+// recordPushObservation keeps the advisory observation that status reads.
+// A completed push leaves the remote at the local tip; an observed remote tip
+// that was not published is recorded as observed only.
+func recordPushObservation(store *managedread.Store, pushed *syncflow.PushResult) {
+	if pushed == nil || pushed.URL == "" || !pushed.RemoteObserved {
+		return
+	}
+	repository := store.Repository()
+	update := syncstate.Update{
+		Key:    syncstate.Key{URL: pushed.URL, RemoteRef: pushed.RemoteRef},
+		Remote: pushed.Remote, Branch: repository.HeadRef,
+	}
+	switch pushed.State {
+	case syncflow.PushPushed, syncflow.PushUpToDate:
+		after := pushed.After
+		update.Tip, update.Integrated = &after, true
+	case syncflow.PushRejected:
+		update.Tip = pushed.Before
+	default:
+		return
+	}
+	_ = syncstate.Record(repository.CommonGitDir, update)
 }
 
 func pushCommandResult(pushed *syncflow.PushResult) cli.Result {

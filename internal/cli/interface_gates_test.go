@@ -31,6 +31,9 @@ var protocolCommandGoldens = []commandGolden{
 	{CommandConfigAttachmentRemove, []string{"config", "attachment", "remove"}, "engram config attachment remove NAME [--project PATH]", []string{"config", "attachment", "remove", "project-memory"}, StoreForbidden},
 	{CommandConfigHarness, []string{"config", "harness"}, "engram config harness HARNESS [--project PATH]", []string{"config", "harness", "codex"}, StoreForbidden},
 	{CommandConfigShow, []string{"config", "show"}, "engram config show [--project PATH]", []string{"config", "show"}, StoreForbidden},
+	{CommandConfigSyncGrant, []string{"config", "sync", "grant"}, "engram config sync grant [REMOTE [BRANCH]] [--max-attempts N]", []string{"config", "sync", "grant", "origin", "main", "--max-attempts", "3"}, StoreAllowed},
+	{CommandConfigSyncRevoke, []string{"config", "sync", "revoke"}, "engram config sync revoke", []string{"config", "sync", "revoke"}, StoreAllowed},
+	{CommandConfigSyncShow, []string{"config", "sync", "show"}, "engram config sync show", []string{"config", "sync", "show"}, StoreAllowed},
 	{CommandStatus, []string{"status"}, "engram status", []string{"status"}, StoreAllowed},
 	{CommandDiff, []string{"diff"}, "engram diff [REV-A [REV-B]] [--staged|--cached] [--stat|--name-only]\nengram diff --since REV [--stat|--name-only]", []string{"diff", "--since", "HEAD", "--name-only"}, StoreAllowed},
 	{CommandLog, []string{"log"}, "engram log [-n COUNT] [--oneline]", []string{"log", "-n", "1"}, StoreAllowed},
@@ -44,14 +47,15 @@ var protocolCommandGoldens = []commandGolden{
 	{CommandSchemaList, []string{"schema", "list"}, "engram schema list [--at PATH]", []string{"schema", "list"}, StoreAllowed},
 	{CommandSchemaShow, []string{"schema", "show"}, "engram schema show TYPE_REF [--at PATH]", []string{"schema", "show", "note@v1"}, StoreAllowed},
 	{CommandSchemaCopy, []string{"schema", "copy"}, "engram schema copy TYPE_REF [--to SCOPE] [--dry-run]", []string{"schema", "copy", "note@v1", "--dry-run"}, StoreAllowed},
-	{CommandCommit, []string{"commit"}, "engram commit -m MESSAGE [--dry-run]\nengram commit --dry-run", []string{"commit", "--dry-run"}, StoreAllowed},
+	{CommandCommit, []string{"commit"}, "engram commit -m MESSAGE [--sync|--no-sync]\nengram commit --dry-run [-m MESSAGE]", []string{"commit", "--dry-run"}, StoreAllowed},
 	{CommandRevert, []string{"revert"}, "engram revert COMMIT [-m MESSAGE] [--dry-run]", []string{"revert", "HEAD", "--dry-run"}, StoreAllowed},
 	{CommandHooksList, []string{"hooks", "list"}, "engram hooks list [--state accepted|working|staged]", []string{"hooks", "list"}, StoreAllowed},
 	{CommandHooksTrust, []string{"hooks", "trust"}, "engram hooks trust [--state accepted|working|staged]", []string{"hooks", "trust"}, StoreAllowed},
 	{CommandHooksRevoke, []string{"hooks", "revoke"}, "engram hooks revoke [HOOK...]", []string{"hooks", "revoke"}, StoreAllowed},
 	{CommandDoctor, []string{"doctor"}, "engram doctor [PATH] [--check-history] [--recover] [--format text|json]", []string{"doctor", "--check-history"}, StoreConditional},
-	{CommandPull, []string{"pull"}, "engram pull [REMOTE [BRANCH]]\nengram pull --continue\nengram pull --abort", []string{"pull", "--abort"}, StoreAllowed},
+	{CommandPull, []string{"pull"}, "engram pull [REMOTE [BRANCH]] [--if-stale DURATION]\nengram pull --continue\nengram pull --abort", []string{"pull", "--abort"}, StoreAllowed},
 	{CommandPush, []string{"push"}, "engram push [REMOTE [BRANCH]]", []string{"push"}, StoreAllowed},
+	{CommandSync, []string{"sync"}, "engram sync [REMOTE [BRANCH]] [--max-attempts N] [--keep-replay] [--lock-timeout DURATION]", []string{"sync", "origin", "main", "--max-attempts", "2", "--lock-timeout", "5s"}, StoreAllowed},
 	{CommandVersion, []string{"version"}, "engram version [--format text|json]", []string{"version"}, StoreForbidden},
 }
 
@@ -132,7 +136,7 @@ const rootHelpGolden = "Usage:\n" +
 	"  attach    Attach a store through a project memory manifest\n" +
 	"  detach    Detach a store from a project memory manifest\n" +
 	"  setup     Converge project memories and agent-harness integration\n" +
-	"  config    Inspect and edit declarative project setup\n\n" +
+	"  config    Inspect and edit project setup and synchronization grants\n\n" +
 	"Inspect state:\n" +
 	"  status    Show working draft and initial candidate status\n" +
 	"  diff      Show changes between store states\n" +
@@ -152,7 +156,8 @@ const rootHelpGolden = "Usage:\n" +
 	"  hooks     Inspect and manage preparation-hook trust\n\n" +
 	"Synchronize repositories:\n" +
 	"  pull      Synchronize accepted history from a remote\n" +
-	"  push      Publish accepted history to a remote\n\n" +
+	"  push      Publish accepted history to a remote\n" +
+	"  sync      Integrate remote history and publish local history\n\n" +
 	"Diagnose and inspect runtime:\n" +
 	"  doctor    Diagnose integration and recovery state\n" +
 	"  version   Show CLI and specification compatibility\n\n" +
@@ -184,7 +189,8 @@ const configHelpGolden = "Usage:\n  engram config COMMAND [ARGS]\n\n" +
 	"Commands:\n" +
 	"  attachment  Manage declared memory repositories\n" +
 	"  harness     Set the default project harness\n" +
-	"  show        Show declarative project setup\n\n" +
+	"  show        Show declarative project setup\n" +
+	"  sync        Manage this clone's synchronization grant\n\n" +
 	"Run 'engram config COMMAND --help' for more information on a command.\n"
 
 const configAttachmentHelpGolden = "Usage:\n  engram config attachment COMMAND [ARGS]\n\n" +

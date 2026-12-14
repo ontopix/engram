@@ -26,6 +26,10 @@ type Pusher struct {
 	// NetworkTimeout bounds each network Git step; zero selects
 	// networkgit.DefaultStepTimeout.
 	NetworkTimeout time.Duration
+	// RequireRemote rejects publication when the remote branch is absent
+	// instead of creating it. Synchronization sets it once it has seen the
+	// branch, so a branch deleted meanwhile is never silently recreated.
+	RequireRemote bool
 
 	// afterObserve is a deterministic race/cancellation seam. Production
 	// pushers leave it nil. The operation rechecks cancellation after it runs.
@@ -43,6 +47,57 @@ func NewPusher() *Pusher { return &Pusher{} }
 // Push is the convenient one-shot form of NewPusher().Push.
 func Push(ctx context.Context, store *managedread.Store, remote, branch string) (*PushResult, error) {
 	return NewPusher().Push(ctx, store, remote, branch)
+}
+
+// Observe reads the exact tip of the selected remote branch without fetching
+// or publishing anything. It returns nil when the branch is absent. Remote and
+// branch selection matches Push.
+func (p *Pusher) Observe(ctx context.Context, store *managedread.Store, remote, branch string) (*Observation, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, typed(ErrorCancelled, "observe remote ref", err)
+	}
+	if store == nil || store.Repository() == nil {
+		return nil, typed(ErrorRepository, "select managed store", errors.New("nil managed store"))
+	}
+	arguments, err := selectionArguments(remote, branch)
+	if err != nil {
+		return nil, err
+	}
+	repository, err := captureRepository(ctx, store.Repository())
+	if err != nil {
+		return nil, err
+	}
+	selection, err := remoteselect.Select(ctx, repository.Root, repository.HeadRef, arguments, remoteselect.Push)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, typed(ErrorCancelled, "select remote branch", ctx.Err())
+		}
+		return nil, typed(ErrorRepository, "select remote branch", err)
+	}
+	credential, err := p.credential(selection.URL)
+	if err != nil {
+		return nil, err
+	}
+	git, err := p.gitPath()
+	if err != nil {
+		return nil, typed(ErrorCapability, "locate git", err)
+	}
+	if err := p.rejectURLRewrites(ctx, git, repository.Root); err != nil {
+		return nil, err
+	}
+	private, err := networkgit.New(repository.CommonGitDir, repository.Format)
+	if err != nil {
+		return nil, typed(ErrorCapability, "create private network context", err)
+	}
+	defer private.Close()
+	tip, err := p.observe(ctx, git, private.Root(), repository.Format, selection, credential)
+	if err != nil {
+		return nil, err
+	}
+	return &Observation{Remote: selection.Remote, RemoteRef: selection.RemoteRef, URL: selection.URL, Tip: cloneString(tip)}, nil
 }
 
 // Push completely audits the local accepted lineage before its first network
@@ -90,7 +145,7 @@ func (p *Pusher) Push(ctx context.Context, store *managedread.Store, remote, bra
 		return nil, err
 	}
 	if audit.Validation.Status != checker.StatusComplete || audit.Validation.HasErrors() {
-		result.State = PushRejected
+		result.State, result.Cause = PushRejected, RejectLocalLineage
 		result.Changed = boolPointer(false)
 		return result, nil
 	}
@@ -120,9 +175,14 @@ func (p *Pusher) Push(ctx context.Context, store *managedread.Store, remote, bra
 	result.RemoteObserved = true
 	result.Before = cloneString(before)
 
+	if before == nil && p != nil && p.RequireRemote {
+		result.State, result.Cause = PushRejected, RejectRemoteAbsent
+		result.Changed = boolPointer(false)
+		return result, nil
+	}
 	ahead, found := commitsAfter(audit, before)
 	if before != nil && !found {
-		result.State = PushRejected
+		result.State, result.Cause = PushRejected, RejectRemoteDiverged
 		result.Changed = boolPointer(false)
 		return result, nil
 	}
@@ -167,7 +227,7 @@ func (p *Pusher) Push(ctx context.Context, store *managedread.Store, remote, bra
 		return nil, casFailure(report.summary)
 	}
 	if report.rejected {
-		result.State = PushRejected
+		result.State, result.Cause = PushRejected, RejectRemotePolicy
 		result.Changed = boolPointer(false)
 		return result, nil
 	}
@@ -352,6 +412,7 @@ func resultFromAudit(selection remoteselect.Selection, audit *managedread.Accept
 	return &PushResult{
 		Remote:     selection.Remote,
 		RemoteRef:  selection.RemoteRef,
+		URL:        selection.URL,
 		After:      audit.Tip,
 		Validation: cloneValidation(audit.Validation),
 		Audits:     cloneAudits(audit.Audits),

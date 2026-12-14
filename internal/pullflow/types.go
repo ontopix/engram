@@ -15,6 +15,7 @@ import (
 	"github.com/ontopix/engram/internal/managedread"
 	"github.com/ontopix/engram/internal/managedwrite"
 	"github.com/ontopix/engram/internal/rendezvous"
+	"github.com/ontopix/engram/internal/treeimage"
 )
 
 type State string
@@ -26,6 +27,9 @@ const (
 	Conflict      State = "conflict"
 	Rejected      State = "rejected"
 	Aborted       State = "aborted"
+	// Fresh: pull --if-stale found a recent integration of the selected
+	// remote branch and did not contact the remote.
+	Fresh State = "fresh"
 )
 
 // Result is the closed pull result from CLI contract section 10.1.
@@ -42,7 +46,29 @@ type Result struct {
 	Validation          checker.Result             `json:"validation"`
 	CandidateValidation *checker.Result            `json:"candidate_validation"`
 	Audits              []managedread.HistoryAudit `json:"audits"`
+
+	// RemoteTip is the exact incoming tip this pull observed and audited, or
+	// empty when the remote branch was absent or never observed. Cause says
+	// why a conflict or rejection stopped the pull. Neither is part of the
+	// pull protocol result; synchronization adapters use them.
+	RemoteTip string `json:"-"`
+	Cause     Cause  `json:"-"`
+	// URL is the exact selected remote location; it is not part of the
+	// protocol result.
+	URL string `json:"-"`
 }
+
+// Cause is the closed reason a pull stopped with a conflict or rejection.
+type Cause string
+
+const (
+	CauseNone            Cause = ""
+	CauseContent         Cause = "content"
+	CauseUnrelated       Cause = "unrelated-history"
+	CauseLocalLineage    Cause = "local-lineage"
+	CauseIncomingLineage Cause = "incoming-lineage"
+	CauseCandidate       Cause = "candidate"
+)
 
 type ErrorKind string
 
@@ -62,6 +88,12 @@ const (
 )
 
 var (
+	// ErrRemoteMoved identifies a remote branch that changed between the
+	// fetch and its confirming observation. Nothing local changed; a caller
+	// may observe and fetch again.
+	ErrRemoteMoved = errors.New("remote ref changed while it was fetched")
+	// ErrRemoteAbsent identifies a selected remote branch observed absent.
+	ErrRemoteAbsent     = errors.New("selected remote branch is absent")
 	ErrActiveReplay     = errors.New("a pull replay is already active")
 	ErrNoActiveReplay   = errors.New("no pull replay is active")
 	ErrUnrelated        = errors.New("unrelated local changes prevent synchronization")
@@ -227,6 +259,11 @@ type Puller struct {
 
 	run commandRunner
 	mu  sync.Mutex
+
+	// abortDraft is the staged image an automatic abort may discard. It is
+	// set only while abortLocked holds mu and the transition rechecks it under
+	// the rendezvous locks.
+	abortDraft treeimage.Image
 }
 
 type commandRunner func(context.Context, string, string, []string, []byte, ...string) commandResult

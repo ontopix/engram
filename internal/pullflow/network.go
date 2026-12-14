@@ -22,6 +22,23 @@ func (p *Puller) gitPath() (string, error) {
 	return exec.LookPath("git")
 }
 
+// Destination resolves the remote location pull would use, without network
+// access. Remote and branch follow Pull.
+func Destination(ctx context.Context, store *managedread.Store, remote, branch string) (name, remoteRef, url string, err error) {
+	if store == nil || store.Repository() == nil {
+		return "", "", "", typed(ErrorRepository, "select managed store", errors.New("nil managed store"))
+	}
+	repository, err := recapture(ctx, store.Repository())
+	if err != nil {
+		return "", "", "", err
+	}
+	selection, err := selectRemote(ctx, repository, remote, branch)
+	if err != nil {
+		return "", "", "", err
+	}
+	return selection.Remote, selection.RemoteRef, selection.URL, nil
+}
+
 func selectRemote(ctx context.Context, repository *gitraw.Repository, remote, branch string) (remoteselect.Selection, error) {
 	arguments := make([]string, 0, 2)
 	if remote == "" {
@@ -74,7 +91,7 @@ func (p *Puller) acquireTip(ctx context.Context, git string, repository *gitraw.
 		return gitraw.OID{}, err
 	}
 	if before == nil {
-		return gitraw.OID{}, typed(ErrorNetwork, "observe incoming branch", errors.New("selected remote branch is absent"))
+		return gitraw.OID{}, typed(ErrorNetwork, "observe incoming branch", ErrRemoteAbsent)
 	}
 	fetched := p.network(ctx, git, private.Root(), credential,
 		"fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", selection.URL, selection.RemoteRef)
@@ -99,7 +116,7 @@ func (p *Puller) acquireTip(ctx context.Context, git string, repository *gitraw.
 		return gitraw.OID{}, err
 	}
 	if after == nil || *after != *before {
-		return gitraw.OID{}, typed(ErrorConcurrency, "stabilize incoming branch", errors.New("remote ref changed while it was fetched"))
+		return gitraw.OID{}, typed(ErrorConcurrency, "stabilize incoming branch", ErrRemoteMoved)
 	}
 	oid, err := gitraw.ParseOID(repository.Format, *before)
 	if err != nil {

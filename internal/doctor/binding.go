@@ -113,7 +113,7 @@ func (request RecoveryRequest) Revalidate(ctx context.Context) error {
 	if request.proof == nil || request.Target == "" || request.Binding != request.proof.approval.binding || !validRecoveryBinding(request.Binding) {
 		return fail(FailureOperational, "revalidate doctor recovery approval", errors.New("recovery request lacks an authentic closed approval"))
 	}
-	current, err := inspectOnce(ctx, request.Target, true, request.proof.scope)
+	current, err := inspectOnce(ctx, request.Target, true, request.proof.scope, nil)
 	if err != nil {
 		return err
 	}

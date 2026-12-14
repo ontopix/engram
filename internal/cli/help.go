@@ -81,6 +81,9 @@ func nestedGroupSummary(group, name string) string {
 	if group == "config" && name == "attachment" {
 		return "Manage declared memory repositories"
 	}
+	if group == "config" && name == "sync" {
+		return "Manage this clone's synchronization grant"
+	}
 	return "Manage " + name
 }
 

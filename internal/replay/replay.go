@@ -89,6 +89,10 @@ func Apply(original, next, current Files) Result {
 	}
 }
 
+// Diff returns the complete changeset from base to candidate in UTF-8 byte
+// order of path.
+func Diff(base, candidate Files) []changeset.Change { return diff(base, candidate) }
+
 func diff(base, candidate Files) []changeset.Change {
 	paths := make(map[string]struct{}, len(base)+len(candidate))
 	for name := range base {
