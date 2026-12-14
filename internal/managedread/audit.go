@@ -35,10 +35,9 @@ type AcceptedAudit struct {
 
 // AuditAccepted inspects the complete locally available accepted lineage. It
 // never fetches. Missing required objects are returned as capability errors by
-// gitraw; E601/E602 causal boundaries remain complete managed results. A
-// handle may reuse the immutable lineage analysis only for the exact accepted
-// tip and normative rule-set identity; mutable presentation inputs are always
-// observed and rechecked for the current call.
+// gitraw; E601/E602 causal boundaries remain complete managed results. Even
+// at an unchanged tip, objects may have disappeared since the previous call.
+// Every operation therefore reads its own lineage and presentation inputs.
 func (s *Store) AuditAccepted(ctx context.Context) (result *AcceptedAudit, err error) {
 	repository, err := s.observeRepository(ctx)
 	if err != nil {
@@ -55,7 +54,7 @@ func (s *Store) AuditAccepted(ctx context.Context) (result *AcceptedAudit, err e
 		}
 	}()
 	operationStore := s.atRepository(repository)
-	result, err = operationStore.cachedAcceptedAudit(ctx)
+	result, err = operationStore.auditAccepted(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -83,6 +82,7 @@ func (s *Store) auditAccepted(ctx context.Context) (*AcceptedAudit, error) {
 			Target: checker.TargetManagedStore,
 			Status: checker.StatusComplete,
 		},
+		Audits:    make([]HistoryAudit, 0, len(raw.Commits)),
 		Raw:       raw,
 		Snapshots: make(map[string]*checker.Snapshot),
 	}
