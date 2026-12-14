@@ -81,8 +81,8 @@ func (e Envelope) size() (int, error) {
 	return n, nil
 }
 
-// Check the physical publication units even before interpreting signed fields.
-// The wire verifier owns all semantic checks, including supersession/rotation.
+// Check the complete publication units before ordinary verification. On
+// reception a restrictive verifier may already have stopped use (§5).
 func checkLine(line []Entry) error {
 	if len(line) > maxCommits {
 		return ErrLimit
@@ -175,16 +175,33 @@ func (s objectSet) build(format gitraw.ObjectFormat, parent string, e Envelope) 
 	return commit.String(), err
 }
 
-// walk reads exact raw objects, never Git revision syntax. stop is the
-// previously verified parent when checking an isolated outgoing increment.
+// walk is the pure local construction path. stop is the previously verified
+// parent when checking an isolated outgoing increment.
 func (s objectSet) walk(ctx context.Context, format gitraw.ObjectFormat, tip, stop string) ([]Entry, error) {
+	path, err := s.ancestry(ctx, format, tip, stop)
+	if err != nil {
+		return nil, err
+	}
+	return s.entries(ctx, path, nil)
+}
+
+type link struct {
+	ID, parent string
+	tree       gitraw.OID
+}
+
+// ancestry requires a bounded, identity-checked object stream and a complete
+// unambiguous raw parent path to the root (or local stop). A missing or
+// unparseable commit, cycle, merge or exhausted budget precludes that proof.
+// A bad tree or noncanonical author does not obscure a parseable parent.
+func (s objectSet) ancestry(ctx context.Context, format gitraw.ObjectFormat, tip, stop string) ([]link, error) {
 	seen := make(map[string]bool)
-	var line []Entry
+	var path []link
 	for tip != stop {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if len(line) >= maxCommits {
+		if len(path) >= maxCommits {
 			return nil, ErrLimit
 		}
 		obj := s[tip]
@@ -200,21 +217,65 @@ func (s objectSet) walk(ctx context.Context, format gitraw.ObjectFormat, tip, st
 		if len(commit.Parents) == 1 {
 			parent = commit.Parents[0].String()
 		}
-		if !bytes.Equal(obj.Data, commitBytes(commit.Tree.String(), parent)) {
+		path = append(path, link{tip, parent, commit.Tree})
+		tip = parent
+	}
+	if len(path) == 0 {
+		return nil, ErrInvalid
+	}
+	slices.Reverse(path)
+	return path, nil
+}
+
+func (s objectSet) entries(ctx context.Context, path []link, step Step) ([]Entry, error) {
+	seen := make(map[string]bool)
+	line := make([]Entry, 0, len(path))
+	remaining := maxBytes
+	for _, l := range path {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if !bytes.Equal(s[l.ID].Data, commitBytes(l.tree.String(), l.parent)) {
 			return nil, ErrInvalid
 		}
-		e, err := s.envelope(commit.Tree, seen)
+		seen[l.ID] = true
+		e, err := s.envelope(l.tree, seen)
 		if err != nil {
 			return nil, err
 		}
-		line = append(line, Entry{ID: tip, Parent: parent, Envelope: e})
-		tip = parent
+		n, err := e.size()
+		if err != nil {
+			return nil, err
+		}
+		if n > remaining {
+			return nil, ErrLimit
+		}
+		remaining -= n
+		entry := Entry{ID: l.ID, Parent: l.parent, Envelope: e}
+		if step != nil {
+			if err := step(ctx, entry.detached()); err != nil {
+				return nil, failure(ctx, ErrRestriction)
+			}
+		}
+		line = append(line, entry)
 	}
-	if len(line) == 0 || len(seen) != len(s) {
+	if len(seen) != len(s) {
 		return nil, ErrInvalid
 	}
-	slices.Reverse(line)
 	return line, nil
+}
+
+// Keep callback mutations out of subsequent entries, even for deduplicated
+// Git blobs, and out of the side-effect-free full verifier.
+func (e Entry) detached() Entry {
+	e.Record = bytes.Clone(e.Record)
+	e.Signature = bytes.Clone(e.Signature)
+	files := make(map[string][]byte, len(e.Payloads))
+	for name, data := range e.Payloads {
+		files[name] = bytes.Clone(data)
+	}
+	e.Payloads = files
+	return e
 }
 
 func (s objectSet) envelope(root gitraw.OID, seen map[string]bool) (Envelope, error) {
@@ -265,6 +326,5 @@ func (s objectSet) envelope(root gitraw.OID, seen map[string]bool) (Envelope, er
 			return Envelope{}, ErrInvalid
 		}
 	}
-	_, err = e.size()
-	return e, err
+	return e, nil
 }

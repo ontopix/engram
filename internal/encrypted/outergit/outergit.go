@@ -27,6 +27,7 @@ const (
 	ErrUnavailable Failure = "outer Git capability unavailable"
 	ErrChanged     Failure = "outer destination or ancestry changed"
 	ErrUnverified  Failure = "outer verification failed"
+	ErrRestriction Failure = "outer restriction verification or persistence failed"
 	ErrBlocked     Failure = "outer dispatch blocked"
 	ErrUncertain   Failure = "outer publication unconfirmed"
 )
@@ -122,15 +123,43 @@ type Client struct {
 // BEFORE returning success. Never clear those markers on a transport error.
 type Prepare func(context.Context, Update) error
 
-// Observe checks inclusion of the exact retained outer ID and returns the
-// stabilized tip. This only establishes continuity on the observed line.
+// BeginReceive starts a fresh controller verifier for one received line.
+// The bound ref was stabilized and the exact retained Git ID is on its
+// single-parent path. The controller must also check its protected binding
+// and the signed record links through that floor before recording any hold.
+type BeginReceive func(ctx context.Context, binding Binding, floor string) (Step, error)
+
+// Step receives each framed entry once, from root toward tip, including the
+// floor. It must check wire semantics and administrator signatures itself,
+// persist only authenticated restrictions synchronously, and stop on error.
+// Unverified intervening data permits a hold only. No step may advance a
+// checkpoint, grant permission or report a successful observation.
+type Step func(context.Context, Entry) error
+
+// Receive is the controller's restrictive observation path (§5). Earlier
+// holds survive all later failures, including final verification or a moving
+// tip. Local construction, publication and its exact read-back never use this
+// channel. A proposed child cannot stand in for the retained floor.
+func (c Client) Receive(ctx context.Context, floor string, begin BeginReceive) (string, error) {
+	if begin == nil {
+		return "", ErrInvalid
+	}
+	return c.observe(ctx, floor, begin)
+}
+
+// Observe is the side-effect-free lab observation. Controllers that must
+// retain restrictive evidence use Receive with the real retained floor.
 func (c Client) Observe(ctx context.Context, floor string) (string, error) {
+	return c.observe(ctx, floor, nil)
+}
+
+func (c Client) observe(ctx context.Context, floor string, begin BeginReceive) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
 	if !c.valid() || !validID(c.Format, floor) {
 		return "", ErrInvalid
 	}
-	base, err := c.read(ctx, floor, false)
+	base, err := c.read(ctx, floor, false, begin)
 	if err != nil {
 		return "", err
 	}
@@ -179,7 +208,7 @@ func (c Client) publish(ctx context.Context, expected string, prepare Prepare, n
 		}
 	} else {
 		var err error
-		base, err = c.read(ctx, expected, true)
+		base, err = c.read(ctx, expected, true, nil)
 		if err != nil {
 			return evidence, err
 		}
@@ -214,7 +243,7 @@ func (c Client) publish(ctx context.Context, expected string, prepare Prepare, n
 	if err != nil || ctx.Err() != nil || !evidence.Local.Closed || !evidence.Local.CASAttempted {
 		return evidence, failureAfterDispatch(ctx)
 	}
-	if _, err := c.read(ctx, u.Tip, true); err != nil {
+	if _, err := c.read(ctx, u.Tip, true, nil); err != nil {
 		return evidence, failureAfterDispatch(ctx)
 	}
 	evidence.ExactReadback = true
@@ -296,7 +325,7 @@ type history struct {
 	objects objectSet
 }
 
-func (c Client) read(ctx context.Context, floor string, exact bool) (history, error) {
+func (c Client) read(ctx context.Context, floor string, exact bool, begin BeginReceive) (history, error) {
 	tip, err := c.advertise(ctx)
 	if err != nil {
 		return history{}, err
@@ -310,25 +339,42 @@ func (c Client) read(ctx context.Context, floor string, exact bool) (history, er
 	}
 	closeStream := sync.OnceValue(stream.Close)
 	stop := context.AfterFunc(ctx, func() { _ = closeStream() })
-	objects, err := readObjects(ctx, c.Format, stream)
+	objects, batchErr := readFrames(ctx, c.Format, stream)
 	stop()
 	closeErr := closeStream()
-	if err != nil {
-		return history{}, err
+	if batchErr != nil && (begin == nil || objects == nil) {
+		return history{}, batchErr
 	}
 	if closeErr != nil {
 		return history{}, failure(ctx, ErrUnavailable)
 	}
-	line, err := objects.walk(ctx, c.Format, tip, "")
+	path, err := objects.ancestry(ctx, c.Format, tip, "")
 	if err != nil {
 		return history{}, err
 	}
 	included := false
-	for _, e := range line {
+	for _, e := range path {
 		included = included || e.ID == floor
 	}
 	if !included {
 		return history{}, ErrChanged
+	}
+	var step Step
+	if begin != nil {
+		if err := c.compare(ctx, tip); err != nil {
+			return history{}, err
+		}
+		step, err = begin(ctx, c.Binding, floor)
+		if err != nil || step == nil {
+			return history{}, failure(ctx, ErrRestriction)
+		}
+	}
+	line, err := objects.entries(ctx, path, step)
+	if err != nil {
+		return history{}, err
+	}
+	if batchErr != nil {
+		return history{}, batchErr
 	}
 	if err := c.verify(ctx, line); err != nil {
 		return history{}, err

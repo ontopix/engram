@@ -212,23 +212,29 @@ func data(parent, label string) Envelope {
 }
 
 func verifyFixture(ctx context.Context, _ Binding, line []Entry) error {
-	for i, e := range line {
-		key := syntheticSigner(e.Kind).Public().(ed25519.PublicKey)
-		if !ed25519.Verify(key, e.Record, e.Signature) ||
-			!bytes.HasPrefix(e.Record, []byte(fmt.Sprintf("synthetic %s %s ", e.Kind, e.Parent))) {
-			return errPrivate
+	var previous Entry
+	for _, e := range line {
+		if err := verifyFixtureEntry(previous, e); err != nil {
+			return err
 		}
-		if e.Kind == Authorize {
-			continue
-		}
-		if !bytes.Equal(e.Record, signed(e.Kind, e.Parent, e.Payloads).Record) {
-			return errPrivate
-		}
-		if e.Kind == Policy && !bytes.Equal(line[i-1].Record, signed(Authorize, line[i-1].Parent, e.Payloads).Record) {
-			return errPrivate
-		}
+		previous = e
 	}
 	return ctx.Err()
+}
+
+func verifyFixtureEntry(previous, e Entry) error {
+	key := syntheticSigner(e.Kind).Public().(ed25519.PublicKey)
+	if previous.ID != e.Parent || !ed25519.Verify(key, e.Record, e.Signature) ||
+		!bytes.HasPrefix(e.Record, []byte(fmt.Sprintf("synthetic %s %s ", e.Kind, e.Parent))) {
+		return errPrivate
+	}
+	if e.Kind != Authorize && !bytes.Equal(e.Record, signed(e.Kind, e.Parent, e.Payloads).Record) {
+		return errPrivate
+	}
+	if e.Kind == Policy && !bytes.Equal(previous.Record, signed(Authorize, previous.Parent, e.Payloads).Record) {
+		return errPrivate
+	}
+	return nil
 }
 
 func allow(ctx context.Context, _ Update) error { return ctx.Err() }

@@ -29,6 +29,19 @@ const (
 type objectSet map[string]gitraw.Object
 
 func (s objectSet) put(format gitraw.ObjectFormat, kind gitraw.ObjectType, data []byte) (gitraw.OID, error) {
+	oid, err := objectID(format, kind, data)
+	if err != nil {
+		return gitraw.OID{}, err
+	}
+	id := oid.String()
+	if old, ok := s[id]; ok && (old.Type != kind || !bytes.Equal(old.Data, data)) {
+		return gitraw.OID{}, ErrInvalid
+	}
+	s[id] = gitraw.Object{OID: oid, Type: kind, Data: data}
+	return oid, nil
+}
+
+func objectID(format gitraw.ObjectFormat, kind gitraw.ObjectType, data []byte) (gitraw.OID, error) {
 	var h hash.Hash
 	switch format {
 	case gitraw.SHA1:
@@ -45,16 +58,25 @@ func (s objectSet) put(format gitraw.ObjectFormat, kind gitraw.ObjectType, data 
 	if err != nil || strings.Trim(id, "0") == "" {
 		return gitraw.OID{}, ErrInvalid
 	}
-	if old, ok := s[id]; ok && (old.Type != kind || !bytes.Equal(old.Data, data)) {
-		return gitraw.OID{}, ErrInvalid
-	}
-	s[id] = gitraw.Object{OID: oid, Type: kind, Data: data}
 	return oid, nil
 }
 
 func readObjects(ctx context.Context, format gitraw.ObjectFormat, src io.Reader) (objectSet, error) {
+	s, err := readFrames(ctx, format, src)
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// Only a fully framed batch can supply evidence. A hash mismatch poisons
+// the whole batch for acceptance. Keep the claimed ID unavailable, including
+// for parent traversal, but finish checking independent frames so a corrupt
+// suffix tree or blob cannot hide a provable administrative prefix.
+func readFrames(ctx context.Context, format gitraw.ObjectFormat, src io.Reader) (objectSet, error) {
 	r := bufio.NewReaderSize(io.LimitReader(src, maxFrames+1), 128)
 	s := make(objectSet)
+	var batchErr error
 	remaining := maxBytes
 	for {
 		if err := ctx.Err(); err != nil {
@@ -62,7 +84,7 @@ func readObjects(ctx context.Context, format gitraw.ObjectFormat, src io.Reader)
 		}
 		line, err := r.ReadSlice('\n')
 		if err == io.EOF && len(line) == 0 {
-			return s, nil
+			return s, batchErr
 		}
 		if err != nil || len(line) >= 128 {
 			return nil, failure(ctx, ErrInvalid)
@@ -101,9 +123,12 @@ func readObjects(ctx context.Context, format gitraw.ObjectFormat, src io.Reader)
 		if end, err := r.ReadByte(); err != nil || end != '\n' {
 			return nil, failure(ctx, ErrInvalid)
 		}
-		oid, err := s.put(format, gitraw.ObjectType(kind), data)
+		oid, err := objectID(format, gitraw.ObjectType(kind), data)
 		if err != nil || oid.String() != id {
-			return nil, ErrInvalid
+			s[id] = gitraw.Object{}
+			batchErr = ErrInvalid
+			continue
 		}
+		s[id] = gitraw.Object{OID: oid, Type: gitraw.ObjectType(kind), Data: data}
 	}
 }
