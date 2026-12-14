@@ -92,6 +92,19 @@ in memory to the native genesis vector and checks an invalid intermediate
 transition under the same freeze. The journal package separately covers
 intervening data, rejected rescans and acceptance of a verified successor.
 
+## E5 restricted custody
+
+The [custody experiment](custody_test.go) clears the ordinary identities,
+advances the synthetic clock past policy expiry and checks the isolated
+backup under a separately authenticated recovery mandate. The offline
+custodian alone cannot approve a replacement. The successor preserves the
+old epoch for history and uses a new epoch for future changes. Both
+controllers persist the exact instruction and [receipt](../receipts/).
+A lost response can be recovered after expiry without restoring the signing
+keys. The test verifies one audit and one recorded acceptance. The channel
+remains frozen. This handover uses in-memory A2/P2 records without publishing
+them or completing an administrative journal transition.
+
 ## E6 ordinary data and uncertain delivery
 
 The local adapter in [increment.go](increment.go) accepts explicit
@@ -101,9 +114,12 @@ adapter rejects automatic and guarded requests. The test uses an isolated
 writer branch, an authenticated private invitation and a separate reader.
 
 1. [The data journal](../datajournal/) checks local authority and pending
-   attempts before any observation. A fresh restrictive scan builds the
+   attempts before any observation. A writer must first establish its
+   own audited floor. A prior acquisition hold, pending installation or
+   inaccessible journal blocks ordinary preparation. Separately approved
+   read-only reconciliation has its own gate. A fresh restrictive scan builds the
    current roster and a private projection of each authenticated position.
-   Only the sender requests copies of the encrypted Git entries. The
+   Only the private reconciliation and sender paths request copies of the encrypted Git entries. The
    projection cannot escape a failed scan or an unsuccessful journal write.
 2. [The preparer](../datapublish/) rechecks the exact parent and live
    writer, encrypts the audited range, verifies its own signed child and
@@ -113,6 +129,9 @@ writer branch, an authenticated private invitation and a separate reader.
    records possible exposure. This makes the attempt uncertain even if the
    final transport gate subsequently fails. The gate checks the assembled
    child, protected state, destination, local authorization and time again.
+   The maximum trusted sample from private staging is persisted before
+   comparing the final clock. An administrative freeze blocks the send.
+   A writer with an unsettled transfer cannot acknowledge a complete pause.
    Only the exact direct child can reach the conditional update.
 4. After a lost reply the controller reopens the [disk journal](../journalstore/)
    and can reconcile with read permission and no signing capability.
@@ -123,7 +142,9 @@ writer branch, an authenticated private invitation and a separate reader.
    evidence outside this adapter.
 5. The reader installs the verified increment with its own key. It checks
    another signed update, then [integrates locally](../offlinepull/) under
-   an explicit hold check. The original installation receipt remains
+   an explicit hold check and a final clock check after blocking local
+   verification. Each check is tied to the protected generation and the
+   exact observation. The original installation receipt remains
    distinct from the latest observation. The bridge returns local
    integration evidence to the host without changing the observation.
 
@@ -132,7 +153,9 @@ writer branch, an authenticated private invitation and a separate reader.
 | Test | Scope |
 | --- | --- |
 | `TestEncryptedIncrementLostAcknowledgment` | One accepted D2, lost reply, journal reopen, refusal to retry, one confirmed inclusion, equality, D3, D2 below D3 and a guarded local fast-forward on the reader. |
-| `TestEncryptedIncrementRevokedBeforeTransfer` | A withdrawn local permission stops the transfer before CAS. The unchanged parent cannot clear the durable uncertainty marker. |
+| `TestEncryptedIncrementUnknownBelowIndependentSuccessor` | A second enrolled writer reconstructs D2 from scratch and publishes D3 while the original writer still has an unresolved D2. The first writer verifies D2 directly through D3 without a resend. |
+| `TestEncryptedIncrementRevokedBeforeTransfer` | Pending A2 stops ordinary preflight. Missing acquisition evidence stops handoff. A durable administrative freeze stops the transfer before CAS and cannot be lifted using the unchanged parent. |
+| `TestEncryptedIncrementClockRegression` | Clock regression during staging stops the transfer. Reopening retains both the highest time and the unknown disposition. |
 | `TestE4RoundTrip` | SHA-1 inside SHA-256 and the reverse. Compares every reachable raw object, index entry, tracked file, accepted tip, snapshot findings and transition audits. Checks a wrong identity, attempted grant change, wrong audit digest, separate installation receipt and private markers in the decompressed outer closure. |
 | `TestE4RoundTrip` invitation controls | Validly signed invitations for another activation receipt, destination or branch are rejected, with identical peers, grant and checkpoint. The same bytes verify under their actual scope. |
 | `TestDispatchRequiresCurrentAuthority` | Expiry after A1 preparation or the final endpoint check, and a clock regression after exposure. No unauthorized call reaches the conditional update. Prior exposure remains recorded. |

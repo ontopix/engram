@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ontopix/engram/internal/encrypted/adminjournal"
 	"github.com/ontopix/engram/internal/encrypted/bundle"
 	"github.com/ontopix/engram/internal/encrypted/checkout"
 	"github.com/ontopix/engram/internal/encrypted/clonejournal"
@@ -34,14 +35,21 @@ import (
 // One disposable source, one exclusive writer and no outstanding guarded
 // decisions. The writer holds the fixture's directory lock throughout.
 type incrementHost struct {
-	f                            *fixture
-	root                         os.FileInfo
-	pin                          datajournal.Pin
-	request                      datajournal.Request
-	readAllowed, decisionAllowed bool
+	f              *fixture
+	root           os.FileInfo
+	pin            datajournal.Pin
+	request        datajournal.Request
+	readAllowed    bool
+	administration adminjournal.Journal
+	clock, peak    int64
 }
 
-func (h *incrementHost) Now(ctx context.Context) (int64, error) { return now(ctx) }
+func (h *incrementHost) Now(ctx context.Context) (int64, error) {
+	if h.clock != 0 {
+		return h.clock, ctx.Err()
+	}
+	return now(ctx)
+}
 func (h *incrementHost) CheckReplay(context.Context, datajournal.Pin, datajournal.Replay) error {
 	return ErrTrust
 }
@@ -53,7 +61,7 @@ func (h *incrementHost) CheckObservation(ctx context.Context, p datajournal.Pin,
 }
 func (h *incrementHost) CheckDecision(ctx context.Context, p datajournal.Pin, req datajournal.Request) error {
 	f := h.f
-	if p != h.pin || req != h.request || !h.decisionAllowed || !h.readAllowed || p.Binding != f.cfg.Binding ||
+	if p != h.pin || req != h.request || !h.readAllowed || p.Binding != f.cfg.Binding ||
 		req.Mode != datajournal.Ordinary || req.Authority.Automatic || time.Now().Unix() >= req.Authority.Expires ||
 		req.Authority.Member != f.author.Grant.Recipient || req.Authority.Writer != hash(f.writer.Public().(ed25519.PublicKey)) {
 		return ErrTrust
@@ -75,7 +83,10 @@ func (h *incrementHost) CheckDecision(ctx context.Context, p datajournal.Pin, re
 		status.Accepted.Commit == nil || *status.Accepted.Commit != req.Tip || status.Upstream != nil {
 		return ErrChanged
 	}
-	return ctx.Err()
+	if h.peak != 0 {
+		h.clock = h.peak - 10
+	}
+	return h.checkAdministration(ctx)
 }
 
 func inviteIncrement(t *testing.T, f *fixture, r *Reader, cp evidence.Checkpoint, receipt, dest, branch string, m Material) (clonejournal.Journal, cloneOrder, message) {
@@ -173,42 +184,55 @@ func (h *incrementHost) authorize(t *testing.T, w *incrementalWriter, parent evi
 	return req, export
 }
 
-// The handoff has been durably marked, then the operator withdraws
-// the permission while the private outer update is being staged.
-type withdrawDuringStaging struct {
+func TestEncryptedIncrementLostAcknowledgment(t *testing.T) {
+	exerciseIncrement(t, "sha1", "sha256", "lost")
+}
+
+func TestEncryptedIncrementRevokedBeforeTransfer(t *testing.T) {
+	exerciseIncrement(t, "sha256", "sha1", "freeze")
+}
+
+func TestEncryptedIncrementClockRegression(t *testing.T) {
+	exerciseIncrement(t, "sha1", "sha1", "clock")
+}
+
+type stageClock struct {
 	outergit.Transport
 	host *incrementHost
 }
 
-func (x withdrawDuringStaging) Advertise(ctx context.Context, b outergit.Binding) (outergit.Advertisement, error) {
-	x.host.decisionAllowed = false
-	return x.Transport.Advertise(ctx, b)
+func (s stageClock) Advertise(ctx context.Context, b outergit.Binding) (outergit.Advertisement, error) {
+	if s.host.peak == 0 {
+		s.host.peak = time.Now().Unix() + 60
+		s.host.clock = s.host.peak
+	}
+	return s.Transport.Advertise(ctx, b)
 }
 
-func TestEncryptedIncrementLostAcknowledgment(t *testing.T) {
-	exerciseIncrement(t, "sha1", "sha256", false)
-}
-
-func TestEncryptedIncrementRevokedBeforeTransfer(t *testing.T) {
-	exerciseIncrement(t, "sha256", "sha1", true)
-}
-
-func exerciseIncrement(t *testing.T, inner, outer string, withdraw bool) {
+func exerciseIncrement(t *testing.T, inner, outer, fault string) {
 	t.Helper()
 	t.Setenv("PATH", "/usr/bin:/bin")
 	ctx := t.Context()
 	f := fixtureFor(t, inner, outer)
+	if fault == "later" {
+		f.addIndependentWriter(t)
+	}
 	// Keep the original open directory lock and give this existing writer
 	// its own stable private parent, distinct from the reader's destination.
 	writerRoot := filepath.Join(private(t), "writer")
 	must(t, os.Rename(f.origin, writerRoot))
 	f.origin = writerRoot
-	initial, receipt := f.create(t)
+	published := f.publish(t)
+	initial, receipt := published.release.Result, published.receipt
 	r := f.publisher
 	acquisition, _, _ := inviteIncrement(t, f, r, initial, receipt, writerRoot, "refs/heads/local", f.author)
+	seed, err := acquisition.Read(ctx)
+	must(t, err)
+	_, _, err = r.Receive(ctx, acquisition, seed.Generation, f.author, nil)
+	must(t, err)
 	root, e := os.Stat(writerRoot)
 	must(t, e)
-	host := &incrementHost{f: f, root: root, pin: datajournal.Pin{Binding: initial.Binding, Checkout: acquisition.Pin.Checkout, Branch: acquisition.Pin.Branch}, readAllowed: true, decisionAllowed: true}
+	host := &incrementHost{f: f, root: root, pin: datajournal.Pin{Binding: initial.Binding, Checkout: acquisition.Pin.Checkout, Branch: acquisition.Pin.Branch}, readAllowed: true, administration: incrementAdministration(t, f, published)}
 	disk, slot := private(t), &witness{}
 	openLog := func() datajournal.Journal {
 		store, anchor, err := journalstore.Data(disk, slot)
@@ -229,16 +253,42 @@ func exerciseIncrement(t *testing.T, inner, outer string, withdraw bool) {
 	const marker = "Private E6 change after genesis"
 	tip := incrementSource(t, f, marker)
 	req, export := host.authorize(t, &w, initial, tip)
+	if fault == "freeze" {
+		checkPendingDataPreflight(t, w, published, state, req)
+	}
 	state, draft, err := w.prepare(ctx, state.Generation, req, export)
 	must(t, err)
 	if draft == nil || state.Last().Phase != datajournal.Prepared {
 		t.Fatal("missing prepared data intent")
 	}
 	proposal := draft.proposal
-	if withdraw {
-		wrapped := withdrawDuringStaging{Transport: lost, host: host}
+	if fault == "clock" {
+		report, e := w.handoff(ctx, state, draft, stageClock{Transport: lost, host: host}, hash([]byte(nonce())))
+		if !errors.Is(e, outergit.ErrBlocked) || report.Dispatch != outergit.BeforeHandoff || lost.calls != 0 || host.peak == 0 || host.clock >= host.peak {
+			t.Fatalf("clock regression permitted dispatch: %v", e)
+		}
+		retained, e := openLog().Read(ctx)
+		must(t, e)
+		if retained.Last().Phase != datajournal.Unknown || retained.TimeFloor != host.peak || retained.Last().Dispatch.At == 0 {
+			t.Fatal("staging clock or exposure lost")
+		}
+		must(t, r.CheckHead(ctx, initial))
+		return
+	}
+	if fault == "freeze" {
+		denied := w
+		denied.acquisition.Anchor = nil
+		if _, e := denied.handoff(ctx, state, draft, lost, hash([]byte(nonce()))); !errors.Is(e, ErrTrust) || lost.calls != 0 {
+			t.Fatal("missing acquisition evidence reached handoff")
+		}
+		still, e := log.Read(ctx)
+		must(t, e)
+		if still.Last().Phase != datajournal.Prepared || still.Generation != state.Generation {
+			t.Fatal("missing acquisition evidence exposed data")
+		}
+		wrapped := &withdrawDuringStaging{Transport: lost, host: host}
 		sent, e := w.handoff(ctx, state, draft, wrapped, hash([]byte(nonce())))
-		if !errors.Is(e, outergit.ErrBlocked) || sent.Dispatch != outergit.BeforeHandoff || lost.calls != 0 || host.decisionAllowed {
+		if !errors.Is(e, outergit.ErrBlocked) || sent.Dispatch != outergit.BeforeHandoff || lost.calls != 0 || !wrapped.frozen {
 			t.Fatal("withdrawal missed the final gate")
 		}
 		must(t, r.CheckHead(ctx, initial))
@@ -251,7 +301,7 @@ func exerciseIncrement(t *testing.T, inner, outer string, withdraw bool) {
 		if _, e := w.reconcile(ctx, recovered.Generation, req.Attempt); !errors.Is(e, datajournal.ErrUnknown) {
 			t.Fatal("unchanged parent established non-delivery")
 		}
-		host.decisionAllowed = true
+		checkUnsettledFreeze(t, host, w.log)
 		latest, e := w.log.Read(ctx)
 		must(t, e)
 		if _, e = w.log.Prepare(ctx, latest.Generation, req, func(context.Context, datajournal.Pin, datajournal.Request) (datajournal.Proposal, error) {
@@ -305,6 +355,24 @@ func exerciseIncrement(t *testing.T, inner, outer string, withdraw bool) {
 	current, err = w.log.Read(ctx)
 	must(t, err)
 	reconciler := incrementalWriter{reader: r, acquisition: acquisition, log: openLog(), member: f.author}
+	if fault == "later" {
+		later := publishFromSecondWriter(t, f, published, proposal.Child.Head, host.administration)
+		still, e := reconciler.log.Read(ctx)
+		must(t, e)
+		if still.Last().Phase != datajournal.Unknown || still.Generation != current.Generation {
+			t.Fatal("another writer resolved local uncertainty")
+		}
+		resolved, e := reconciler.reconcile(ctx, still.Generation, req.Attempt)
+		must(t, e)
+		a := resolved.Last()
+		if a.Phase != datajournal.Confirmed || a.Receipt.Child != proposal.Child || a.Receipt.Occurrences != 1 ||
+			a.Receipt.Head != later || a.Receipt.Head.Sequence != a.Receipt.Child.Head.Sequence+1 || lost.calls != 1 ||
+			a.Dispatch != pending.Dispatch {
+			t.Fatal("failed to reconcile unknown D2 through independent D3")
+		}
+		checkClean(t, f.origin, tip.String())
+		return
+	}
 	final, err := reconciler.reconcile(ctx, current.Generation, req.Attempt)
 	must(t, err)
 	last := final.Last()
@@ -407,15 +475,23 @@ func exerciseIncrement(t *testing.T, inner, outer string, withdraw bool) {
 	target := offlinepull.Target{Root: dest, Branch: j.Pin.Branch, Original: tip,
 		Checkpoint: d3.Receipt.Head, OperationID: d3.Child.Operation, Span: read.Data.Range()}
 	blocked := true
-	bridge := offlinepull.Bridge{Local: pullflow.EncryptedLab{},
-		Authorize: func(ctx context.Context, d offlinepull.Decision) error {
-			state, e := j.Read(ctx)
-			if e != nil || state.Generation != s.Generation || !exactObservation(state, read) || state.Installation.Head != last.Receipt.Head ||
-				time.Now().Unix() >= min(read.Expires, order.expires) || d.Target != target || d.Action != offlinepull.Integrate {
-				return ErrTrust
-			}
-			_, e = order.match(secondary, j.Pin, invite)
+	checkTime := func(ctx context.Context, d offlinepull.Decision) error {
+		if d.Target != target || d.Action != offlinepull.Integrate || s.Installation.Head != last.Receipt.Head || !exactObservation(s, read) {
+			return ErrTrust
+		}
+		checked, e := j.RecheckIntegration(ctx, s.Generation, s.Observed, order.expires)
+		if e != nil {
 			return e
+		}
+		s = checked
+		return ctx.Err()
+	}
+	bridge := offlinepull.Bridge{Local: pullflow.EncryptedLab{}, Final: checkTime,
+		Authorize: func(ctx context.Context, d offlinepull.Decision) error {
+			if _, e := order.match(secondary, j.Pin, invite); e != nil {
+				return e
+			}
+			return checkTime(ctx, d)
 		},
 		Guard: func(ctx context.Context, d offlinepull.Decision) error {
 			if blocked || len(d.Transform) > 0 || d.Target != target {

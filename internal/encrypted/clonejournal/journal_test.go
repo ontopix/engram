@@ -73,6 +73,21 @@ func TestInvitationAndRestartDuringInstallation(t *testing.T) {
 	if s.Installation.CompletedAt == 0 || s.Installation.Head != s.Observed.Head || s.Installation != read(t, j).Installation {
 		t.Fatal("lost completion")
 	}
+	// The integration gate must protect the observed high-water mark
+	// independently of any earlier installation time.
+	at := int64(120)
+	j.Now = func(context.Context) (int64, error) { return at, nil }
+	s, err = j.RecheckIntegration(ctx, s.Generation, s.Observed, 180)
+	must(t, err)
+	at = 110
+	_, err = j.RecheckIntegration(ctx, s.Generation, s.Observed, 180)
+	want(t, err, ErrTime)
+	at = 180
+	_, err = j.RecheckIntegration(ctx, s.Generation, s.Observed, 180)
+	want(t, err, ErrTime)
+	if after := read(t, j); after.TimeFloor != 180 || after.Installation != s.Installation || after.Observed != s.Observed {
+		t.Fatal("failed gate changed installation or lost the time floor")
+	}
 }
 
 func TestCreationReadbackAndExposure(t *testing.T) {

@@ -270,3 +270,28 @@ func TestDispatchRevalidates(t *testing.T) {
 		})
 	}
 }
+
+func TestProtectStagingClockBeforeHandoff(t *testing.T) {
+	f := newFixture(t, Ordinary)
+	f.prepare(t)
+	s := f.dispatch(t)
+	if s.TimeFloor != 100 {
+		t.Fatal("unexpected baseline")
+	}
+	f.now = 110
+	_, err := f.journal().ProtectTime(t.Context(), s.Generation, f.r.Attempt, 120)
+	reject(t, err, ErrTime)
+	after, err := f.journal().Read(t.Context())
+	must(t, err)
+	if after.TimeFloor != 120 || after.Last() != s.Last() || after.Last().Phase != Unknown {
+		t.Fatal("regression lost clock or exposure")
+	}
+	_, err = f.journal().ProtectTime(t.Context(), s.Generation, f.r.Attempt, 130)
+	reject(t, err, ErrChanged)
+	f.now = 121
+	checked, err := f.journal().ProtectTime(t.Context(), after.Generation, f.r.Attempt, 120)
+	must(t, err)
+	if checked.Last() != s.Last() || checked.TimeFloor != 121 {
+		t.Fatal("time protection changed disposition")
+	}
+}

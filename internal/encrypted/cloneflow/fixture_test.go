@@ -121,7 +121,14 @@ func compareCheckouts(t *testing.T, a, b string) {
 	}
 }
 
+type additionalWriter struct {
+	signing  ed25519.PrivateKey
+	material Material
+}
+
 type fixture struct {
+	additional     *additionalWriter
+	spent          []string
 	cfg            Config
 	publisher      *Reader
 	admin, writer  ed25519.PrivateKey

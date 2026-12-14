@@ -269,3 +269,43 @@ func (j Journal) ClosePrepared(ctx context.Context, generation uint64, attempt s
 		return t.replace(a)
 	})
 }
+
+// ProtectTime persists the highest trusted sample from private staging
+// before checking the final clock. It neither performs nor authorizes a
+// dispatch. This is only for the same in-process, already marked attempt.
+// The external verifier itself remains free of journal side effects.
+func (j Journal) ProtectTime(ctx context.Context, g uint64, attempt string, high int64) (State, error) {
+	t, err := j.open(ctx)
+	if err != nil {
+		return State{}, err
+	}
+	a := t.state.Last()
+	if g == 0 || g != t.seal.Generation || a.Phase != Unknown || a.Attempt != attempt {
+		return State{}, ErrChanged
+	}
+	if high < t.state.TimeFloor {
+		return State{}, ErrTime
+	}
+	if high > t.state.TimeFloor {
+		t.state.TimeFloor = high
+		if e := t.commit(); e != nil {
+			return State{}, e
+		}
+	}
+	// No write or other blocking callback may separate the final sample
+	// from the return. A clock advancing faster than persistence fails closed.
+	for range 3 {
+		before := t.state.TimeFloor
+		if err := t.clock(); err != nil {
+			return State{}, err
+		}
+		if t.state.TimeFloor >= min(a.View.PolicyExpires, a.Authority.Expires) ||
+			a.Dispatch.Comparison.Expires != 0 && t.state.TimeFloor >= a.Dispatch.Comparison.Expires {
+			return State{}, ErrTime
+		}
+		if before == t.state.TimeFloor {
+			return t.state, ctx.Err()
+		}
+	}
+	return State{}, ErrTime
+}

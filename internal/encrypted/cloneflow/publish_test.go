@@ -68,6 +68,9 @@ func (f *fixture) publisherClient(t *testing.T, c clonejournal.Creation, release
 		if len(line) == 3 {
 			parent, previous = c.Authorization.Commit, c.Authorization.Record
 			roster[release.Result.Policy] = []wire.Writer{{Member: writerFingerprint, Key: f.writer.Public().(ed25519.PublicKey)}}
+			if f.additional != nil {
+				roster[release.Result.Policy] = append(roster[release.Result.Policy], wire.Writer{Member: f.additional.material.Grant.Recipient, Key: f.additional.signing.Public().(ed25519.PublicKey)})
+			}
 		}
 		signed, err := admin.VerifyWriters(ctx, roster)
 		if err != nil {
@@ -82,10 +85,10 @@ func (f *fixture) publisherClient(t *testing.T, c clonejournal.Creation, release
 }
 
 type publication struct {
-	creation       clonejournal.Creation
-	release        clonejournal.Release
-	epoch, receipt string
-	entries        [3]outergit.Entry
+	creation              clonejournal.Creation
+	release               clonejournal.Release
+	epoch, receipt, audit string
+	entries               [3]outergit.Entry
 }
 
 func (f *fixture) create(t *testing.T) (evidence.Checkpoint, string) {
@@ -301,7 +304,7 @@ func (f *fixture) publishUntil(t *testing.T, fault string) publication {
 	if state.ExposedAt == 0 || state.Receipt == "" || len(state.Holds) != 0 || state.Observed.Head != release.Result || confirmed.Data == nil {
 		t.Fatal("activation receipt or exact observation missing")
 	}
-	return publication{creation: creation, release: release, receipt: state.Receipt, epoch: epoch, entries: [3]outergit.Entry{
+	return publication{creation: creation, release: release, receipt: state.Receipt, audit: confirmed.Digest, epoch: epoch, entries: [3]outergit.Entry{
 		{ID: creation.Authorization.Commit, Envelope: a},
 		{ID: release.PolicyCommit, Parent: creation.Authorization.Commit, Envelope: envs[0]},
 		{ID: release.Result.Commit, Parent: release.PolicyCommit, Envelope: envs[1]},
@@ -322,6 +325,9 @@ type mandate struct {
 func (f *fixture) scope(p clearance) string {
 	b := f.cfg.Binding
 	span := f.export.Range()
+	if f.additional != nil {
+		p.proofs = hash([]byte(p.proofs + f.additional.material.Grant.Recipient + hash(f.additional.signing.Public().(ed25519.PublicKey))))
+	}
 	return hash([]byte(fmt.Sprintf("e4-create %s %s %s %s %s %s %s %s %s %d %d %s %s %s %s %s %d",
 		b.Channel, b.Ref, b.Root, b.Destination, b.Outer, b.Inner, hash(f.writer.Public().(ed25519.PublicKey)), span.Tip.String(), span.Digest, span.Length,
 		f.expires, p.writer, p.verifier, p.custodian, p.epoch, p.proofs, p.expires)))
@@ -336,6 +342,9 @@ func (m *mandate) currentAt(at int64) bool {
 func (m *mandate) approvedAt(c clonejournal.Creation, at int64) bool {
 	p := m.proofs
 	want := []string{p.writer, p.verifier, p.custodian}
+	if m.f.additional != nil {
+		want = append(want, m.f.additional.material.Grant.Recipient)
+	}
 	slices.Sort(want)
 	return m.currentAt(at) && c.Scope == m.scope && c.Tip == m.f.export.Range().Tip.String() && c.EpochFingerprint == p.epoch &&
 		slices.Equal(want, c.Recipients) && c.Authorization.Binding == m.f.cfg.Binding && c.Authorization.Target == m.target &&

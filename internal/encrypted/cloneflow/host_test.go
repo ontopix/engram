@@ -202,7 +202,7 @@ func (s challenges) Consume(ctx context.Context, ds [][32]byte) error {
 	return nil
 }
 
-// clearance binds the result of consuming the three distinct proofs to
+// clearance binds the result of consuming the distinct proofs to
 // this exact synthetic authorization, including the verifier and expiry.
 type clearance struct {
 	writer, verifier, custodian, epoch, proofs string
@@ -212,7 +212,7 @@ type clearance struct {
 func (f *fixture) approve(t *testing.T) (*access.Approval, *access.Ring, string, clearance) {
 	t.Helper()
 	ctx := t.Context()
-	r, writer, expires := f.publisher, f.writer, f.expires
+	r, expires := f.publisher, f.expires
 	codec, err := r.profile.Codec(r.age)
 	must(t, err)
 	members := make([]access.Member, 0, 3)
@@ -226,16 +226,18 @@ func (f *fixture) approve(t *testing.T) (*access.Approval, *access.Ring, string,
 	}()
 	parent := access.Parent{PolicyID: "-", RecordID: "-", CommitID: "-"}
 	review := access.Review{Parent: parent, FullHistoryApproved: true}
-	for _, role := range []access.Role{access.Writer, access.Reader, access.Recovery} {
-		var secret []byte
-		switch role {
-		case access.Reader:
-			secret = f.member.Identity
-		case access.Writer:
-			secret = f.author.Identity
-		case access.Recovery:
-			secret = f.custodian
-		}
+	type participant struct {
+		role     access.Role
+		identity []byte
+		signing  ed25519.PrivateKey
+	}
+	peers := []participant{{access.Writer, f.author.Identity, f.writer}, {access.Reader, f.member.Identity, nil}}
+	if f.additional != nil {
+		peers = append(peers, participant{access.Writer, f.additional.material.Identity, f.additional.signing})
+	}
+	peers = append(peers, participant{access.Recovery, f.custodian, nil})
+	for _, participant := range peers {
+		role, secret, writer := participant.role, participant.identity, participant.signing
 		pub, err := r.age.Recipient(ctx, secret)
 		must(t, err)
 		m := access.Member{Recipient: pub, Role: role}
@@ -277,7 +279,7 @@ func (f *fixture) approve(t *testing.T) (*access.Approval, *access.Ring, string,
 	ring, err := codec.NewRing(ctx, scope, [][]byte{id})
 	must(t, err)
 	t.Cleanup(ring.Destroy)
-	review.Proposed = access.Directory{Scope: scope, Recipient: recipient, Expires: expires, Recovery: members[2].Recipient, Members: members[:2]}
+	review.Proposed = access.Directory{Scope: scope, Recipient: recipient, Expires: expires, Recovery: members[len(members)-1].Recipient, Members: members[:len(members)-1]}
 	trust := access.Trust{Channel: r.binding.Channel, Administrator: r.admin, Retired: []access.Retirement{}}
 	empty, err := codec.Genesis(ctx, trust)
 	must(t, err)
@@ -286,9 +288,14 @@ func (f *fixture) approve(t *testing.T) (*access.Approval, *access.Ring, string,
 	if len(store.pending) != 0 {
 		t.Fatal("unconsumed proof")
 	}
-	if len(review.Evidence) != 3 {
+	if len(review.Evidence) != len(peers) {
 		t.Fatal("wrong number of proofs")
 	}
+	// Keep only nonce commitments for the protected administration handoff.
+	for id := range store.seen {
+		f.spent = append(f.spent, hex.EncodeToString(id[:]))
+	}
+	slices.Sort(f.spent)
 	proofHash := sha256.New()
 	for _, proof := range review.Evidence {
 		proofHash.Write([]byte(hash(proof.Response)))
@@ -296,7 +303,7 @@ func (f *fixture) approve(t *testing.T) (*access.Approval, *access.Ring, string,
 	}
 	return approved, ring, recipient, clearance{
 		writer: hash([]byte(members[0].Recipient)), verifier: hash([]byte(members[1].Recipient)),
-		custodian: hash([]byte(members[2].Recipient)), epoch: hash([]byte(recipient)),
+		custodian: hash([]byte(members[len(members)-1].Recipient)), epoch: hash([]byte(recipient)),
 		proofs: hex.EncodeToString(proofHash.Sum(nil)), expires: clock + 300,
 	}
 }

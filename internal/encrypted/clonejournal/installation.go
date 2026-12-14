@@ -45,7 +45,7 @@ func (s State) installable() error {
 	if s.Receiving || s.RefreshRequired || s.Conflict.Kind != "" || len(s.Holds) != 0 || s.Observed.At == 0 {
 		return ErrBlocked
 	}
-	if s.TimeFloor >= s.Observed.PolicyExpires || s.Installation.Stage.Expires != 0 && s.TimeFloor >= s.Installation.Stage.Expires {
+	if s.TimeFloor >= s.Observed.PolicyExpires || s.Installation.pending() && s.Installation.Stage.Expires != 0 && s.TimeFloor >= s.Installation.Stage.Expires {
 		return ErrTime
 	}
 	return nil
@@ -212,5 +212,22 @@ func (j Journal) CompleteInstall(ctx context.Context, generation uint64, inspect
 		}
 		s.Installation.CompletedAt = s.TimeFloor
 		return t.commit()
+	})
+}
+
+// RecheckIntegration protects the clock for an existing invited checkout.
+// The caller owns the operation lock and checks local permission, identity,
+// guards and the exact operation independently. A clock sample or an older
+// installation by itself never proves the latest integration.
+func (j Journal) RecheckIntegration(ctx context.Context, g uint64, want Observation, expires int64) (State, error) {
+	return j.change(ctx, g, func(t *transaction) error {
+		s := &t.state
+		if j.Pin.Creation || s.Installation.CompletedAt == 0 || s.Observed != want || s.Pending != (PendingAudit{}) {
+			return ErrBlocked
+		}
+		if err := s.installable(); err != nil {
+			return err
+		}
+		return t.protectedTime(min(expires, s.Observed.PolicyExpires))
 	})
 }

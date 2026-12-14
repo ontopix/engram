@@ -147,21 +147,6 @@ func (j Journal) RecheckDispatch(ctx context.Context, generation uint64, pair bo
 		} else if s.AuthorizedAt != 0 || s.ExposedAt != 0 || r.Attempt != "" || len(s.Holds) != 0 {
 			return ErrBlocked
 		}
-		// If persisting a newer floor crosses a second boundary, sample
-		// again after that write. Never return an unpersisted time or spin
-		// indefinitely on a clock/storage pair that cannot stabilize.
-		for range 3 {
-			before := s.TimeFloor
-			if err := t.advanceClock(); err != nil {
-				return err
-			}
-			if s.TimeFloor >= until {
-				return ErrTime
-			}
-			if s.TimeFloor == before {
-				return nil
-			}
-		}
-		return ErrTime
+		return t.protectedTime(until)
 	})
 }

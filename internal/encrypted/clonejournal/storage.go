@@ -351,3 +351,22 @@ func flush(f *os.File) error {
 	}
 	return nil
 }
+
+// If persisting a newer floor crosses a second boundary, sample again
+// after that write. Never return an unpersisted time or spin indefinitely
+// on a clock and storage pair that cannot stabilize.
+func (t *transaction) protectedTime(until int64) error {
+	for range 3 {
+		before := t.state.TimeFloor
+		if err := t.advanceClock(); err != nil {
+			return err
+		}
+		if t.state.TimeFloor >= until {
+			return ErrTime
+		}
+		if t.state.TimeFloor == before {
+			return nil
+		}
+	}
+	return ErrTime
+}

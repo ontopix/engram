@@ -46,6 +46,25 @@ func (w *incrementalWriter) bound() bool {
 		a.Checkout == d.Checkout && !a.Creation && a.Grant == w.member.Grant && a.Grant.Access == "writer"
 }
 
+// A separate initial read establishes an invited writer. Only a
+// dedicated read or reconciliation may try to resolve a prior hold.
+func (w *incrementalWriter) eligible(ctx context.Context, parent *Result) error {
+	if !w.bound() {
+		return ErrTrust
+	}
+	s, e := w.acquisition.Read(ctx)
+	if e != nil || s.Receiving || s.RefreshRequired || s.Pending != (clonejournal.PendingAudit{}) ||
+		len(s.Holds) != 0 || s.Conflict.Kind != "" || s.Observed.At == 0 || s.Observed.Head.Target != "" ||
+		s.Installation.Attempt != "" && s.Installation.CompletedAt == 0 || parent != nil && !exactObservation(s, *parent) {
+		return ErrTrust
+	}
+	at, e := w.log.Host.Now(ctx)
+	if e != nil || at < s.TimeFloor || at >= s.Observed.PolicyExpires {
+		return ErrTrust
+	}
+	return nil
+}
+
 // The full authorization is in the host journal. Commit to its immutable
 // inputs separately from the ciphertext and from any authorization to retry.
 func incrementScope(pin datajournal.Pin, r datajournal.Request, view datajournal.View, span datajournal.Span) (string, error) {
@@ -99,10 +118,13 @@ func (w *incrementalWriter) prepare(ctx context.Context, g uint64, r datajournal
 		r.Authority.Member != w.member.Grant.Recipient || r.Authority.Writer != hash(w.writer) {
 		return datajournal.State{}, nil, ErrTrust
 	}
+	if err := w.eligible(ctx, nil); err != nil {
+		return datajournal.State{}, nil, err
+	}
 	var draft *preparedIncrement
 	state, err := w.log.Prepare(ctx, g, r, func(ctx context.Context, pin datajournal.Pin, req datajournal.Request) (datajournal.Proposal, error) {
 		var zero datajournal.Proposal
-		if pin != w.log.Pin || req != r {
+		if pin != w.log.Pin || req != r || w.eligible(ctx, nil) != nil {
 			return zero, ErrTrust
 		}
 		parent, trail, e := w.observe(ctx)
@@ -236,11 +258,14 @@ func (w *incrementalWriter) handoff(ctx context.Context, s datajournal.State, d 
 		a.Authority.Member != w.member.Grant.Recipient || a.Authority.Writer != hash(w.writer) {
 		return zero, ErrTrust
 	}
+	if err := w.eligible(ctx, &d.parent); err != nil {
+		return zero, err
+	}
 	u := outergit.Update{Binding: w.reader.dst, Kind: outergit.Data, Expected: a.View.Head.Commit, Tip: a.Child.Head.Commit}
 	var recorded datajournal.State
 	env, err := d.handle.Deliver(ctx, func(ctx context.Context, intent datapublish.Intent) (datapublish.Exposure, error) {
 		var none datapublish.Exposure
-		if intent != d.handle.Metadata() {
+		if intent != d.handle.Metadata() || w.eligible(ctx, &d.parent) != nil {
 			return none, ErrTrust
 		}
 		gate := func(ctx context.Context, pin datajournal.Pin, i datajournal.Intent) (datajournal.Proposal, string, datajournal.Comparison, error) {
@@ -249,7 +274,7 @@ func (w *incrementalWriter) handoff(ctx context.Context, s datajournal.State, d 
 				return datajournal.Proposal{}, "", noProof, ErrTrust
 			}
 			at, e := w.log.Host.Now(ctx)
-			if e != nil || at < s.TimeFloor || w.reader.Recheck(ctx, d.parent, w.member, at) != nil {
+			if e != nil || at < s.TimeFloor || w.reader.Recheck(ctx, d.parent, w.member, at) != nil || w.eligible(ctx, &d.parent) != nil {
 				return datajournal.Proposal{}, "", noProof, ErrChanged
 			}
 			proposal, e := projectIncrement(pin, i.Request, i.View, intent)
@@ -261,6 +286,9 @@ func (w *incrementalWriter) handoff(ctx context.Context, s datajournal.State, d 
 			return none, e
 		}
 		last := recorded.Last()
+		if w.eligible(ctx, &d.parent) != nil {
+			return none, ErrTrust
+		}
 		if last.Phase != datajournal.Unknown || last.Intent != a.Intent || last.Dispatch.Handle != handle {
 			return none, ErrChanged
 		}
@@ -269,6 +297,9 @@ func (w *incrementalWriter) handoff(ctx context.Context, s datajournal.State, d 
 	if err != nil {
 		return zero, err
 	}
+	// Pure verification cannot mutate durable state. Retain the maximum
+	// across checks and seal it before CAS, even if a later sample regresses.
+	highest := recorded.TimeFloor
 	verify := func(ctx context.Context, b outergit.Binding, line []outergit.Entry) error {
 		parent := a.View.Head
 		if b != u.Binding || int64(len(line)) < parent.Sequence || int64(len(line)) > parent.Sequence+1 {
@@ -277,9 +308,10 @@ func (w *incrementalWriter) handoff(ctx context.Context, s datajournal.State, d 
 		floor := wire.RestrictiveFloor{OID: parent.Commit, ID: parent.Record, Sequence: parent.Sequence,
 			PolicyID: parent.Policy, Revision: parent.Revision, Epoch: parent.Epoch}
 		at, e := w.log.Host.Now(ctx)
-		if e != nil || at < recorded.TimeFloor {
+		if e != nil || at < highest {
 			return ErrTrust
 		}
+		highest = at
 		checked, e := w.reader.audit(ctx, line, floor, w.member, at)
 		if e != nil || checked.floor != parent || checked.trail == nil ||
 			checked.trail.activeWriter != a.View.Writer || checked.trail.epochKey != a.View.EpochKey ||
@@ -300,7 +332,8 @@ func (w *incrementalWriter) handoff(ctx context.Context, s datajournal.State, d 
 		return nil
 	}
 	client := outergit.Client{Binding: w.reader.dst, Transport: tx, Verify: verify}
-	return client.Advance(ctx, u.Expected, func(ctx context.Context, actual outergit.Update) error {
+	protected := false
+	report, err := client.Advance(ctx, u.Expected, func(ctx context.Context, actual outergit.Update) error {
 		if actual != u || !w.bound() {
 			return ErrChanged
 		}
@@ -318,11 +351,25 @@ func (w *incrementalWriter) handoff(ctx context.Context, s datajournal.State, d 
 		if w.log.Host.CheckDecision(ctx, w.log.Pin, a.Request) != nil {
 			return ErrTrust
 		}
-		// The host serializes changes in the entire binding until handoff.
-		at, e := w.log.Host.Now(ctx)
-		if e != nil || at < max(obs.TimeFloor, current.TimeFloor) || at >= min(a.View.PolicyExpires, a.Authority.Expires) {
+		// The host holds the operation lock across all participating journals.
+		protected = true
+		checked, e := w.log.ProtectTime(ctx, recorded.Generation, a.Attempt, max(highest, obs.TimeFloor))
+		if e != nil {
 			return ErrTrust
 		}
+		recorded = checked
+		highest = checked.TimeFloor
 		return ctx.Err()
 	}, env)
+	// Preserve a sample taken before a staging failure or during read-back.
+	// An uncertain transfer stays Unknown even if no CAS was possible.
+	if highest > recorded.TimeFloor && (!protected || report.Dispatch == outergit.TransferPossible) {
+		if _, e := w.log.ProtectTime(ctx, recorded.Generation, a.Attempt, highest); e != nil {
+			if report.Dispatch == outergit.TransferPossible {
+				return report, outergit.ErrUncertain
+			}
+			return report, ErrTrust
+		}
+	}
+	return report, err
 }
