@@ -498,11 +498,7 @@ func exerciseIncrement(t *testing.T, inner, outer, fault string) {
 	clear(f.admin)
 	clear(f.author.Identity)
 	clear(f.custodian)
-	s, err = j.Read(ctx)
-	must(t, err)
-	var trail *auditTrail
-	s, read, err = secondary.receive(ctx, j, s.Generation, f.member, nil, &trail)
-	must(t, err)
+	s, read, trail := refreshInstalledReader(t, cfg, secondary, j, f.member, dest, read, d3.Receipt.Head, laterMarker)
 	included, err := trail.receipt(last.Intent, read)
 	must(t, err)
 	if included.Child != proposal.Child || included.Head != d3.Receipt.Head || included.Occurrences != 1 {
