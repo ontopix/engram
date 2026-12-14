@@ -267,8 +267,9 @@ needs a new authorization before the next run.
 
 ## Synchronization
 
-Only `clone`, `pull`, `push`, and `sync` initiate repository network access,
-plus `commit` when synchronization was requested or granted. Pull fetches one
+`clone`, declarative `setup` when acquiring a store, `pull`, `push`, `sync`
+and `shared --refresh` can initiate repository network access. So can
+`commit` when synchronization was requested or granted. Pull fetches one
 configured remote branch into private workflow state and either fast-forwards
 or replays local linear changesets through managed acceptance.
 
@@ -326,6 +327,59 @@ clone, for up to 30 seconds. A busy clone fails with `error.reason`
 holder and the grant. Agents that mostly read can run
 `engram pull --if-stale 15m` at the start of a session to pull only when the
 clone was not integrated recently.
+
+### Shared decisions
+
+Use a dedicated clone per writer. Agree on the authorized URL and full ref
+out of band. On GitHub restrict updates to managed writers and protect the
+branch against merges, rewrites and deletion. An external merge may have an
+apparently valid tree and still invalidate the lineage. Stop on failed audit,
+keep the last verified export and ask the repository owner to reconcile it.
+As of rc.12, `sync` refuses a missing branch. After checking authorization,
+use `engram push REMOTE BRANCH` to create one intentionally.
+
+For an authorized observation, ask for a new private export outside the store.
+
+```sh
+engram --format json shared origin main --refresh --export /private/path/new-snapshot
+```
+
+Use the `destination_id`, `remote_ref`, `read_commit` and `observed_at` from
+the same successful result. Compare the destination to the independently
+authorized one. Every observation describes an instant. Read maps, pinned
+records, schemas and related evidence in that directory only. Without fetch
+permission omit `--refresh` and disclose the age of the observation. Offline,
+a missing object or failed verification means the current answer is unknown.
+The last trusted export can support a dated answer. For local work, use the
+accepted commit explicitly. `status.upstream` can name a different branch
+from a grant. Reading a portable snapshot never establishes publication.
+
+Before a sensitive decision, isolate a publishing clone with no grant or
+background synchronizer. Integrate first and require that the validated
+remote tip matches its clean local HEAD. Save the `base` from `shared` with
+the stable operation key and source paths in host state. Stage only reviewed
+files. Check the entire candidate and every local commit since that base.
+
+```sh
+engram diff --staged
+engram check --staged
+engram commit --no-sync -m "Record reviewed decision"
+engram sync origin main --expect-remote "$base"
+```
+
+The host supplies `base` unchanged. A destination or base mismatch requires
+a new decision from current evidence. Keep the pending commit in isolation.
+The flag applies to one invocation. A later unguarded sync can publish
+every pending commit, including a previous `--no-sync` acceptance. Put
+permanently private material in another store.
+
+After an uncertain push, do a fresh `shared --refresh` and inspect the
+operation's content before attempting another publication or external
+effect. Keep the original local SHA, the replayed tip if one exists, the
+verified remote revision, observation time and delivery receipt outside the
+store. An already satisfied change needs no new note. A prior publication
+does not prove a decision is still current. For recovery practice see the
+[synthetic pilot](../tools/shared-pilot/README.md).
 
 ### HTTPS with a token
 

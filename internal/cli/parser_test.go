@@ -221,8 +221,8 @@ func TestModelHasUniqueCanonicalCommandsAndAliases(t *testing.T) {
 			}
 		}
 	}
-	if len(commands) != 35 {
-		t.Fatalf("command count = %d, want 35", len(commands))
+	if len(commands) != 36 {
+		t.Fatalf("command count = %d, want 36", len(commands))
 	}
 }
 

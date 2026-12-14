@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/ontopix/engram/internal/clonesync"
+	"github.com/ontopix/engram/internal/managedread"
 	"github.com/ontopix/engram/internal/networkgit"
 	"github.com/ontopix/engram/internal/pullflow"
 	"github.com/ontopix/engram/internal/syncflow"
@@ -45,8 +46,21 @@ func TestSyncReportsRejectedHTTPSCredentialsAsAuth(t *testing.T) {
 
 	pusher.Environment = append(os.Environ(), "NO_PROXY=*", "no_proxy=*",
 		networkgit.TokenEnvVariable+"=FAKE_SYNC_TOKEN", "FAKE_SYNC_TOKEN="+syncAuthToken)
+	// An authenticated sync is still not authority to create a branch.
 	result, err := syncer.Sync(t.Context(), local, clonesync.Options{})
-	if err != nil || result.State != clonesync.Synced || result.Published != 1 {
+	if err != nil || result.State != clonesync.Rejected || result.Stop == nil || result.Stop.Cause != "remote-deleted" {
+		t.Fatalf("absent branch = %#v, %v", result, err)
+	}
+	store, err := managedread.Open(t.Context(), local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial, err := pusher.Push(t.Context(), store, "", "")
+	if err != nil || initial.State != syncflow.PushPushed || initial.Commits != 1 {
+		t.Fatalf("authenticated initial creation = %#v, %v", initial, err)
+	}
+	result, err = syncer.Sync(t.Context(), local, clonesync.Options{})
+	if err != nil || result.State != clonesync.UpToDate || result.Published != 0 {
 		t.Fatalf("authenticated sync = %#v, %v", result, err)
 	}
 }
