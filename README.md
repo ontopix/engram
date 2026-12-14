@@ -322,6 +322,7 @@ Start with the document that matches what you are trying to do:
 | [Operator guide](docs/operator-guide.md) | Installation, trust, synchronization, recovery, backup, and upgrades |
 | [Rationale](docs/rationale.md) | Design reasoning, tradeoffs, and deliberate boundaries |
 | [Implementation plan](docs/implementation-plan.md) | Completed M0-M6 roadmap, architecture, and release gates |
+| [Encrypted transport proposal](docs/proposals/encrypted-transport.md) and [implementation plan](docs/proposals/encrypted-transport-implementation-plan.md) | Proposed whole-memory encryption for shared Git repositories. Unimplemented. |
 | [Release notes](docs/release-notes.md) | Current release-candidate scope and compatibility status |
 | [Curated schemas](schemas/README.md) | Optional ready-to-copy record types |
 | [Examples index](examples/README.md) | What each bundled example demonstrates and where to start |
