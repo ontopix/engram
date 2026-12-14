@@ -13,6 +13,7 @@ import (
 // history, changeset policy checks, schema queries, and authoring helpers all
 // consume this same immutable view.
 type Snapshot struct {
+	inbound    inboundLinks
 	families   map[string]map[string]struct{}
 	Tree       *snapshot.Tree
 	Validation Result

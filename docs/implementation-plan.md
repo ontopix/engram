@@ -1,7 +1,7 @@
 # engram reference CLI — implementation plan
 
-**Status:** Implemented; M0–M6 baseline, with `v1.0.0-rc.2` refinements in the changelog
-**Revision:** 2026-08-18
+**Status:** M0–M6 baseline implemented. For subsequent releases see the [changelog](../CHANGELOG.md).
+**Revision:** 2026-12-14
 **Normative status:** Non-normative
 
 This plan records how the v1 specification was implemented as the reference
@@ -231,7 +231,8 @@ completed command surface.
 
 **Gate:** all commands and global-option combinations have golden text/JSON
 and exit tests; unit, race, vet, fuzz-smoke, shell, and repository checks pass;
-CI covers supported macOS, Linux, and Windows combinations; licenses and
+CI runs natively on macOS and Linux. Windows is a packaging target with
+no native CI job. Licenses and
 generated-data provenance ship; examples and schemas validate; local commands
 are network-silent; and CLI, plan, changelog, and README describe the same
 surface.

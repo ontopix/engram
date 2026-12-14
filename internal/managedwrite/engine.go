@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/ontopix/engram/internal/changeset"
@@ -135,7 +136,7 @@ func (e *Engine) commit(ctx context.Context, input commitInput) (result *Result,
 		}
 		if audit.Tip != observation.repository.Head.String() || audit.Validation.Status != checker.StatusComplete || audit.Validation.HasErrors() {
 			validation := audit.Validation
-			return resultForAudit(observation, audit.Validation), &Error{Kind: FailureValidation, Phase: PhaseAudited, Validation: &validation, Err: ErrValidation}
+			return resultForAudit(observation, audit.Validation, input.dryRun), &Error{Kind: FailureValidation, Phase: PhaseAudited, Validation: &validation, Err: ErrValidation}
 		}
 	}
 	if err := e.checkpoint(PhaseAudited); err != nil {
@@ -624,7 +625,7 @@ func classify(phase Phase, err error) error {
 		return err
 	}
 	switch {
-	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded), errors.Is(err, treeimage.ErrUnrepresentable):
 		return typed(FailureCapability, phase, err)
 	case errors.Is(err, rendezvous.ErrBusy), errors.Is(err, managedread.ErrConcurrent), errors.Is(err, ErrConcurrent):
 		return typed(FailureConcurrency, phase, errors.Join(ErrConcurrent, err))
@@ -677,6 +678,7 @@ func resultFromHook(observation *repositoryObservation, dryRun, initialization b
 	result := &Result{DryRun: dryRun, Ref: observation.repository.HeadRef, Base: oidPointer(observation.repository.Head), Initialization: initialization}
 	var hookError *hookexec.Error
 	if errors.As(err, &hookError) && hookError.Validation != nil {
+		result.Changes = slices.Clone(hookError.Changes)
 		validation := *hookError.Validation
 		validation.Findings = append([]checker.Finding{}, hookError.Validation.Findings...)
 		result.Validation = &validation
@@ -684,10 +686,10 @@ func resultFromHook(observation *repositoryObservation, dryRun, initialization b
 	return result
 }
 
-func resultForAudit(observation *repositoryObservation, validation checker.Result) *Result {
+func resultForAudit(observation *repositoryObservation, validation checker.Result, dryRun bool) *Result {
 	copy := validation
 	copy.Findings = append([]checker.Finding{}, validation.Findings...)
-	return &Result{Ref: observation.repository.HeadRef, Base: oidPointer(observation.repository.Head), Validation: &copy}
+	return &Result{DryRun: dryRun, Ref: observation.repository.HeadRef, Base: oidPointer(observation.repository.Head), Validation: &copy}
 }
 
 func oidPointer(value *gitraw.OID) *string {

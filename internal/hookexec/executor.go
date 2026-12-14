@@ -132,8 +132,10 @@ func (e *Executor) prepare(ctx context.Context, request Request) (*Result, error
 	}
 	validation, definitiveChanges := checker.CheckTransition(baseSnapshot, finalSnapshot, request.Initialization)
 	if validation.Status != checker.StatusComplete || validation.HasErrors() {
-		copy := validation
-		return nil, typed(ErrorHook, "", nil, &copy, fmt.Errorf("%w: final candidate validation failed", ErrRejected))
+		return nil, &Error{
+			Kind: ErrorHook, Validation: &validation, Changes: definitiveChanges,
+			Err: fmt.Errorf("%w: final candidate validation failed", ErrRejected),
+		}
 	}
 	finalImage, err := treeimage.FromSnapshot(finalSnapshot.Tree, request.BaseModes)
 	if err != nil {
@@ -146,7 +148,7 @@ func (e *Executor) prepare(ctx context.Context, request Request) (*Result, error
 		Capture:     cloneImage(finalImage),
 		Final:       finalSnapshot,
 		Modes:       modesFromImage(finalSnapshot, finalImage),
-		Changes:     append([]changeset.Change(nil), definitiveChanges...),
+		Changes:     definitiveChanges,
 		Validation:  validation,
 		SetSHA256:   selected.SHA256,
 		Diagnostics: append([]Diagnostic(nil), diagnostics...),

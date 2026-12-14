@@ -30,7 +30,7 @@ go mod tidy -diff
 git diff --check
 ```
 
-CI repeats these checks across macOS, Linux, and Windows and adds race, offline,
+CI runs the test matrix on macOS and Linux and adds race, offline,
 fuzz-smoke, module, generated-data, and repository-integrity gates. A change
 that depends on platform-specific behavior should include corresponding test
 coverage or explain the gap in its pull request.

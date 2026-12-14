@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -72,6 +73,12 @@ type Destination struct {
 	Remote    string `json:"remote"`
 	RemoteRef string `json:"remote_ref"`
 	URL       string `json:"url"`
+}
+
+// ID binds evidence to the exact URL and ref without disclosing the URL.
+// It is a comparison key, never a credential or proof of authorization.
+func (d Destination) ID() string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte("engram-shared-v1\x00"+d.URL+"\x00"+d.RemoteRef)))
 }
 
 // Grant authorizes synchronization after every accepted commit of one

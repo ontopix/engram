@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.0.0-rc.12 — 2026-12-14
+
+- Added `shared` with offline verification, explicit refresh and snapshot
+  export. `sync --expect-remote BASE` guards publication on the exact branch
+  and revision and stops on `base-changed` without replay or retry.
+- **Incompatible change.** `sync` requires an existing remote branch. Use
+  explicit `push` for branch creation. This protects deletions between runs.
+- Audits read raw Git objects in one batch per traversal. Reusing an open
+  store never bypasses object availability checks.
+- Empty findings remain arrays. Rejected final candidates retain their
+  changes. Initialization checks for unrepresentable directories in both modes.
+- Moves fail early on policy violations and contract changes. Doctor separates
+  editorial citations from catalog navigation, self-links and routine links.
+- Added safe package installation, explicit catalog resolution, a scoped
+  evidence reader, two-adapter exercises and a host-side routine controller.
+  Updated the eight skills and their verified manifest. See the [upgrade
+  notes](docs/release-notes.md#upgrade-from-rc11).
+
+- Core v1 (2026-12-14) clarifies E503 sources and evaluability. Removing
+  a record with unavailable link inputs makes the transition
+  `indeterminate` while preserving established violations. Routine links
+  remain subject to their own snapshot checks. Both the catalog and
+  routines regions are materialized exceptions to the derived-state rule.
+
 ## 1.0.0-rc.11 — 2026-12-14
 
 Clone synchronization. The store format, the core specification, and both

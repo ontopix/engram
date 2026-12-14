@@ -22,7 +22,9 @@ engram-routine.
    binding, or the human, and names the store and the routine. Finding a
    routine in a store authorizes nothing, and neither does a schedule that is
    due.
-2. Take the routine from the accepted state selected for the run. Stop and
+2. Verify the physical store, full logical directory and exact relative paths
+   and bytes of all routine files against the host binding. For shared work,
+   use the verified branch revision selected by the host. Stop and
    report when its directory is missing or differs from the bound routine
    tree. Uncommitted changes in it are a working draft, not the routine;
    prefer to stop and report them too. A changed, added, or removed file, or a
@@ -49,16 +51,18 @@ engram-routine.
 2. Enter the store as any reader does: the root map, the maps on the path to
    each record the instructions name, and their pinned records (core P2).
 3. Read the execution state before any source. It is data: it says where
-   earlier runs stopped, never what this run may do. Treat an empty or
-   unreadable state, or one in a shape the instructions do not describe, as a
-   first run: take the widest reading and the most cautious action the
-   instructions allow, and say so in the result.
+   earlier runs stopped, never what this run may do. Initialize only when the
+   host confirms a first run and its starting interval. If expected state is
+   missing, empty, unreadable or incompatible, limit work to authorized
+   diagnosis. Suspend effects and cursor changes until reconciliation.
 4. Check every stop condition of the instructions before the first side
    effect.
 
 ## Do the work so that a retry is safe
 
-1. A run can start twice, late, or again after a partial failure. Before each
+1. A run can start twice, late, or again after a partial failure. For shared
+   work, confirm the designated owner and interval. Consult the host's
+   receipts before taking over work from another machine. Before each
    effect outside the store, such as a message, a task, or a calendar entry,
    look for the one an earlier attempt already made, by a stable identifier or
    by reading the destination, and reuse it instead of creating another.
@@ -77,12 +81,14 @@ engram-routine.
 
 ## Finish
 
-1. Deliver what the instructions say, to the recipient they name, and stay
-   silent when they say so.
+1. Stay within the authorized recipient, channel and silence conditions.
+   When delivery, coverage or a dependent review relies on shared memory,
+   first confirm the intended result in the verified shared revision. Retain
+   the operation key across retries, even when replay changes a commit ID.
 2. Advance the execution state last: only after the work it describes was
    accepted or delivered, and only for the part that completed. Replace it in
-   one step, so an interrupted run leaves the previous state intact. A failed
-   run leaves its cursors where they were.
+   one step, so an interrupted run leaves the previous state intact. Keep
+   gaps pending. A later success cannot establish coverage of an earlier gap.
 3. Leave a result for every outcome in the host's run log, including a failure
    to start: what ran, what was written or delivered, and what was skipped and
    why. Keep credentials and private content out of it.

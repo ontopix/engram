@@ -38,6 +38,61 @@ func TestDryRunPlansAbsentTargetWithoutMutation(t *testing.T) {
 	assertNoLifecycle(t, root)
 }
 
+func TestInitializeChecksRoutineSupportBeforeStaging(t *testing.T) {
+	root := existingPortableTarget(t)
+	const references = ".engram/routines/sweep/refs"
+	directory := filepath.Join(root, filepath.FromSlash(references))
+	if err := os.MkdirAll(directory, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	readme := "---\ndescription: Routine test store.\ncatalog: none\n---\n# Store\n\n" +
+		"<!-- engram:routines -->\n- sweep — `0 3 * * *` UTC — Sweep.\n<!-- /engram:routines -->\n"
+	declaration := "---\nengram: routine/v2\nname: sweep\ndescription: Sweep.\ncron: \"0 3 * * *\"\n---\n[References](refs/)\n"
+	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte(readme), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(directory), "ROUTINE.md"), []byte(declaration), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	portable, err := checker.CheckFS(root)
+	if err != nil || portable.Validation.HasErrors() {
+		t.Fatalf("portable snapshot: %#v, %v", portable, err)
+	}
+	before, err := captureTree(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initializer := newInitializer(t)
+	initializer.Fault = func(phase Phase) error {
+		t.Fatalf("entered phase %s with an unrepresentable directory", phase)
+		return nil
+	}
+	for _, dryRun := range []bool{true, false} {
+		result, err := initializer.Run(t.Context(), root, Options{DryRun: dryRun, Identity: testIdentity()})
+		if KindOf(err) != ErrorCapability || !strings.Contains(err.Error(), references) || result.Validation.HasErrors() {
+			t.Errorf("dry_run=%v: validation=%#v, error=%v", dryRun, result.Validation, err)
+		}
+		if _, present := MutationOf(err); present {
+			t.Errorf("dry_run=%v: unexpected mutation evidence", dryRun)
+		}
+		after, err := captureTree(root)
+		if err != nil || !equalTree(before, after) {
+			t.Fatalf("initialization changed target: %v", err)
+		}
+		assertNoLifecycle(t, root)
+	}
+	initializer.Fault = nil
+	if err := os.WriteFile(filepath.Join(directory, "source.txt"), []byte("reference\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, dryRun := range []bool{true, false} {
+		result, err := initializer.Run(t.Context(), root, Options{DryRun: dryRun, Identity: testIdentity()})
+		if err != nil || result.Validation.HasErrors() || !hasChange(result.Files, references+"/source.txt") || (result.Accepted.Commit == nil) != dryRun {
+			t.Fatalf("dry_run=%v: result=%#v, error=%v", dryRun, result, err)
+		}
+	}
+}
+
 func TestInitializeAbsentTargetPublishesOneVerifiedRootCommit(t *testing.T) {
 	root := filepath.Join(canonicalTemp(t), "memory")
 	result, err := newInitializer(t).Run(t.Context(), root, Options{Identity: testIdentity(), Schemas: []string{"person@v1"}})

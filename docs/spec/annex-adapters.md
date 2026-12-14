@@ -131,16 +131,16 @@ independently owned store checkout.
 - Runtime automation after acceptance—such as rebuilding an external index or
   publishing a mirror—is outside `prepare-changeset`. Pre-acceptance code must
   not publish a candidate that may still be rejected.
-- A scheduled-routine binding is activated outside the store against the
-  exact accepted bytes of the routine tree: the declaration and every support
-  file below the routine directory, each with its relative path. A changed,
-  added, or removed file needs a new authorization before the next run, and a
-  run executes a support program only when that authorization covers it. The
-  binding keeps its scheduler, runtime, credentials, locks, cursors, and
-  receipts outside the store, and it starts any persistent change from
-  accepted state in an isolated worktree or clone. The resulting proposal
-  follows the ordinary managed-write path; the binding never treats a routine
-  declaration or a support file as authority to write or publish.
+- A scheduled-routine binding covers the physical checkout, full logical
+  routine path and exact accepted bytes of the declaration and every support
+  file with its relative path. Any change, addition, removal or move needs
+  a new authorization, including automatic link rewrites. A listing alone
+  cannot verify the tree. A run executes a support program only when that
+  authorization covers it. The binding keeps its scheduler, runtime,
+  credentials, locks, cursors and receipts outside the store. Start each
+  persistent change from accepted state in an isolated worktree or clone.
+  Use the ordinary managed-write path. Neither a routine declaration nor a
+  support file can grant authority to write or publish.
 - When a routine declaration has a `state` field, the binding keeps that
   routine's execution state under the declared name, keyed with the store's
   identity, and tells each run where it is. A filesystem host can use one
@@ -149,7 +149,12 @@ independently owned store checkout.
   outside the store and its checkouts, and survives a rename or move of the
   routine directory. A binding that cannot keep it declines the declaration.
 - Deployments that partition stores by writability enforce that policy with
-  host permissions or mounts. Engram defines no ACL system.
+  host permissions or mounts. Engram defines no ACL system. A read-only
+  mount covers Git administration as well as worktree files. Disable optional
+  Git locks, lazy object downloads and remote transports in local inspection
+  sessions. Keep private controller directories and bare repositories out
+  of the agent's filesystem view. Environment settings alone are insufficient
+  containment for an agent with unrestricted shell access.
 - Unattended integrations surface validation, hook, and recovery failures on a
   channel a human or controller observes.
 
@@ -161,6 +166,42 @@ and leave an unchanged store alone when nothing new was learned. This policy
 belongs outside store content and outside setup-owned discovery blocks; setup
 does not install or grant it. The [integration examples](../../examples/integrations/README.md#unattended-capture)
 provide a small owner-adopted policy rather than another runtime component.
+
+### Shared routines
+
+Designate one controller and one consolidator for a stream of intervals.
+Other agents can supply evidence. A clone's operation lock cannot serialize
+effects across machines. Protect a single authoritative receipt log outside
+all checkouts. Before transferring responsibility, stop the previous owner,
+reconcile outstanding receipts with the destination and explicitly authorize
+the new physical checkout. A copied store inherits no permission.
+
+Use the approved remote identity and full branch ref. Verify a fresh shared
+revision, the corresponding isolated export and the bound routine before
+acting. Record the observation time and commit separately from the routine
+digest. Keep a stable operation key across retries and replay. Check the
+intended output in the published revision before a dependent delivery,
+coverage update or periodic review. A commit can be present in history after
+its content has changed.
+
+Initialize only for a known first interval. Missing or damaged state suspends
+effects and cursor changes. Persist intent before acting, use destination
+idempotency where available and look up uncertain outcomes before retrying.
+Leave inconclusive operations pending. Advance only through contiguous,
+demonstrated coverage. The [reference host controller](../../examples/integrations/routine-controller/README.md)
+exercises these decisions with an isolated local destination.
+
+### Host isolation
+
+Record which controls the host actually enforces before authorizing a hook
+or support program. Separate read, edit, execution, network, publication and
+delivery authority. Use a private workspace, immutable inputs, a minimal
+environment and explicit writable mounts. Keep credentials, other stores and
+the controller's grants and receipts out of reach. Bound wall time, process
+count, CPU, memory, output and disk use. Restrict network access at the host
+boundary. Removing a credential variable and timing out a process do not
+isolate its filesystem, descendants or network. If required controls are
+unavailable, decline execution and report the gap.
 
 ## 6. Normative roles an adapter may assume
 

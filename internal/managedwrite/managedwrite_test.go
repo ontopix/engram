@@ -11,12 +11,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/ontopix/engram/internal/changeset"
 	"github.com/ontopix/engram/internal/checker"
 	"github.com/ontopix/engram/internal/gitraw"
 	"github.com/ontopix/engram/internal/guard"
@@ -165,7 +167,7 @@ func TestCommitNoOpSkipsHooksAndMessageWhilePreservingDirtyWorktree(t *testing.T
 	if err != nil {
 		t.Fatalf("no-op Commit: %v", err)
 	}
-	if result == nil || result.Created || result.Commit != nil || len(result.Changes) != 0 {
+	if result == nil || result.Created || result.Commit != nil || result.Changes == nil || len(result.Changes) != 0 || result.Validation != nil {
 		t.Fatalf("no-op result = %#v", result)
 	}
 	if got := gitOutput(t, fixture.root, "rev-parse", "HEAD"); got != headBefore {
@@ -180,6 +182,57 @@ func TestCommitNoOpSkipsHooksAndMessageWhilePreservingDirtyWorktree(t *testing.T
 	assertContains(t, filepath.Join(fixture.root, "topics", "derived-state.md"), "Unstaged work remains.")
 	assertBytes(t, filepath.Join(fixture.root, "scratch.txt"), []byte("untracked\n"))
 	assertNoTransactionArtifacts(t, fixture.root)
+}
+
+func TestCommitRejectsWithoutImportingHookOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-hook integration is Unix-specific")
+	}
+	const program = `#!/usr/bin/env sh
+set -eu
+rm trigger.txt topics/derived-state.md
+printf '\357\273\277' > topics/why-files.md
+cat "$ENGRAM_BASE/topics/why-files.md" >> topics/why-files.md
+`
+	for _, test := range []struct {
+		name    string
+		program string
+		want    []changeset.Change
+	}{
+		{"before final capture", program + "exit 7\n", nil},
+		{"indeterminate final candidate", program, []changeset.Change{
+			{Operation: changeset.Deleted, Path: "topics/derived-state.md"},
+			{Operation: changeset.Modified, Path: "topics/why-files.md"},
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newManagedFixture(t, gitraw.SHA1, test.program)
+			trigger := filepath.Join(fixture.root, "trigger.txt")
+			writeFile(t, trigger, []byte("staged\n"), 0o644)
+			gitRun(t, fixture.root, "add", "trigger.txt")
+			appendFile(t, trigger, "unstaged\n")
+			index := filepath.Join(fixture.gitDir, "index")
+			before := readFile(t, index)
+			head := gitOutput(t, fixture.root, "rev-parse", "HEAD")
+			result, err := fixture.engine.Commit(t.Context(), Request{Store: fixture.root, Message: "Reject hook output"})
+			if !errors.Is(err, hookexec.ErrRejected) || result == nil || result.Created || result.Commit != nil {
+				t.Fatalf("commit = %#v, %v", result, err)
+			}
+			if test.want == nil {
+				if result.Changes != nil || result.Validation != nil {
+					t.Fatalf("reported a final candidate before capture: %#v", result)
+				}
+			} else if !slices.Equal(result.Changes, test.want) || result.Validation == nil || result.Validation.Status != checker.StatusIndeterminate {
+				t.Fatalf("final changes = %#v, validation = %#v", result.Changes, result.Validation)
+			}
+			if gitOutput(t, fixture.root, "rev-parse", "HEAD") != head || gitOutput(t, fixture.root, "diff", "--name-only", "HEAD") != "trigger.txt" {
+				t.Fatal("rejection moved HEAD or imported hook output")
+			}
+			assertBytes(t, index, before)
+			assertBytes(t, trigger, []byte("staged\nunstaged\n"))
+			assertNoTransactionArtifacts(t, fixture.root)
+		})
+	}
 }
 
 func TestCommitPreservesUnstagedAndUntrackedPathsOutsideCandidate(t *testing.T) {

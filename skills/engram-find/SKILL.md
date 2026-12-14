@@ -14,7 +14,9 @@ apply using-engram before this workflow.
 
 1. Identify the state being read. Use accepted state for persistent memory.
    Disclose any working draft or candidate that the task explicitly asks to
-   inspect.
+   inspect. Keep maps, pinned context, schemas and records on the same
+   revision. For shared answers, cite the branch, verified revision and
+   observation time. Disclose stale or incomplete evidence.
 2. For an exact record reference, read it directly after the root, unread
    ancestor and directory maps, and directly pinned context required by P1–P2.
    No search is needed just to read that reference; this does not establish
@@ -25,7 +27,8 @@ apply using-engram before this workflow.
    relevant results into model context.
 4. Follow typed links and body wikilinks from useful hits. Interpret temporal
    validity, superseding, or anchor fields from the resolved schema prose, not
-   from a familiar-looking type name.
+   from a familiar-looking type name. Check incoming references for later
+   corrections or revocations when assessing a claim's current validity.
 5. Claim absence only after both catalog descent and reformulated content search.
    Until then, report "not found so far" and where you looked.
 6. Retrieval is not a conformance audit. Keep mechanical search scoped to the

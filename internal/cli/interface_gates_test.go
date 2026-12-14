@@ -35,6 +35,7 @@ var protocolCommandGoldens = []commandGolden{
 	{CommandConfigSyncRevoke, []string{"config", "sync", "revoke"}, "engram config sync revoke", []string{"config", "sync", "revoke"}, StoreAllowed},
 	{CommandConfigSyncShow, []string{"config", "sync", "show"}, "engram config sync show", []string{"config", "sync", "show"}, StoreAllowed},
 	{CommandStatus, []string{"status"}, "engram status", []string{"status"}, StoreAllowed},
+	{CommandShared, []string{"shared"}, "engram shared [REMOTE [BRANCH]] [--refresh] [--export PATH]", []string{"shared", "origin", "main", "--export", "snapshot"}, StoreAllowed},
 	{CommandDiff, []string{"diff"}, "engram diff [REV-A [REV-B]] [--staged|--cached] [--stat|--name-only]\nengram diff --since REV [--stat|--name-only]", []string{"diff", "--since", "HEAD", "--name-only"}, StoreAllowed},
 	{CommandLog, []string{"log"}, "engram log [-n COUNT] [--oneline]", []string{"log", "-n", "1"}, StoreAllowed},
 	{CommandAdd, []string{"add"}, "engram add PATH...\nengram add --all", []string{"add", "--all"}, StoreAllowed},
@@ -55,7 +56,7 @@ var protocolCommandGoldens = []commandGolden{
 	{CommandDoctor, []string{"doctor"}, "engram doctor [PATH] [--check-history] [--recover] [--format text|json]", []string{"doctor", "--check-history"}, StoreConditional},
 	{CommandPull, []string{"pull"}, "engram pull [REMOTE [BRANCH]] [--if-stale DURATION]\nengram pull --continue\nengram pull --abort", []string{"pull", "--abort"}, StoreAllowed},
 	{CommandPush, []string{"push"}, "engram push [REMOTE [BRANCH]]", []string{"push"}, StoreAllowed},
-	{CommandSync, []string{"sync"}, "engram sync [REMOTE [BRANCH]] [--max-attempts N] [--keep-replay] [--lock-timeout DURATION]", []string{"sync", "origin", "main", "--max-attempts", "2", "--lock-timeout", "5s"}, StoreAllowed},
+	{CommandSync, []string{"sync"}, "engram sync [REMOTE [BRANCH]] [--max-attempts N] [--keep-replay] [--expect-remote BASE] [--lock-timeout DURATION]", []string{"sync", "origin", "main", "--max-attempts", "2", "--lock-timeout", "5s"}, StoreAllowed},
 	{CommandVersion, []string{"version"}, "engram version [--format text|json]", []string{"version"}, StoreForbidden},
 }
 
@@ -139,6 +140,7 @@ const rootHelpGolden = "Usage:\n" +
 	"  config    Inspect and edit project setup and synchronization grants\n\n" +
 	"Inspect state:\n" +
 	"  status    Show working draft and initial candidate status\n" +
+	"  shared    Verify the last observed shared revision\n" +
 	"  diff      Show changes between store states\n" +
 	"  log       Show accepted store history\n" +
 	"  check     Validate a snapshot, candidate, or transition\n" +

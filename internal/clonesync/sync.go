@@ -18,6 +18,7 @@ import (
 
 	"github.com/ontopix/engram/internal/changeset"
 	"github.com/ontopix/engram/internal/checker"
+	"github.com/ontopix/engram/internal/gitraw"
 	"github.com/ontopix/engram/internal/managedread"
 	"github.com/ontopix/engram/internal/networkgit"
 	"github.com/ontopix/engram/internal/pullflow"
@@ -126,6 +127,7 @@ type Reason string
 
 const (
 	ReasonNone               Reason = ""
+	ReasonBaseChanged        Reason = "base-changed"
 	ReasonRetriesExhausted   Reason = "retries-exhausted"
 	ReasonTimeout            Reason = "timeout"
 	ReasonAuth               Reason = "auth"
@@ -182,6 +184,10 @@ type Options struct {
 	// Pin, when set, is the exact destination a grant authorizes; any other
 	// resolved destination fails closed.
 	Pin *syncgrant.Destination
+	// A guarded decision is valid only on this destination and exact tip.
+	// Together these disable automatic replay and retry.
+	ExpectedDestination string
+	ExpectedTip         string
 }
 
 // Syncer composes one puller and one pusher.
@@ -236,6 +242,11 @@ func (s *Syncer) Sync(ctx context.Context, root string, options Options) (*Resul
 	if repository.Head == nil {
 		return nil, &Error{Kind: ErrorRepository, Operation: "synchronize", Err: errors.New("the accepted branch has no commit")}
 	}
+	if options.ExpectedTip != "" || options.ExpectedDestination != "" {
+		if _, err := gitraw.ParseOID(repository.Format, options.ExpectedTip); err != nil || len(options.ExpectedDestination) != 64 || options.KeepReplay || options.MaxAttempts != 0 {
+			return nil, &Error{Kind: ErrorUsage, Operation: "verify decision base", Err: errors.New("expected a shared base for this object format without retries or replay")}
+		}
+	}
 	run.start = gitState(repository.HeadRef, repository.Head.String())
 	run.result = &Result{Before: run.start, After: run.start}
 
@@ -251,6 +262,9 @@ func (s *Syncer) Sync(ctx context.Context, root string, options Options) (*Resul
 		}
 		if !retry {
 			return nil, run.fail(ctx, &Error{Kind: ErrorOperational, Operation: "synchronize", Err: errors.New("attempt ended without an outcome")})
+		}
+		if options.ExpectedTip != "" {
+			return nil, run.fail(ctx, baseChanged())
 		}
 		if attempt >= maximum {
 			return nil, run.fail(ctx, &Error{
@@ -301,8 +315,6 @@ type run struct {
 	// fixed is the destination the first attempt resolved; every later check
 	// must resolve the same one.
 	fixed *syncgrant.Destination
-	// seenRemote records that the remote branch was observed present.
-	seenRemote bool
 }
 
 func (r *run) open(ctx context.Context) (*managedread.Store, error) {
@@ -342,7 +354,13 @@ func (r *run) attempt(ctx context.Context, attempt int) (done, retry bool, err e
 	r.result.Remote, r.result.RemoteRef = destination.Remote, destination.RemoteRef
 	localTip := repository.Head.String()
 
-	observed, err := r.syncer.Pusher.Observe(ctx, store, remote, branch)
+	guarded := r.options.ExpectedTip != ""
+	if guarded && destination.ID() != r.options.ExpectedDestination {
+		return false, false, &Error{Kind: ErrorRepository, Reason: ReasonDestinationChanged, Operation: "verify decision base", Err: errors.New("selected destination differs from the shared base")}
+	}
+	pusher := *r.syncer.Pusher
+	pusher.ExpectedURL = destination.URL
+	observed, err := pusher.Observe(ctx, store, remote, branch)
 	if err != nil {
 		return false, false, fromPush(err, "observe remote branch")
 	}
@@ -351,18 +369,24 @@ func (r *run) attempt(ctx context.Context, attempt int) (done, retry bool, err e
 		r.result.RemoteBefore = cloneString(observed.Tip)
 	}
 	r.result.RemoteAfter = cloneString(observed.Tip)
+	if guarded && (observed.Tip == nil || *observed.Tip != r.options.ExpectedTip) {
+		return false, false, baseChanged()
+	}
 	if observed.Tip == nil {
-		if r.seenRemote {
-			r.remoteDeleted(localTip)
-			return true, false, nil
-		}
-	} else {
-		r.seenRemote = true
-		if *observed.Tip == localTip {
-			r.record(destination, repository.CommonGitDir, observed.Tip, true)
-			r.finishUnchangedOrSynced(UpToDate)
-			return true, false, nil
-		}
+		// Deletion can precede this invocation. An absent branch is never
+		// authority to create it, even on the first attempt of a new clone.
+		r.remoteDeleted(localTip)
+		return true, false, nil
+	}
+	if *observed.Tip == localTip {
+		r.record(destination, repository.CommonGitDir, observed.Tip, true)
+		r.finishUnchangedOrSynced(UpToDate)
+		return true, false, nil
+	}
+	// A guarded operation never changes its own prerequisites by integrating.
+	// Push re-audits the local lineage and demands a fast-forward from the
+	// expected tip, including at the server's conditional update.
+	if !guarded {
 		pulled, err := r.syncer.Puller.Pull(ctx, store, remote, branch)
 		if err != nil {
 			if errors.Is(err, pullflow.ErrRemoteMoved) || errors.Is(err, pullflow.ErrRemoteAbsent) {
@@ -405,8 +429,11 @@ func (r *run) attempt(ctx context.Context, attempt int) (done, retry bool, err e
 	}
 	// A per-attempt copy carries the requirement without mutating the shared
 	// pusher.
-	pusher := *r.syncer.Pusher
-	pusher.RequireRemote = r.seenRemote
+	pusher.RequireRemote = true
+	if guarded {
+		pusher.ExpectedRemote = r.options.ExpectedTip
+		pusher.ExpectedLocal = *r.start.Commit
+	}
 	pushed, err := pusher.Push(ctx, store, remote, branch)
 	if err != nil {
 		if errors.Is(err, syncflow.ErrCASRace) {
@@ -433,6 +460,7 @@ func (r *run) attempt(ctx context.Context, attempt int) (done, retry bool, err e
 			return false, true, nil
 		case syncflow.RejectRemoteAbsent:
 			r.result.RemoteAfter = nil
+			r.record(destination, repository.CommonGitDir, nil, false)
 			r.remoteDeleted(pushed.After)
 			return true, false, nil
 		case syncflow.RejectLocalLineage:
@@ -451,7 +479,7 @@ func (r *run) attempt(ctx context.Context, attempt int) (done, retry bool, err e
 	case syncflow.PushIndeterminate:
 		// Never publish again on an assumption. One fresh observation can
 		// prove the intended commit arrived; anything else stays unknown.
-		again, observeErr := r.syncer.Pusher.Observe(ctx, store, remote, branch)
+		again, observeErr := pusher.Observe(ctx, store, remote, branch)
 		if observeErr == nil && again.Tip != nil && *again.Tip == pushed.After {
 			r.result.Published += pushed.Commits
 			r.result.RemoteAfter = cloneString(again.Tip)
@@ -467,14 +495,14 @@ func (r *run) attempt(ctx context.Context, attempt int) (done, retry bool, err e
 	}
 }
 
-// remoteDeleted stops a run whose remote branch disappeared after it was
-// observed. Recreating a deleted shared branch is a deliberate push.
+// remoteDeleted stops a run when the branch is absent. Only an explicit
+// push can create a shared branch.
 func (r *run) remoteDeleted(localTip string) {
 	r.result.State = Rejected
 	r.result.Stop = &Stop{
 		Cause: "remote-deleted", Paths: []string{}, Records: []string{}, Changes: []changeset.Change{},
-		LocalTip: stringPointer(localTip), Replay: ReplayNone, Next: []string{"engram push " + r.result.Remote + " " + strings.TrimPrefix(r.result.RemoteRef, "refs/heads/")},
-		Hint: "the remote branch was deleted while synchronizing; nothing was published. Recreate it deliberately with push if that is intended",
+		LocalTip: stringPointer(localTip), Replay: ReplayNone, Next: []string{},
+		Hint: "the remote branch is absent. Verify the destination and use an explicit push only if creation is intended",
 	}
 }
 
@@ -723,7 +751,17 @@ func fromPull(err error, operation string) error {
 	return &Error{Kind: kind, Reason: networkReason(kind, err), Operation: operation, Err: err, Pull: pullflow.MutationOf(err)}
 }
 
+func baseChanged() error {
+	return &Error{Kind: ErrorConcurrency, Reason: ReasonBaseChanged, Operation: "verify decision base", Err: errors.New("the expected remote base is absent, changed or outside local history; revalidate the decision in an isolated checkout")}
+}
+
 func fromPush(err error, operation string) error {
+	if errors.Is(err, syncflow.ErrDestinationChanged) {
+		return &Error{Kind: ErrorRepository, Reason: ReasonDestinationChanged, Operation: operation, Err: err}
+	}
+	if errors.Is(err, syncflow.ErrLocalChanged) {
+		return &Error{Kind: ErrorConcurrency, Reason: ReasonLocalChanged, Operation: operation, Err: err}
+	}
 	kind := ErrorOperational
 	switch syncflow.KindOf(err) {
 	case syncflow.ErrorUsage:

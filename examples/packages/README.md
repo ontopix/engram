@@ -55,35 +55,99 @@ activates no scheduler.
 
 ## Install a package
 
-From a trusted checkout of the Engram source repository, build the matching CLI
-and validate the snapshot:
+Use a trusted, clean Engram source checkout and a managed store reserved for
+this operation. Configure `user.name` and `user.email` in the store's local
+Git configuration first. A fresh clone needs both. Keep other writers
+and automatic jobs out of this checkout until the review is complete. Each
+CLI invocation takes its own lock where needed. The sequence has no shared lock.
+
+From the source root, build the matching CLI, validate the package snapshot
+and inspect the destination. Replace `store_path` with the intended store root.
 
 ```sh
 go build -o ./engram ./cmd/engram
 ./engram check examples/packages
-```
-
-Copy one package into an existing managed store under its documented name, then
-regenerate the catalogs and accept the change:
-
-```sh
 store_path="../my-memory"
-cp -R examples/packages/people "$store_path/people"
-./engram --store "$store_path" fmt
-./engram --store "$store_path" add --all
-./engram --store "$store_path" commit -m "Install the people package"
+./engram --store "$store_path" status --format json
+./engram --store "$store_path" diff --staged
+./engram --store "$store_path" schema list
+./engram --store "$store_path" config sync show
+./engram --store "$store_path" log --oneline
 ```
 
-To start a new store with all three, copy the snapshot to a fresh destination
-outside the source checkout and initialize it:
+Stop on any error. Review the root map, the package files and the **whole**
+index. A clean index alone says nothing about unpublished commits.
+
+- **Shared store.** Verify the destination independently, then run
+  `engram --store "$store_path" --format json shared --refresh` with fetch
+  permission. Use the complete `result.base` value including the destination
+  identifier. Check the grant separately. It may target a different branch
+  from the upstream in `status`. Use a dedicated checkout with the intended
+  selection. Never substitute local `HEAD` for remote evidence.
+  If the base is unknown or differs, inspect each intervening commit and use
+  a separate clean clone for the installation. Leave unrelated commits in place.
+- **Local-only store.** After reviewing its history, use the full
+  `result.accepted.commit` from `status`. Keep private history in a store that
+  will stay private.
+
+Set `reviewed_base` to that shared base or local ID. Choose `people`, `project` or `journal`.
+This example accepts **one local commit**.
 
 ```sh
-cp -R examples/packages ../packaged-memory
-./engram init ../packaged-memory
+reviewed_base="REPLACE_WITH_REVIEWED_BASE"
+go run ./examples/install-package.go ./engram "$store_path" people "$reviewed_base"
 ```
 
-Initialization requires a configured Git author identity. Then give the host the
-settings each package lists before any routine runs.
+The helper lives outside this snapshot in `examples/install-package.go`.
+It requires local `HEAD` to match the supplied revision. It compares a
+shared base with the cached, audited destination and tip. With a local
+ID it stops if a known upstream tip differs. The caller verifies freshness
+and authorization before installing and before publishing. The helper
+stops before copying if the local author is missing, the destination exists
+(even an empty directory or dangling link), a replay is active, the index
+or working draft has any changes, or a root preparation hook needs review.
+This includes untracked notes and partially staged README prose. Preserve
+them and use a clean checkout. Do not clear the index to make the check pass.
+
+Because each package is a direct child of the root, `schema list` there
+shows every family it would inherit. The helper stops on any matching type
+name, even at another revision (E304). Compare the existing definition,
+policies and instructions with the package. For example, the curated
+append-only journal cannot serve as this editable journal. Preserve published
+definitions. Adopt compatible conventions separately or use another store.
+
+The helper copies only the listed files, runs `fmt README.md` and permits
+only the package's catalog line to be added to the root map. It stages each
+package file by literal path plus `README.md` only if changed. With
+`catalog: none` the map stays untouched. For `people` in a cataloged store
+the selection is `people/README.md`, `people/.engram/schemas/person@v1.md`
+and `README.md`. It validates the initial candidate with `check --staged`,
+compares all staged paths and bytes to the expected changes and accepts
+with `commit --no-sync`.
+
+On interruption or failure, inspect `status`, `diff --staged`, `log` and
+`doctor` before retrying. Later failures can leave a draft, staged files or
+an accepted commit. A successful installation prints the local commit ID.
+Inspect `./engram --store "$store_path" diff --since "$reviewed_base"`
+before any separately authorized publication. **A later sync can publish
+the entire pending history.** Another commit with an active grant can
+trigger that sync. `--no-sync` applies only once.
+
+## Start a new store with all three packages
+
+From the same clean, validated source checkout, create a fresh destination
+outside it. Review the proposed initial files before accepting them.
+
+```sh
+store_path="../packaged-memory"
+mkdir "$store_path" &&
+  cp -R examples/packages/. "$store_path/" &&
+  ./engram init "$store_path" --dry-run
+```
+
+Only after all three steps succeed and the file list is approved, run
+`./engram init "$store_path"`. Give the host the settings each package lists
+before any routine runs.
 
 ## Placement
 

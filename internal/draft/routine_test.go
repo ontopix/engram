@@ -251,8 +251,8 @@ func TestMoveRewritesInboundLinksInRoutineMarkdown(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantPaths := []string{"topics/.engram/routines/sweep/ROUTINE.md", "topics/.engram/routines/sweep/references/scope.md"}
-	if !reflect.DeepEqual(dry.Paths, wantPaths) {
-		t.Fatalf("dry-run paths = %#v, want %#v", dry.Paths, wantPaths)
+	if !reflect.DeepEqual(dry.Paths, wantPaths) || !reflect.DeepEqual(dry.RoutinePaths, wantPaths) {
+		t.Fatalf("dry-run result = %#v, want routine paths %#v", dry, wantPaths)
 	}
 	if got := string(readFile(t, filepath.Join(store, filepath.FromSlash(declarationPath)))); got != declaration {
 		t.Fatal("dry-run changed the declaration")
@@ -262,8 +262,8 @@ func TestMoveRewritesInboundLinksInRoutineMarkdown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(result.Paths, wantPaths) {
-		t.Fatalf("paths = %#v, want %#v", result.Paths, wantPaths)
+	if !reflect.DeepEqual(result.Paths, wantPaths) || !reflect.DeepEqual(result.RoutinePaths, wantPaths) {
+		t.Fatalf("result = %#v, want routine paths %#v", result, wantPaths)
 	}
 	wantDeclaration := "---\nengram: routine/v2\nname: sweep\ndescription: Sweeps the topics.\ncron: \"0 3 * * *\"\n---\n# Sweep\n\n" +
 		"Start from [[archive/renamed]] and [[archive/renamed|the reasons]], or [the file](../../../../archive/renamed.md#top \"Title\").\n" +
@@ -296,6 +296,9 @@ func TestMoveLeavesUnrelatedRoutineMarkdownUntouched(t *testing.T) {
 	result, err := Move(context.Background(), store, "topics/why-files.md", "topics/renamed.md", MoveOptions{})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(result.RoutinePaths) != 0 {
+		t.Fatalf("spurious routine warnings: %v", result.RoutinePaths)
 	}
 	for _, name := range result.Paths {
 		if strings.Contains(name, ".engram/routines") {

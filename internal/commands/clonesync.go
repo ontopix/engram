@@ -59,6 +59,7 @@ func registerClonesyncWith(app *cli.App, syncer *clonesync.Syncer, grants *syncg
 	}
 	adapter := &clonesyncAdapter{syncer: syncer, grants: grants}
 	app.Handlers[cli.CommandSync] = cli.HandlerFunc(adapter.runSync)
+	app.Handlers[cli.CommandShared] = cli.HandlerFunc(adapter.runShared)
 	app.Handlers[cli.CommandConfigSyncGrant] = cli.HandlerFunc(adapter.runGrant)
 	app.Handlers[cli.CommandConfigSyncRevoke] = cli.HandlerFunc(adapter.runRevoke)
 	app.Handlers[cli.CommandConfigSyncShow] = cli.HandlerFunc(adapter.runShow)
@@ -80,7 +81,7 @@ func registerClonesyncFailure(app *cli.App, err error) {
 	failed := cli.HandlerFunc(func(context.Context, *cli.Invocation) cli.Result {
 		return commandError(cli.ErrorCapability, fmt.Sprintf("configure synchronization: %v", err))
 	})
-	for _, name := range []cli.CommandName{cli.CommandSync, cli.CommandConfigSyncGrant, cli.CommandConfigSyncRevoke, cli.CommandConfigSyncShow} {
+	for _, name := range []cli.CommandName{cli.CommandSync, cli.CommandShared, cli.CommandConfigSyncGrant, cli.CommandConfigSyncRevoke, cli.CommandConfigSyncShow} {
 		app.Handlers[name] = failed
 	}
 	// Commit keeps working without synchronization configuration, except that
@@ -119,6 +120,16 @@ func (a *clonesyncAdapter) runSync(ctx context.Context, invocation *cli.Invocati
 	}
 	options := clonesync.Options{KeepReplay: invocation.Options.Has("keep-replay")}
 	options.Remote, options.Branch = invocationSelection(invocation)
+	if base, guarded := invocation.Options.One("expect-remote"); guarded {
+		grant, err := a.lookupGrant(store)
+		if err != nil {
+			return grantFailure(err)
+		}
+		if grant != nil {
+			return commandError(cli.ErrorConflict, "guarded publication requires a dedicated checkout without automatic synchronization")
+		}
+		options.ExpectedDestination, options.ExpectedTip, _ = strings.Cut(base, ":")
+	}
 	if value, ok := invocation.Options.One("max-attempts"); ok {
 		attempts, err := cli.ParseAttempts(value)
 		if err != nil {

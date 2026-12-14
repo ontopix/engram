@@ -29,7 +29,7 @@ func TestRecordKeepsObservationAndIntegrationSeparate(t *testing.T) {
 		t.Fatal(err)
 	}
 	observation, err = Load(gitDir, key)
-	if err != nil || *observation.ObservedTip != second || observation.IntegratedTip != nil || observation.IntegratedAt != nil {
+	if err != nil || *observation.ObservedTip != second || observation.IntegratedObserved() || observation.IntegratedTip == nil || *observation.IntegratedTip != first || observation.IntegratedAt == nil {
 		t.Fatalf("observation after newer tip = %#v, %v", observation, err)
 	}
 	// Re-observing the integrated tip keeps the integration.

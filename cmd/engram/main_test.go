@@ -220,6 +220,18 @@ func TestExecutableRealCommandSurface(t *testing.T) {
 	run("clone", "ok", 0,
 		[]string{"clone", remoteURL, clone, "--format", "json"},
 		"accepted", "audits", "launcher", "published", "remote", "reused", "root", "validation", "validation_scope", "verified_commits")
+	export := filepath.Join(workspace, "verified")
+	shared := run("shared", "ok", 0,
+		[]string{"--store", clone, "shared", "--export", export, "--format", "json"},
+		"base", "destination_id", "integrated_at", "integrated_tip", "local_ref", "local_tip", "observed_at",
+		"observed_tip", "publication", "read_commit", "recovery", "refreshed", "remote", "remote_ref", "validation")
+	accepted := strings.TrimSpace(runFixtureGit(t, environment, "-C", store, "rev-parse", "HEAD"))
+	if shared["read_commit"] != accepted || shared["integrated_tip"] != accepted || shared["publication"] != "confirmed" || shared["refreshed"] != false {
+		t.Fatalf("new clone lost its offline observation: %#v", shared)
+	}
+	if data, err := os.ReadFile(filepath.Join(export, "compiled-binary.md")); err != nil || len(data) == 0 {
+		t.Fatalf("missing shared file: %v", err)
+	}
 	run("pull", "ok", 0,
 		[]string{"--store", clone, "pull", "--format", "json"},
 		"after", "audits", "before", "candidate_validation", "changes", "conflicts", "fetched", "remote", "remote_ref", "replayed", "state", "validation")

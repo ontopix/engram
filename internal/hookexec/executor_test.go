@@ -316,8 +316,8 @@ rmdir topics/.engram
 	if err != nil {
 		t.Fatalf("Prepare: %v", err)
 	}
-	if result.Validation.Status != checker.StatusComplete || result.Validation.HasErrors() || len(result.Changes) != 0 {
-		t.Fatalf("prepared result = %#v", result)
+	if result.Validation.Status != checker.StatusComplete || result.Validation.HasErrors() || result.Changes == nil || len(result.Changes) != 0 {
+		t.Fatalf("validation = %#v, changes = %#v", result.Validation, result.Changes)
 	}
 	if len(result.Diagnostics) != 1 || result.Diagnostics[0].Hook != ".engram/hooks/prepare-changeset/10-remove-nested-root.sh" {
 		t.Fatalf("hook diagnostics = %#v", result.Diagnostics)

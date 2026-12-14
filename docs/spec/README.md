@@ -2,7 +2,7 @@
 
 **Version:** v1
 **Status:** Draft
-**Revision:** 2026-12-09
+**Revision:** 2026-12-14
 **Normative status:** Normative
 
 ## Table of contents
@@ -456,7 +456,7 @@ descriptions are staleness waiting to happen.
 ### 5.2 The catalog
 
 With `catalog: none`, the README body MUST contain no catalog marker.
-Otherwise it MUST contain exactly one generated region delimited by
+Otherwise it MUST contain exactly one generated catalog region delimited by
 these markers, each as an exact whole line:
 
 ```markdown
@@ -473,11 +473,9 @@ There are no blank lines inside the region; an empty catalog has the
 two marker lines consecutively. The region is never edited by hand and
 never carries prose.
 
-The README of a directory that declares routines carries a second
-machine-owned region, the routines region, whose markers, layout, and
-conditions are defined by the
-[routine declarations annex](annex-routines.md) independently of
-`catalog`.
+The [routine declarations annex](annex-routines.md#8-listing-in-the-directory-map)
+defines the markers, layout, and conditions for a separate machine-owned
+routines region, independently of `catalog`.
 
 Catalog labels and descriptions use the following **catalog-text
 escape**. Scan the input Unicode string once, without normalization, and
@@ -1082,9 +1080,13 @@ transition.
 - **E503 — removed path.** For every record path present in the base and
   absent from the candidate, the candidate MUST contain no wikilink that
   still targets that exact path and is required to exist by §§7.1–7.2 or
-  §6.7. A `must-exist: false` typed link is excluded. One finding at the
-  removed base path aggregates all source occurrences; rename intent is
-  not inferred from the diff.
+  §6.7. The sources are the Markdown bodies of records, maps, and schema
+  files and the scalar values in record frontmatter (§7). E503 excludes
+  typed links with `must-exist: false` and links in routine declarations
+  and support files. Routine links remain subject to the
+  [routine declarations annex §7](annex-routines.md#7-links). One finding
+  at the removed base path aggregates all required occurrences regardless
+  of rename intent.
 - **E504 — fixed revision.** For a schema at the same path in both states,
   its `type`, `version`, and parsed `schema`, `body`, and `policy` MUST remain
   equal. Description and Markdown-only changes MAY retain the revision.
@@ -1334,7 +1336,13 @@ Consequently:
   continue; and
 - an E5xx rule requires its base and candidate inputs. The explicit empty
   initialization base is available; another missing base is not. E501
-  and E502 require an evaluable base type and policy.
+  and E502 require an evaluable base type and policy. Only removal of
+  a base record path triggers E503. Its inputs are the candidate bodies
+  listed in §8.1, parsed record frontmatter, and the schema information
+  needed to determine whether a scalar wikilink to that path is required.
+  Exact frontmatter delimiters in decoded text make the body available
+  even when the YAML is unparsable. Consumers MUST report established
+  violations even when another input is unavailable.
 
 If any applicable E5xx input remains unavailable, the transition status
 is `indeterminate`; the consumer MUST surface it and MUST NOT report
@@ -1363,9 +1371,9 @@ inputs to check.
 
 Anything computed from the store — full-text or vector indexes,
 backlink tables, search caches, published mirrors — is **derived
-state**. The generated regions required inside a README by
-[§5](#5-directory-readmes) are the one materialized-store
-exception. The catalog's authoritative inputs are the source names, kinds,
+state**. The generated catalog and routines regions in a README
+([§5](#5-directory-readmes)) are the only exceptions materialized in
+store content. The catalog's authoritative inputs are the source names, kinds,
 descriptions, `pinned` values, and README catalog mode defined by §5.2;
 a mismatch produces E405 rather than making the stale catalog authoritative.
 The routines region's authoritative inputs are the routine declarations of
@@ -1379,10 +1387,10 @@ its directory, and a mismatch produces E406.
   (D1).
 - When derived state and store content disagree, the store is right;
   consumers MUST NOT treat derived state as authoritative.
-- Except for the §5 catalog region, derived state lives outside the
-  store, or under the reserved `.engram/cache/` at the root — which
-  SHOULD be excluded from version control; deleting it at any moment
-  MUST NOT lose store truth.
+- Except for the §5 catalog and routines regions, derived state lives
+  outside the store or under the reserved `.engram/cache/` at the root.
+  This cache SHOULD be excluded from version control. Deleting it at any
+  moment MUST NOT lose store truth.
 - Records and maps MUST NOT depend on derived state to be
   interpretable.
 

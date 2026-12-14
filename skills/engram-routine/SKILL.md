@@ -18,10 +18,13 @@ is part of engram-design, and running one follows engram-run.
 
 1. Confirm that the task authorizes a persistent write and local commit and that
    the target is a managed store rather than an exported snapshot.
-2. Start from the accepted state. Inspect existing staged and unstaged edits,
-   coordinate one automated editor for the worktree, and stop when unrelated
-   edits cannot be separated safely. Perform network synchronization only when
-   separately authorized and only while the worktree and index are clean.
+2. Start from accepted state as the sole automated worktree editor. Inspect
+   staged, unstaged and untracked work. Stop if unrelated edits cannot be
+   separated safely. Before acceptance, check the entire index against the
+   authorized paths and changes, including shared map prose. Synchronize only
+   with separate authority and a clean worktree and index. Check the destination
+   and all pending commits before allowing publication, including automatic
+   publication after acceptance.
 3. Complete the routine workflow below in one bounded working draft.
 4. Regenerate affected catalogs and routine listings, include structural
    companions such as a new directory's README or a moved record's inbound-link
@@ -35,8 +38,10 @@ is part of engram-design, and running one follows engram-run.
    after it advances preserves the accepted commit and requires recovery, not
    another attempt to record the same operation. Inspect acceptance and recovery
    evidence; if the outcome is unknown, surface it without assuming either
-   success or safe retry. Preserve unrelated draft bytes. A local commit never
-   implies push.
+   success or safe retry. Preserve unrelated draft bytes. Report local
+   acceptance separately from confirmed publication. For an uncertain
+   publication, reconcile the intended result against the authorized remote
+   branch, accounting for replay, before retrying or acting on it.
 7. Work on a routine does not require a historical audit or runtime diagnostic
    pass. Inspect the exact changed-path set to keep the operation bounded. Use
    a staged candidate check only when early feedback is useful; the managed
@@ -44,6 +49,8 @@ is part of engram-design, and running one follows engram-run.
 8. An accepted change does not run by itself. A controller binds the exact
    files of a routine directory, so every change to them, and every move, needs
    a new authorization decision by the host before the routine runs again.
+   This includes a single opaque support file or an inbound link rewritten
+   during a record move. A listing cannot verify those bytes.
 
 ## Start from a real case
 
@@ -121,7 +128,9 @@ is part of engram-design, and running one follows engram-run.
    renamed, so the state can follow it, and change it only to start empty.
 3. Describe in the instructions each value the state holds, what a first run
    does, how each outside effect is made safe to retry, and when each cursor
-   advances. Give a list that grows a rule for dropping old entries.
+   advances. Distinguish a confirmed first run from damaged state and say
+   how to report incomplete coverage. Give a list that grows a rule for
+   dropping old entries.
 4. Keep the state small and free of secrets and private content. It is not
    memory: what someone needs to know goes to a record.
 

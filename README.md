@@ -18,7 +18,7 @@ its links, and its directory maps cannot be accepted as a partial update.
 > [!IMPORTANT]
 > Engram v1 and the observable CLI interfaces are still release-candidate
 > drafts. The reference implementation is complete through milestone M6 and
-> currently identifies itself as `1.0.0-rc.2`, but interfaces may still change
+> currently identifies itself as `1.0.0-rc.12`, but interfaces may still change
 > before `v1.0.0`. See the [changelog](CHANGELOG.md) for the accepted-state
 > retrieval and unattended capture improvements. The reference CLI validates
 > and lists routines, each a directory with a `ROUTINE.md` declaration, but does
@@ -201,20 +201,40 @@ The CLI groups commands by the job they perform:
 | Workflow | Commands |
 |---|---|
 | Create, obtain, and connect stores | `init`, `clone`, `attach`, `detach`, `setup`, `config` |
-| Inspect state | `status`, `diff`, `log`, `check`, `routines` |
+| Inspect state | `status`, `shared`, `diff`, `log`, `check`, `routines` |
 | Work on the current draft | `add`, `fmt`, `new`, `mv`, `schema` |
 | Accept and undo changes | `commit`, `revert` |
 | Manage hooks and trust | `hooks` |
 | Synchronize repositories | `pull`, `push`, `sync` |
 | Diagnose and inspect runtime | `doctor`, `version` |
 
-`clone`, declarative `setup`, `pull`, `push`, and `sync` are the only built-in
+`clone`, declarative `setup`, `pull`, `push`, `sync`, and `shared --refresh` are the only built-in
 commands that initiate repository network access, plus `commit` when
 synchronization was requested with `--sync` or granted for that clone with
 `engram config sync grant`. Setup does so only to acquire a configured store
 which is not already materialized locally. Human-readable
 output and the machine-readable JSON v1 envelope are both defined by the
 non-normative [CLI contract](docs/cli/README.md).
+
+## Reading a shared branch
+
+Designate one GitHub repository and branch for shared decisions. Give each
+writer its own clone and review every pending commit before publishing. Start
+a new branch deliberately with `engram push origin main`. On an existing
+branch, an authorized reader can fetch and validate a revision without
+changing its checkout or executing preparation hooks.
+
+```sh
+engram --format json shared origin main --refresh
+engram --format json shared origin main --export ../verified-snapshot
+```
+
+Both results identify their own revision. Use the proof returned by the
+export itself. Without `--refresh` the observation may be old. Only the
+successful export contains the verified files. A local commit remains local
+until publication is confirmed. See the [operator guide](docs/operator-guide.md#shared-decisions)
+for protected writes and [the lab](tools/shared-pilot/README.md) for a
+two-writer exercise with lost responses.
 
 ## Using Engram with agents
 
@@ -317,7 +337,9 @@ non-normative reference implementation and does not redefine store semantics.
 ## Development
 
 The module targets Go 1.25 and is continuously checked with Go 1.25 and 1.26
-on macOS, Linux, and Windows. The standard local verification loop is:
+on macOS and Linux. Release packaging also targets Windows. CI does not
+exercise native Windows synchronization or recovery. The standard local
+verification loop follows.
 
 ```sh
 go test ./...

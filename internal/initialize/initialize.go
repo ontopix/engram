@@ -452,8 +452,8 @@ func recoverWithOperations(ctx context.Context, target string, expected *lifecyc
 	return finishRecovery(stage, handle, nil, changed, durable)
 }
 
-// Run plans, accepts, and publishes one initialization. Dry-run stops after
-// the portable empty-base transition and performs no write or Git operation.
+// Run plans, accepts, and publishes one initialization. Dry-run checks the
+// portable transition and managed image without a write or Git operation.
 func (i *Initializer) Run(ctx context.Context, target string, options Options) (result Result, resultErr error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -466,7 +466,14 @@ func (i *Initializer) Run(ctx context.Context, target string, options Options) (
 		return Result{}, classify("plan initialization", err)
 	}
 	result = resultFromPlan(plan, options.DryRun)
-	if options.DryRun || plan.Validation.Status != checker.StatusComplete || plan.Validation.HasErrors() {
+	if plan.Validation.Status != checker.StatusComplete || plan.Validation.HasErrors() {
+		return result, nil
+	}
+	image, err := treeimage.FromSnapshot(plan.Candidate.Tree, plan.Modes)
+	if err != nil {
+		return result, typed(ErrorCapability, "construct initialization image", err)
+	}
+	if options.DryRun {
 		return result, nil
 	}
 	var original treeimage.Image
@@ -556,10 +563,6 @@ func (i *Initializer) Run(ctx context.Context, target string, options Options) (
 		return result, classify("create initialization staging", err)
 	}
 	stageStore := filepath.Join(stage, "store")
-	image, err := treeimage.FromSnapshot(plan.Candidate.Tree, plan.Modes)
-	if err != nil {
-		return result, typed(ErrorRepository, "construct initialization image", err)
-	}
 	if err := treeimage.Materialize(stageStore, image, false); err != nil {
 		return result, classify("materialize initialization staging", err)
 	}

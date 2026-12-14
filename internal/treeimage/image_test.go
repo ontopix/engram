@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/ontopix/engram/internal/gitraw"
@@ -57,6 +58,26 @@ func TestFromSnapshotAppliesManagedModes(t *testing.T) {
 	}
 	if image["old.md"].Mode != 0o755 || image["new.md"].Mode != 0o644 || image["dir"].Kind != Directory {
 		t.Fatalf("image = %#v", image)
+	}
+}
+
+func TestFromSnapshotDoesNotDropEmptyRoutineSupport(t *testing.T) {
+	const root = "area/.engram/routines/sweep"
+	const refs = root + "/refs"
+	const empty = refs + "/empty"
+	tree := &snapshot.Tree{
+		Routines: []snapshot.Routine{{Path: root, Directories: []string{root, refs, empty}}},
+		Files: map[string]snapshot.File{
+			root + "/ROUTINE.md": {Role: snapshot.RoleRoutine},
+			refs + "/index.txt":  {Role: snapshot.RoleRoutineSupport},
+		},
+	}
+	if image, err := FromSnapshot(tree, nil); err == nil || !strings.Contains(err.Error(), empty) || image != nil {
+		t.Fatalf("unrepresentable directory: image=%#v, error=%v", image, err)
+	}
+	tree.Files[empty+"/data.txt"] = snapshot.File{Role: snapshot.RoleRoutineSupport}
+	if image, err := FromSnapshot(tree, nil); err != nil || image[empty].Kind != Directory {
+		t.Fatalf("representable directory: image=%#v, error=%v", image, err)
 	}
 }
 

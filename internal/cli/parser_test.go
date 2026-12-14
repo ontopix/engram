@@ -22,6 +22,8 @@ func TestParseCompleteCommandSurface(t *testing.T) {
 		{"config harness", []string{"config", "harness", "codex"}, CommandConfigHarness},
 		{"config show", []string{"config", "show"}, CommandConfigShow},
 		{"status", []string{"status"}, CommandStatus},
+		{"shared", []string{"shared", "origin", "main", "--refresh", "--export", "new"}, CommandShared},
+		{"guarded", []string{"sync", "--expect-remote", strings.Repeat("a", 64) + ":" + strings.Repeat("b", 40)}, CommandSync},
 		{"diff", []string{"diff", "--cached", "--stat"}, CommandDiff},
 		{"diff since", []string{"diff", "--since", "HEAD", "--name-only"}, CommandDiff},
 		{"log", []string{"log", "-n", "10", "--oneline"}, CommandLog},
@@ -96,6 +98,9 @@ func TestParseRejectsInvalidGrammar(t *testing.T) {
 		want string
 	}{
 		{"missing command", nil, "command is required"},
+		{"guard abbreviated", []string{"sync", "--expect-remote", "abcd"}, "requires the base"},
+		{"guard cannot replay", []string{"sync", "--expect-remote", "abcd", "--keep-replay"}, "cannot be combined"},
+		{"guard cannot retry", []string{"sync", "--expect-remote", "abcd", "--max-attempts", "2"}, "cannot be combined"},
 		{"unknown command", []string{"wat"}, "unknown command"},
 		{"missing subcommand", []string{"schema"}, "requires a subcommand"},
 		{"unknown option", []string{"status", "--wat"}, "unknown option"},
@@ -221,8 +226,8 @@ func TestModelHasUniqueCanonicalCommandsAndAliases(t *testing.T) {
 			}
 		}
 	}
-	if len(commands) != 35 {
-		t.Fatalf("command count = %d, want 35", len(commands))
+	if len(commands) != 36 {
+		t.Fatalf("command count = %d, want 36", len(commands))
 	}
 }
 

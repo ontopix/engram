@@ -40,16 +40,17 @@ func TestInterfaceGateRepositoryNetworkBoundary(t *testing.T) {
 		CommandPull:   true,
 		CommandPush:   true,
 		CommandSync:   true,
+		CommandShared: true, // only with --refresh
 		CommandCommit: true,
 	}
 	for _, golden := range protocolCommandGoldens {
 		_, network := wantNetworkCommands[golden.name]
-		if network != (golden.name == CommandClone || golden.name == CommandSetup || golden.name == CommandPull || golden.name == CommandPush || golden.name == CommandSync || golden.name == CommandCommit) {
+		if network != (golden.name == CommandClone || golden.name == CommandSetup || golden.name == CommandPull || golden.name == CommandPush || golden.name == CommandSync || golden.name == CommandCommit || golden.name == CommandShared) {
 			t.Fatalf("invalid network command classification for %q", golden.name)
 		}
 	}
-	if len(wantNetworkCommands) != 6 {
-		t.Fatalf("network command count = %d, want 6", len(wantNetworkCommands))
+	if len(wantNetworkCommands) != 7 {
+		t.Fatalf("network command count = %d, want 7", len(wantNetworkCommands))
 	}
 
 	networkVerbs := map[string]bool{
@@ -87,6 +88,7 @@ func TestInterfaceGateRepositoryNetworkBoundary(t *testing.T) {
 		},
 		modulePath + "/internal/pullflow": {
 			"internal/commands/pull.go":   true,
+			"internal/commands/shared.go": true,
 			"internal/commands/doctor.go": true,
 			"internal/doctor/recovery.go": true,
 			"internal/clonesync/sync.go":  true,
@@ -97,6 +99,7 @@ func TestInterfaceGateRepositoryNetworkBoundary(t *testing.T) {
 		},
 		modulePath + "/internal/clonesync": {
 			"internal/commands/clonesync.go": true,
+			"internal/commands/shared.go":    true,
 		},
 		modulePath + "/internal/remoteselect": {
 			"internal/pullflow/network.go":   true,

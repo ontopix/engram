@@ -17,76 +17,16 @@ import (
 
 var presentationAttributes = []string{"text", "eol", "filter", "ident", "working-tree-encoding"}
 
-type lineageAudit struct {
-	Tip        string
-	Validation checker.Result
-	Audits     []managedread.HistoryAudit
-	Raw        *gitraw.Audit
-	Snapshots  map[string]*checker.Snapshot
-}
+// Keep incoming evidence distinct from a local accepted-ref observation.
+type lineageAudit managedread.AcceptedAudit
 
 func auditIncoming(ctx context.Context, repository *gitraw.Repository, tip gitraw.OID) (*lineageAudit, error) {
 	raw, err := gitraw.AuditLineage(ctx, repository, tip)
 	if err != nil {
 		return nil, err
 	}
-	result := &lineageAudit{
-		Tip:        tip.String(),
-		Validation: checker.Result{Target: checker.TargetManagedStore, Status: checker.StatusComplete},
-		Audits:     []managedread.HistoryAudit{}, Raw: raw,
-		Snapshots: make(map[string]*checker.Snapshot, len(raw.Commits)),
-	}
-	findings := make(map[[2]string]checker.Finding)
-	for _, finding := range raw.Findings {
-		addFinding(findings, checker.Finding{Code: finding.Code, Path: finding.Path, Detail: strings.Join(finding.Detail, "; ")})
-	}
-	visited := make(map[string]struct{}, len(raw.Commits))
-	for _, audited := range raw.Commits {
-		id := audited.ID.String()
-		visited[id] = struct{}{}
-		if audited.Commit == nil || audited.Snapshot == nil {
-			continue
-		}
-		snapshot, checkErr := checker.CheckSource(gitraw.NewTreeSource(ctx, repository, audited.Commit.Tree))
-		if checkErr != nil {
-			return nil, checkErr
-		}
-		result.Snapshots[id] = snapshot
-		for _, finding := range snapshot.Validation.Findings {
-			addFinding(findings, finding)
-		}
-	}
-	for _, audited := range raw.Commits {
-		id := audited.ID.String()
-		candidate := result.Snapshots[id]
-		if candidate == nil || audited.Commit == nil || len(audited.Commit.Parents) > 1 {
-			continue
-		}
-		var base *checker.Snapshot
-		var baseID *string
-		initialization := len(audited.Commit.Parents) == 0
-		if !initialization {
-			parent := audited.Commit.Parents[0].String()
-			if _, ok := visited[parent]; !ok {
-				continue
-			}
-			base = result.Snapshots[parent]
-			if base == nil {
-				continue
-			}
-			baseID = stringPointer(parent)
-		}
-		validation, _ := checker.CheckTransition(base, candidate, initialization)
-		if validation.Status == checker.StatusIndeterminate {
-			result.Validation.Status = checker.StatusIndeterminate
-		}
-		for _, finding := range validation.Findings {
-			addFinding(findings, finding)
-		}
-		result.Audits = append(result.Audits, managedread.HistoryAudit{Base: baseID, Candidate: id, Validation: validation})
-	}
-	result.Validation.Findings = orderedFindings(findings)
-	return result, nil
+	result, err := managedread.ValidateLineage(ctx, raw)
+	return (*lineageAudit)(result), err
 }
 
 func requireCompleteIncoming(audit *lineageAudit) error {

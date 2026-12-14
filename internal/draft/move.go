@@ -137,6 +137,7 @@ func PlanMove(ctx context.Context, root, from, to string, options MoveOptions) (
 	sort.Slice(documentNames, func(i, j int) bool { return bytes.Compare([]byte(documentNames[i]), []byte(documentNames[j])) < 0 })
 	finalFiles := make(map[string][]byte)
 	linkPaths := make(map[string]struct{})
+	var routinePaths []string
 	for _, name := range documentNames {
 		if err := cancelled(ctx, operation); err != nil {
 			return nil, MoveResult{}, err
@@ -166,6 +167,9 @@ func PlanMove(ctx context.Context, root, from, to string, options MoveOptions) (
 		}
 		if linksChanged {
 			linkPaths[finalName] = struct{}{}
+			if file.Role == snapshot.RoleRoutine || file.Role == snapshot.RoleRoutineMarkdown {
+				routinePaths = append(routinePaths, finalName)
+			}
 		}
 		if name == from || !bytes.Equal(updated, file.Data) {
 			finalFiles[finalName] = updated
@@ -175,6 +179,15 @@ func PlanMove(ctx context.Context, root, from, to string, options MoveOptions) (
 	candidate, err := checker.CheckSource(newTreeOverlayWithDeletes(p.checked.Tree, finalFiles, nil, []string{from}))
 	if err != nil {
 		return nil, MoveResult{}, typed(ErrorInternal, operation, to, fmt.Errorf("validate move candidate: %w", err))
+	}
+	base := options.Accepted
+	if base == nil {
+		base = p.checked
+	}
+	policyErr := checkMovePolicies(base, candidate, from, finalFiles)
+	schema, schemaErr := checkMoveSchema(p.checked, candidate, from, to)
+	if policyErr != nil || schemaErr != nil {
+		return nil, MoveResult{}, errors.Join(policyErr, schemaErr)
 	}
 	if finding, found := firstNewError(p.checked.Validation, candidate.Validation); found {
 		return nil, MoveResult{}, typed(ErrorConflict, operation, finding.Path, fmt.Errorf("move candidate has %s", finding.Code))
@@ -202,6 +215,7 @@ func PlanMove(ctx context.Context, root, from, to string, options MoveOptions) (
 	result := MoveResult{
 		DryRun: options.DryRun, Changed: true, From: from, To: to,
 		Paths: sortedStrings(linkPaths), Catalogs: sortedStrings(catalogSet),
+		Schema: schema, RoutinePaths: routinePaths,
 	}
 	return p.plan, result, nil
 }

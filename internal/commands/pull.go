@@ -289,7 +289,7 @@ func freshPull(ctx context.Context, store *managedread.Store, remote, branch str
 		return nil, nil
 	}
 	observation, err := syncstate.Load(repository.CommonGitDir, syncstate.Key{URL: url, RemoteRef: remoteRef})
-	if err != nil || observation == nil || observation.IntegratedAt == nil || observation.IntegratedTip == nil {
+	if err != nil || !observation.IntegratedObserved() {
 		return nil, nil
 	}
 	integratedAt, err := time.Parse(time.RFC3339Nano, *observation.IntegratedAt)

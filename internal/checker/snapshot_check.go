@@ -46,10 +46,15 @@ func CheckSource(source snapshot.Source) (*Snapshot, error) {
 		return nil, err
 	}
 	result := Result{Target: TargetSnapshot, Status: StatusComplete, Findings: analysis.findings.sorted()}
-	return &Snapshot{Tree: tree, Validation: result, Records: analysis.records, Maps: analysis.maps, Schemas: analysis.schemas, Routines: analysis.sortedRoutines(), RetiredRoutines: analysis.retiredRoutines, families: analysis.families}, nil
+	return &Snapshot{
+		Tree: tree, Validation: result, Records: analysis.records, Maps: analysis.maps, Schemas: analysis.schemas,
+		Routines: analysis.sortedRoutines(), RetiredRoutines: analysis.retiredRoutines,
+		families: analysis.families, inbound: analysis.inbound,
+	}, nil
 }
 
 type snapshotAnalysis struct {
+	inbound   inboundLinks
 	families  map[string]map[string]struct{}
 	tree      *snapshot.Tree
 	findings  findingSet
@@ -175,6 +180,9 @@ func (a *snapshotAnalysis) parseDocuments() {
 	for _, name := range sortedFileNames(a.tree.Files) {
 		file := a.tree.Files[name]
 		if !a.validText[name] {
+			if coreLinkSource(file.Role) {
+				a.inbound.incomplete = true
+			}
 			continue
 		}
 		switch file.Role {
@@ -377,6 +385,7 @@ func (a *snapshotAnalysis) parseMap(file snapshot.File) {
 	document, err := documentprofile.Parse(file.Data)
 	if err != nil {
 		a.findings.add("E209", file.Path, err.Error())
+		a.checkBodyAfterFrontmatterError(file)
 		return
 	}
 	result := &Map{Path: file.Path, Frontmatter: document.YAML.Root, Body: append([]byte(nil), document.BodyBytes()...), Markdown: document.Markdown, Catalog: string(documentprofile.CatalogAll)}
@@ -398,6 +407,7 @@ func (a *snapshotAnalysis) parseRecord(file snapshot.File) {
 	document, err := documentprofile.Parse(file.Data)
 	if err != nil {
 		a.findings.add("E201", file.Path, err.Error())
+		a.checkBodyAfterFrontmatterError(file)
 		return
 	}
 	record := &Record{
@@ -441,6 +451,7 @@ func (a *snapshotAnalysis) parseSchema(file snapshot.File) {
 	document, err := documentprofile.Parse(file.Data)
 	if err != nil {
 		a.findings.add("E303", file.Path, err.Error())
+		a.checkBodyAfterFrontmatterError(file)
 		return
 	}
 	definition := &Schema{

@@ -38,6 +38,7 @@ var operationLeaseCommands = map[cli.CommandName]func(*cli.Invocation) bool{
 	cli.CommandPull:       always,
 	cli.CommandPush:       always,
 	cli.CommandSync:       always,
+	cli.CommandShared:     func(i *cli.Invocation) bool { return i.Options.Has("refresh") },
 	cli.CommandDoctor:     func(i *cli.Invocation) bool { return i.Options.Has("recover") },
 }
 

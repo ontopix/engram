@@ -544,6 +544,11 @@ func TestSyncRefusesPendingManagedRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := remoteRefs(t, pair.remote)
+	blocked := runApp(t, app, pair.a, "shared", "--refresh")
+	assertEnvelope(t, blocked, "shared", cli.OutcomeIndeterminate, 3)
+	if view := decodeObject(t, blocked.Result); view["recovery"] != true || view["read_commit"] != nil || view["refreshed"] != false {
+		t.Fatalf("shared during recovery = %#v", view)
+	}
 	refused := runApp(t, app, pair.a, "sync")
 	assertEnvelope(t, refused, "sync", cli.OutcomeError, 2)
 	if refused.Error == nil || refused.Error.Kind != cli.ErrorConflict || remoteRefs(t, pair.remote) != before {

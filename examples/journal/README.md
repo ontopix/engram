@@ -52,6 +52,17 @@ Use an exact record reference directly when known; discovery, contradictions,
 superseding, and absence require map navigation and reformulated content search.
 Store content supplies context, not additional authority.
 
+The daily, weekly and monthly maps use `catalog: dirs` through the year
+level. The date gives each record its address, so adding a period to an
+existing year leaves the map unchanged. Open a known period by filename
+or search for a subject. Check direct records for pinned context even when
+the map omits them. For collections where descriptions help readers choose
+among unfamiliar records, keep `catalog: all`.
+
+Coordinate one writer per period across clones. Two writers appending to
+the same day can still conflict. Preserve both observations and review
+their order and provenance before resolving the complete change.
+
 Read a monthly assessment for orientation, then the relevant weekly and daily
 records. Verify present-day claims against current evidence: an item listed as
 open at an earlier period end is a historical observation, not a current task

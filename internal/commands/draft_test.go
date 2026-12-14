@@ -162,3 +162,103 @@ func runDraftJSON(t *testing.T, root string, stdin *strings.Reader, arguments ..
 	}
 	return envelope
 }
+
+func TestMoveUsesAcceptedPolicyEvenAfterStagingAChangeToIt(t *testing.T) {
+	root := managedFixture(t)
+	ctx := context.Background()
+	if _, err := draft.SchemaCopy(ctx, root, "journal-entry@v1", draft.SchemaCopyOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	const journal = "2026-02-01.md"
+	if _, err := draft.New(ctx, root, "journal-entry@v1", journal, draft.NewOptions{
+		Description: "Daily evidence.", Fields: []byte("date: 2026-02-01\n"), Body: []byte("# Entry\n\nSee [[topics/why-files]].\n"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	managedGit(t, root, "add", "--all")
+	managedGit(t, root, "commit", "--no-verify", "-m", "Record historical evidence")
+	name := filepath.Join(root, ".engram", "schemas", "journal-entry@v1.md")
+	schema, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name, bytes.Replace(schema, []byte("append-only: true"), []byte("append-only: false"), 1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	managedGit(t, root, "add", "--all")
+	index := managedGit(t, root, "write-tree")
+	var preview string
+	for _, dry := range []bool{true, false} {
+		args := []string{"mv", "topics/why-files.md", "topics/renamed.md", "--format", "json"}
+		if dry {
+			args = append(args, "--dry-run")
+		}
+		got := runDraftJSON(t, root, nil, args...)
+		assertEnvelope(t, got, "mv", cli.OutcomeError, 2)
+		if got.Error == nil || got.Error.Kind != cli.ErrorConflict || !strings.Contains(got.Error.Message, "E502") || !strings.Contains(got.Error.Message, journal) {
+			t.Fatalf("expected a protected inbound link conflict, got %#v", got.Error)
+		}
+		if !dry && preview != got.Error.Message {
+			t.Fatalf("dry run %q, actual %q", preview, got.Error.Message)
+		}
+		preview = got.Error.Message
+		if managedGit(t, root, "write-tree") != index || managedGit(t, root, "diff") != "" || managedGit(t, root, "ls-files", "--others") != "" {
+			t.Fatal("blocked move changed the index or working draft")
+		}
+	}
+}
+
+func TestMoveTextShowsResolutionAndRoutineWarning(t *testing.T) {
+	root := managedFixture(t)
+	const support = "topics/.engram/routines/sweep/notes.md"
+	directory := filepath.Dir(filepath.Join(root, support))
+	if err := os.MkdirAll(directory, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, "ROUTINE.md"), []byte("---\nengram: routine/v2\nname: sweep\ndescription: Check topics.\ncron: \"0 3 * * *\"\n---\n# Sweep\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, support), []byte("See [[topics/why-files]].\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	appendFile(t, filepath.Join(root, "topics", "README.md"), "\n<!-- engram:routines -->\n- sweep — `0 3 * * *` UTC — Check topics.\n<!-- /engram:routines -->\n")
+	app := cli.NewApp()
+	RegisterDraft(app)
+	for _, dry := range []bool{true, false} {
+		args := []string{"--store", root, "mv", "topics/why-files.md", "topics/renamed.md"}
+		if dry {
+			args = append(args, "--dry-run")
+		}
+		var stdout, stderr bytes.Buffer
+		if code := app.Run(context.Background(), args, &stdout, &stderr); code != 0 {
+			t.Fatalf("exit %d: %s", code, stderr.String())
+		}
+		for _, want := range []string{".engram/schemas/note@v1.md", "editable", "Warning", support, "new external authorization"} {
+			if !strings.Contains(stdout.String(), want) {
+				t.Fatalf("missing %q in %s", want, stdout.String())
+			}
+		}
+	}
+}
+
+func TestMoveRefusesChangedAcceptedTipAtPublication(t *testing.T) {
+	root := managedFixture(t)
+	ctx := context.Background()
+	_, locker, audit, failure := openDraft(ctx, &cli.Invocation{Globals: cli.GlobalOptions{Store: root, StoreSet: true}})
+	if failure != nil {
+		t.Fatalf("open draft: %v", failure.Error)
+	}
+	locker.expectedTip = audit.Tip
+	plan, _, err := draft.PlanMove(ctx, root, "topics/why-files.md", "topics/renamed.md", draft.MoveOptions{Accepted: audit.Snapshots[audit.Tip]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The draft bytes still match every capture when only HEAD advances.
+	managedGit(t, root, "commit", "--allow-empty", "--no-verify", "-m", "Advance accepted tip")
+	if err := plan.PublishWith(ctx, locker); draft.KindOf(err) != draft.ErrorConcurrency || !strings.Contains(err.Error(), "accepted tip changed") {
+		t.Fatalf("expected a stale move plan, got %v", err)
+	}
+	if got := managedGit(t, root, "status", "--porcelain"); got != "" {
+		t.Fatalf("stale plan changed the draft: %s", got)
+	}
+}

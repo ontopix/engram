@@ -14,10 +14,13 @@ apply using-engram before this workflow.
 
 1. Confirm that the task authorizes a persistent write and local commit and that
    the target is a managed store rather than an exported snapshot.
-2. Start from the accepted state. Inspect existing staged and unstaged edits,
-   coordinate one automated editor for the worktree, and stop when unrelated
-   edits cannot be separated safely. Perform network synchronization only when
-   separately authorized and only while the worktree and index are clean.
+2. Start from accepted state as the sole automated worktree editor. Inspect
+   staged, unstaged and untracked work. Stop if unrelated edits cannot be
+   separated safely. Before acceptance, check the entire index against the
+   authorized paths and changes, including shared map prose. Synchronize only
+   with separate authority and a clean worktree and index. Check the destination
+   and all pending commits before allowing publication, including automatic
+   publication after acceptance.
 3. Complete the maintenance workflow below in one bounded working draft.
 4. Regenerate affected catalogs, include structural companions such as a new
    directory's README or a moved record's inbound-link rewrites, and declare
@@ -30,8 +33,10 @@ apply using-engram before this workflow.
    after it advances preserves the accepted commit and requires recovery, not
    another attempt to record the same operation. Inspect acceptance and recovery
    evidence; if the outcome is unknown, surface it without assuming either
-   success or safe retry. Preserve unrelated draft bytes. A local commit never
-   implies push.
+   success or safe retry. Preserve unrelated draft bytes. Report local
+   acceptance separately from confirmed publication. For an uncertain
+   publication, reconcile the intended result against the authorized remote
+   branch, accounting for replay, before retrying or acting on it.
 7. Routine work does not require a historical audit or runtime diagnostic pass.
    Inspect the exact changed-path set to keep the operation bounded. Use a
    staged candidate check only when early feedback is useful; the managed
@@ -42,8 +47,9 @@ apply using-engram before this workflow.
 1. When maintenance is intended to repair deterministic drift, check the
    current accepted state once. Repair structural and content findings such as
    stale catalogs, broken links, and missing READMEs before judgment-based
-   curation. Audit accepted history only when historical integrity is the
-   explicit task.
+   curation. Separate working draft errors from accepted-state findings.
+   Investigate history when requested or when diagnosing an acceptance
+   failure that points there. Invalid history may block ordinary repair.
 2. Keep the judgment pass explicit. Merge duplicate candidates through the
    store's superseding model; connect or surface orphans; rewrite descriptions
    that no longer describe their records.

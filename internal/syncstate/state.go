@@ -57,6 +57,12 @@ type Observation struct {
 	IntegratedAt  *string `json:"integrated_at"`
 }
 
+// IntegratedObserved reports integration of this observation specifically.
+func (o *Observation) IntegratedObserved() bool {
+	return o != nil && o.IntegratedAt != nil && o.ObservedTip != nil &&
+		o.IntegratedTip != nil && *o.IntegratedTip == *o.ObservedTip
+}
+
 type document struct {
 	Version      int           `json:"version"`
 	Observations []Observation `json:"observations"`
@@ -125,10 +131,9 @@ func Record(commonGitDir string, update Update) error {
 	observation.ObservedTip, observation.ObservedAt = clone(update.Tip), at
 	if update.Integrated {
 		observation.IntegratedTip, observation.IntegratedAt = clone(update.Tip), &at
-	} else if observation.IntegratedTip != nil && (update.Tip == nil || *observation.IntegratedTip != *update.Tip) {
-		// An integration of an older tip says nothing about the new one.
-		observation.IntegratedTip, observation.IntegratedAt = nil, nil
 	}
+	// Keep the last actual integration for offline diagnostics. A newer
+	// observation alone must never count as integration of that revision.
 	sort.Slice(current.Observations, func(i, j int) bool {
 		left, right := current.Observations[i].Key, current.Observations[j].Key
 		if left.URL != right.URL {

@@ -88,6 +88,9 @@ const (
 )
 
 var (
+	ErrDestinationChanged = errors.New("publication URL changed")
+	ErrLocalChanged       = errors.New("accepted decision changed before publication")
+
 	// ErrCASRace identifies a conditional remote-ref update whose observed old
 	// object ID was no longer current when the server evaluated the update.
 	ErrCASRace = errors.New("remote ref changed after observation")

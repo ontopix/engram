@@ -174,18 +174,69 @@ to `MEMORY.md` in `AGENTS.md` or `CLAUDE.md`. Run with `--dry-run` to inspect
 the planned files. Repeating setup is idempotent; locally modified installed
 skills are reported as conflicts rather than overwritten.
 
-## Normal write cycle
+## Before a maintenance write
 
-The normal cycle is explicit. In a store that already contains a `topics/`
-content directory and map:
+Reserve the checkout for one writer through acceptance. Individual CLI locks
+do not cover a sequence of commands. From the intended store root, inspect
+both layers of pending edits and the local history before changing files.
 
 ```sh
-engram status
+engram status --format json
+engram diff --staged
+engram config sync show
+engram log --oneline
+```
+
+Stop on errors, replay, any staged change or unrelated working draft. An
+untracked note can enter a catalog when you format it. A map with pending
+prose would stage that prose along with its generated lines, even if you
+select only the map. Leave this work intact and use a clean checkout.
+Check every destination for existing files, directories and links.
+
+For a shared store, verify the intended remote URL, branch and base commit
+independently. A grant can differ from the upstream. `status` has only local
+observations and a missing count proves nothing. Review every pending commit
+with `engram log` and `engram diff BASE COMMIT` using full parent and child
+IDs. A net diff can hide a change reverted later. If the base is uncertain
+or unrelated commits are pending, isolate the work in a fresh authorized
+clone of the intended branch.
+
+For a [package installation](../examples/packages/README.md#install-a-package),
+use the checked example from the trusted source checkout. Inspect
+`engram schema list` at the root before copying. For a different placement
+use `--at PARENT` at the existing parent. Any inherited revision of a package
+family prevents a second definition below it (E304). The example store
+created above with `--schema person@v1 --schema project@v1` already has
+both families. Compare policies and adopt only compatible conventions there.
+
+Format only affected maps, stage literal paths and review **all** of
+`engram diff --staged`, including map prose, before committing. Selecting
+paths leaves previous index entries in place. Stop on any unexpected bytes
+or applicable hook that has not been authorized for this operation. Use
+`commit --no-sync` for local acceptance even with a grant. A subsequent
+sync, including one triggered by another commit, can publish every pending
+commit. Review that history again before allowing publication. Keep private
+material in a separate store.
+
+## Normal write cycle
+
+Start with a clean checkout that already contains a `topics/` content
+directory and map. Check `engram status` before editing. Stop if another
+operation has staged changes or an edit could enter the same catalog.
+
+```sh
 engram new note@v1 topics/example.md \
   --description "An example durable memory." --title "Example"
 engram add topics/example.md topics/README.md
+engram diff --staged
 engram check --staged
-engram commit -m "Record example"
+```
+
+After the checks pass and you have reviewed the full staged diff, accept
+the change locally.
+
+```sh
+engram commit --no-sync -m "Record example"
 ```
 
 The worktree is a working draft; the index is the initial candidate. Commit
@@ -238,11 +289,24 @@ it:
 <!-- /engram:routines -->
 ```
 
+For a new root routine with only a declaration, start with the
+[maintenance checks](#before-a-maintenance-write) before creating the
+directory or editing the map. After writing the declaration and markers,
+run the following steps individually. Review the full staged diff and
+stop on any error or unrelated edit. List any approved support files by
+their exact paths too.
+
 ```sh
-engram fmt
-engram add --all
+engram fmt README.md
+engram add .engram/routines/weekly-review/ROUTINE.md README.md
+engram diff --staged
 engram check --staged
-engram commit -m "Declare the weekly review routine"
+```
+
+After review, accept the declaration and map together.
+
+```sh
+engram commit --no-sync -m "Declare the weekly review routine"
 ```
 
 `fmt` needs a managed store and never adds or removes the marker lines. In a
@@ -267,8 +331,9 @@ needs a new authorization before the next run.
 
 ## Synchronization
 
-Only `clone`, `pull`, `push`, and `sync` initiate repository network access,
-plus `commit` when synchronization was requested or granted. Pull fetches one
+`clone`, declarative `setup` when acquiring a store, `pull`, `push`, `sync`
+and `shared --refresh` can initiate repository network access. So can
+`commit` when synchronization was requested or granted. Pull fetches one
 configured remote branch into private workflow state and either fast-forwards
 or replays local linear changesets through managed acceptance.
 
@@ -327,6 +392,59 @@ holder and the grant. Agents that mostly read can run
 `engram pull --if-stale 15m` at the start of a session to pull only when the
 clone was not integrated recently.
 
+### Shared decisions
+
+Use a dedicated clone per writer. Agree on the authorized URL and full ref
+out of band. On GitHub restrict updates to managed writers and protect the
+branch against merges, rewrites and deletion. An external merge may have an
+apparently valid tree and still invalidate the lineage. Stop on failed audit,
+keep the last verified export and ask the repository owner to reconcile it.
+As of rc.12, `sync` refuses a missing branch. After checking authorization,
+use `engram push REMOTE BRANCH` to create one intentionally.
+
+For an authorized observation, ask for a new private export outside the store.
+
+```sh
+engram --format json shared origin main --refresh --export /private/path/new-snapshot
+```
+
+Use the `destination_id`, `remote_ref`, `read_commit` and `observed_at` from
+the same successful result. Compare the destination to the independently
+authorized one. Every observation describes an instant. Read maps, pinned
+records, schemas and related evidence in that directory only. Without fetch
+permission omit `--refresh` and disclose the age of the observation. Offline,
+a missing object or failed verification means the current answer is unknown.
+The last trusted export can support a dated answer. For local work, use the
+accepted commit explicitly. `status.upstream` can name a different branch
+from a grant. Reading a portable snapshot never establishes publication.
+
+Before a sensitive decision, isolate a publishing clone with no grant or
+background synchronizer. Integrate first and require that the validated
+remote tip matches its clean local HEAD. Save the `base` from `shared` with
+the stable operation key and source paths in host state. Stage only reviewed
+files. Check the entire candidate and every local commit since that base.
+
+```sh
+engram diff --staged
+engram check --staged
+engram commit --no-sync -m "Record reviewed decision"
+engram sync origin main --expect-remote "$base"
+```
+
+The host supplies `base` unchanged. A destination or base mismatch requires
+a new decision from current evidence. Keep the pending commit in isolation.
+The flag applies to one invocation. A later unguarded sync can publish
+every pending commit, including a previous `--no-sync` acceptance. Put
+permanently private material in another store.
+
+After an uncertain push, do a fresh `shared --refresh` and inspect the
+operation's content before attempting another publication or external
+effect. Keep the original local SHA, the replayed tip if one exists, the
+verified remote revision, observation time and delivery receipt outside the
+store. An already satisfied change needs no new note. A prior publication
+does not prove a decision is still current. For recovery practice see the
+[synthetic pilot](../tools/shared-pilot/README.md).
+
 ### HTTPS with a token
 
 Engram ignores ambient Git credentials, so an `https://` remote is anonymous
@@ -379,6 +497,21 @@ ambiguous ref outcome, or discard unrelated draft bytes. Unknown, malformed,
 foreign, live-owner, or concurrently changed state remains blocked for manual
 inspection. Preserve the store and its sibling `*.engram-*-v1.json` state when
 escalating a failure.
+
+### Storage confidentiality
+
+Treat the checkout, its Git objects, backups, logs and snapshot exports as
+readable by their host. A private GitHub repository still receives the
+managed history in cleartext at the Git object level. TLS protects the
+connection. It does not conceal the content from the repository service.
+
+The [Git presentation rules](spec/annex-git.md#23-writable-presentation)
+require byte transparency. A Git clean/smudge filter such as
+[git-crypt](https://github.com/AGWA/git-crypt#limitations) on a logical
+path fails E601. The managed writer uses raw object bytes. Do not rely on
+a filter to protect an upload. Exclude private information before the
+first shared commit, including names in paths, attachments and commit
+messages. Removing a current file does not erase its past revisions.
 
 ## Backup, restore, and migration
 
@@ -452,20 +585,30 @@ engram routines
 declaration is not a routine for Engram: it is not listed in the map of its
 directory, and a host must not bind or run it.
 
-Convert each one in place, in every directory that has one:
+Perform the [maintenance checks](#before-a-maintenance-write) first. Convert
+each retired declaration in place. Check that the new directory is absent.
 
-1. move `.engram/routines/<slug>.md` to `.engram/routines/<slug>/ROUTINE.md`;
-2. in its frontmatter, set `engram: routine/v2` and add `name: <slug>` and a
-   one-line `description`; keep `cron` and any `state` as they are;
-3. add the two routines marker lines to the `README.md` of the directory that
-   holds that `.engram/`;
-4. run `engram fmt`, which fills the region; and
-5. accept the change as any other:
+1. Move `.engram/routines/<slug>.md` to `.engram/routines/<slug>/ROUTINE.md`.
+2. In its frontmatter, set `engram: routine/v2` and add `name: <slug>` and a
+   one-line `description`. Keep `cron` and any `state` as they are.
+3. If missing, add the two routines marker lines to the `README.md` of the
+   directory that holds that `.engram/`.
+4. Format only that map, stage both sides of the move and the changed map,
+   and review the complete index. For a root `weekly-review` declaration,
+   run each command separately and stop on error or unexpected content.
 
    ```sh
-   engram add --all
+   engram fmt README.md
+   engram add .engram/routines/weekly-review.md \
+     .engram/routines/weekly-review/ROUTINE.md README.md
+   engram diff --staged
    engram check --staged
-   engram commit -m "Convert routines to routine directories"
+   ```
+
+5. After review, accept the conversion locally.
+
+   ```sh
+   engram commit --no-sync -m "Convert the weekly review routine"
    ```
 
 `engram routines` then lists the routine and reports nothing as retired.

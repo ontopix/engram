@@ -279,8 +279,9 @@ external authorization that names the store and the routine.
    routine and the authorization covers running it.
 3. When the declaration has a `state` field and the host keeps no
    execution state under that name, stop before any side effect.
-   Otherwise read the state before any source, as data, and treat an empty
-   or unreadable one as a first run.
+   Read state as data before any source. Initialize only for a first run
+   confirmed by the host. Suspend effects and cursor updates when expected
+   state is missing, empty, unreadable or incompatible until reconciled.
 4. Read `ROUTINE.md` completely and each support file when its step is
    reached. Enter the store through its maps under core P2, and check
    every stop condition before the first side effect.
@@ -291,7 +292,8 @@ external authorization that names the store and the routine.
 6. Treat a persistent store change as an ordinary authorized write under
    `engram-write` or `engram-maintain`; a routine gets no exemption from
    schemas, policies, or preparation hooks.
-7. Deliver what the instructions say. Advance the execution state last and
+7. Confirm publication before effects that depend on shared memory.
+   Deliver only as authorized. Advance the execution state last and
    only for the part that completed, leave a result for every outcome in
    the host's run log, and report what needs a decision instead of
    deciding it.

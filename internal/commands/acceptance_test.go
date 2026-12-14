@@ -306,3 +306,29 @@ func readFileForTest(t *testing.T, name string) []byte {
 func trimLF(value string) string {
 	return string(bytes.TrimSuffix([]byte(value), []byte("\n")))
 }
+
+func TestCommitDryRunPreservesModeOnRejectedPresentation(t *testing.T) {
+	root := managedFixture(t)
+	headBefore := head(t, root)
+	index := filepath.Join(root, ".git", "index")
+	indexBefore := readFileForTest(t, index)
+	// An effective attribute is enough to reject the presentation. No
+	// filter executable or key material is installed or needed.
+	attrs := filepath.Join(root, ".git", "info", "attributes")
+	if err := os.MkdirAll(filepath.Dir(attrs), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(attrs, []byte("*.md filter=git-crypt diff=git-crypt\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	envelope := runAcceptanceJSON(t, root, "commit", "--dry-run", "--format", "json")
+	assertEnvelope(t, envelope, "commit", cli.OutcomeIssues, 1)
+	result := decodeObject(t, envelope.Result)
+	if result["dry_run"] != true || result["created"] != false || result["changes"] != nil || result["commit"] != nil {
+		t.Fatalf("premature rejection lost dry-run state: %#v", result)
+	}
+	findings := result["validation"].(map[string]any)["findings"].([]any)
+	if len(findings) == 0 || findings[0].(map[string]any)["code"] != "E601" || head(t, root) != headBefore || !bytes.Equal(indexBefore, readFileForTest(t, index)) {
+		t.Fatalf("rejected presentation: %#v", result)
+	}
+}

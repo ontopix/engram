@@ -683,7 +683,7 @@ func releaseAssets(ctx context.Context, root string, tracked map[string]struct{}
 	names := []string{
 		"CHANGELOG.md", "CONTRIBUTING.md", "LICENSE", "README.md", "SECURITY.md",
 		"SUPPORT.md", "THIRD_PARTY_NOTICES.md", "licenses/go/LICENSE.txt",
-		"licenses/go/PATENTS.txt", "skills/manifest-v1.json", "examples/README.md",
+		"licenses/go/PATENTS.txt", "skills/manifest-v1.json", "examples/README.md", "examples/install-package.go",
 	}
 	for _, tree := range []struct {
 		root       string
@@ -695,7 +695,9 @@ func releaseAssets(ctx context.Context, root string, tracked map[string]struct{}
 		{root: "examples/schema-versions", extensions: map[string]bool{".md": true, ".yaml": true}},
 		{root: "examples/journal", extensions: map[string]bool{".md": true, ".yaml": true, ".txt": true}},
 		{root: "examples/packages", extensions: map[string]bool{".md": true, ".yaml": true}},
-		{root: "examples/integrations", extensions: map[string]bool{".md": true, ".sh": true}},
+		{root: "examples/integrations", extensions: map[string]bool{".md": true, ".sh": true, ".go": true, ".py": true, ".json": true}},
+		{root: "tools/shared-pilot", extensions: map[string]bool{".md": true, ".py": true}},
+		{root: "tools/bench", extensions: map[string]bool{".md": true, ".py": true}},
 	} {
 		treeNames := releaseTreeNames(tracked, tree.root, tree.extensions)
 		names = append(names, treeNames...)

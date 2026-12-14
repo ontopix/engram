@@ -60,7 +60,10 @@ type Error struct {
 	Hook       string
 	Diagnostic *Diagnostic
 	Validation *checker.Result
-	Err        error
+	// Changes is the definitive diff when final validation rejects the
+	// candidate. It stays nil if no such diff could be computed.
+	Changes []changeset.Change
+	Err     error
 }
 
 func (e *Error) Error() string {

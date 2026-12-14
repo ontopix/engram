@@ -40,6 +40,7 @@ const (
 	CommandPull                   CommandName = "pull"
 	CommandPush                   CommandName = "push"
 	CommandSync                   CommandName = "sync"
+	CommandShared                 CommandName = "shared"
 	CommandVersion                CommandName = "version"
 )
 
@@ -142,7 +143,7 @@ func DefaultModel() *Model {
 		},
 		HelpCategories: []HelpCategorySpec{
 			{Title: "Create, obtain, and connect stores", Commands: []string{"init", "clone", "attach", "detach", "setup", "config"}},
-			{Title: "Inspect state", Commands: []string{"status", "diff", "log", "check", "routines"}},
+			{Title: "Inspect state", Commands: []string{"status", "shared", "diff", "log", "check", "routines"}},
 			{Title: "Work on the current draft", Commands: []string{"add", "fmt", "new", "mv", "schema"}},
 			{Title: "Accept and undo changes", Commands: []string{"commit", "revert"}},
 			{Title: "Manage hooks and trust", Commands: []string{"hooks"}},
@@ -171,6 +172,7 @@ func DefaultModel() *Model {
 			{Name: CommandConfigSyncRevoke, Path: []string{"config", "sync", "revoke"}, Usage: "engram config sync revoke", Summary: "Remove this clone's synchronization grant", Positionals: positionals(0, 0), Store: StoreAllowed},
 			{Name: CommandConfigSyncShow, Path: []string{"config", "sync", "show"}, Usage: "engram config sync show", Summary: "Show this clone's synchronization grant", Positionals: positionals(0, 0), Store: StoreAllowed},
 			{Name: CommandStatus, Path: []string{"status"}, Usage: "engram status", Summary: "Show working draft and initial candidate status", Positionals: positionals(0, 0), Store: StoreAllowed},
+			{Name: CommandShared, Path: []string{"shared"}, Usage: "engram shared [REMOTE [BRANCH]] [--refresh] [--export PATH]", Summary: "Verify the last observed shared revision", Positionals: positionals(0, 2, "REMOTE", "BRANCH"), Options: []OptionSpec{flag("refresh", "--refresh"), value("export", "PATH", "--export")}, Store: StoreAllowed},
 			{Name: CommandDiff, Path: []string{"diff"}, Usage: "engram diff [REV-A [REV-B]] [--staged|--cached] [--stat|--name-only]\nengram diff --since REV [--stat|--name-only]", Summary: "Show changes between store states", Positionals: positionals(0, 2, "REV-A", "REV-B"), Options: []OptionSpec{flag("staged", "--staged", "--cached"), value("since", "REV", "--since"), flag("stat", "--stat"), flag("name-only", "--name-only")}, Store: StoreAllowed, Validate: validateDiff},
 			{Name: CommandLog, Path: []string{"log"}, Usage: "engram log [-n COUNT] [--oneline]", Summary: "Show accepted store history", Positionals: positionals(0, 0), Options: []OptionSpec{value("count", "COUNT", "-n"), flag("oneline", "--oneline")}, Store: StoreAllowed, Validate: validateLog},
 			{Name: CommandAdd, Path: []string{"add"}, Usage: "engram add PATH...\nengram add --all", Summary: "Add working draft changes to the initial candidate", Positionals: positionals(0, -1, "PATH"), Options: []OptionSpec{flag("all", "--all")}, Store: StoreAllowed, Validate: validateAdd},
@@ -191,7 +193,7 @@ func DefaultModel() *Model {
 			{Name: CommandDoctor, Path: []string{"doctor"}, Usage: "engram doctor [PATH] [--check-history] [--recover] [--format text|json]", Summary: "Diagnose integration and recovery state", Positionals: positionals(0, 1, "PATH"), Options: []OptionSpec{flag("check-history", "--check-history"), flag("recover", "--recover")}, Store: StoreConditional, Validate: validateDoctor},
 			{Name: CommandPull, Path: []string{"pull"}, Usage: "engram pull [REMOTE [BRANCH]] [--if-stale DURATION]\nengram pull --continue\nengram pull --abort", Summary: "Synchronize accepted history from a remote", Positionals: positionals(0, 2, "REMOTE", "BRANCH"), Options: []OptionSpec{flag("continue", "--continue"), flag("abort", "--abort"), value("if-stale", "DURATION", "--if-stale")}, Store: StoreAllowed, Validate: validatePull},
 			{Name: CommandPush, Path: []string{"push"}, Usage: "engram push [REMOTE [BRANCH]]", Summary: "Publish accepted history to a remote", Positionals: positionals(0, 2, "REMOTE", "BRANCH"), Store: StoreAllowed},
-			{Name: CommandSync, Path: []string{"sync"}, Usage: "engram sync [REMOTE [BRANCH]] [--max-attempts N] [--keep-replay] [--lock-timeout DURATION]", Summary: "Integrate remote history and publish local history", Positionals: positionals(0, 2, "REMOTE", "BRANCH"), Options: []OptionSpec{maxAttempts, flag("keep-replay", "--keep-replay"), value("lock-timeout", "DURATION", "--lock-timeout")}, Store: StoreAllowed, Validate: validateSync},
+			{Name: CommandSync, Path: []string{"sync"}, Usage: "engram sync [REMOTE [BRANCH]] [--max-attempts N] [--keep-replay] [--expect-remote BASE] [--lock-timeout DURATION]", Summary: "Integrate remote history and publish local history", Positionals: positionals(0, 2, "REMOTE", "BRANCH"), Options: []OptionSpec{maxAttempts, flag("keep-replay", "--keep-replay"), value("expect-remote", "BASE", "--expect-remote"), value("lock-timeout", "DURATION", "--lock-timeout")}, Store: StoreAllowed, Validate: validateSync},
 			{Name: CommandVersion, Path: []string{"version"}, Usage: "engram version [--format text|json]", Summary: "Show CLI and specification compatibility", Positionals: positionals(0, 0), Store: StoreForbidden},
 		},
 	}
