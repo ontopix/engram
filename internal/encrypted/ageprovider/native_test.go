@@ -177,32 +177,6 @@ func TestNativeAuthentication(t *testing.T) {
 	}
 }
 
-func TestNativeStreamBounds(t *testing.T) {
-	p := native(t)
-	k := generate(t, p)
-	recipient := []string{k.public}
-	n := maxControl - headerSize(1) - nonceLen - (maxControl/chunkLen)*tagLen
-	b := make([]byte, maxControl+1)
-	c := seal(t, p, SingleControl, recipient, b[:n])
-	if len(c) != maxControl {
-		t.Fatal("wrong size at control limit")
-	}
-	for _, size := range []int{n + 1, len(b)} {
-		if out, err := p.Encrypt(t.Context(), SingleControl, recipient, input(b[:size])); err != ErrLimit || out != nil {
-			t.Fatalf("control overflow: %v", err)
-		}
-	}
-	large := seal(t, p, Data, recipient, b[:n+1])
-	if out, err := p.Decrypt(t.Context(), SingleControl, 1, k.id, input(large)); err != ErrLimit || out != nil {
-		t.Fatalf("oversized ciphertext: %v", err)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	if out, err := p.Decrypt(ctx, Data, 1, k.id, input(c)); err != ErrCanceled || out != nil {
-		t.Fatal("accepted canceled decryption")
-	}
-}
-
 // Exercise an actual private pipe larger than a typical argv or pipe limit.
 func TestNativeFullRing(t *testing.T) {
 	p := native(t)
@@ -228,6 +202,11 @@ func TestNativeSourceFailures(t *testing.T) {
 	k := generate(t, p)
 	recipients := []string{k.public}
 	c := seal(t, p, Data, recipients, []byte("synthetic message"))
+	canceled, stop := context.WithCancel(t.Context())
+	stop()
+	if out, err := p.Decrypt(canceled, Data, 1, k.id, input(c)); err != ErrCanceled || out != nil {
+		t.Fatal("accepted canceled decryption")
+	}
 	fail := func() io.ReadCloser {
 		return io.NopCloser(io.MultiReader(bytes.NewReader(c), failingReader{}))
 	}

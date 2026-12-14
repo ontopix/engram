@@ -31,9 +31,10 @@ func encryptedSize(plain, count int) int {
 	return headerSize(count) + nonceLen + plain + chunks*tagLen
 }
 
-// StanzaCount checks binary framing only. For a signed ring whose directory
-// is still encrypted, retain this count and check it against members + 1 as
-// soon as the directory is available. It proves neither membership nor origin.
+// StanzaCount checks binary framing only. One stanza can also be data, so
+// callers must separately enforce the 2 MiB limit on signed control files
+// before reading them. Decrypt enforces this again using the supplied kind.
+// Compare the ring count against members + 1 once the directory is available.
 func StanzaCount(ciphertext []byte) (int, error) {
 	if len(ciphertext) > maxData {
 		return 0, ErrLimit
@@ -45,7 +46,12 @@ func StanzaCount(ciphertext []byte) (int, error) {
 	if n > 1 && len(ciphertext) > maxControl {
 		return 0, ErrLimit
 	}
-	if len(ciphertext) < encryptedSize(0, n) {
+	// A full chunk can itself be final. Any following chunk needs at
+	// least one plaintext byte plus its tag. Only an empty file can
+	// have a single tag with no plaintext.
+	payload := len(ciphertext) - headerSize(n) - nonceLen
+	tail := payload % (chunkLen + tagLen)
+	if payload < tagLen || (payload > tagLen && tail > 0 && tail <= tagLen) {
 		return 0, ErrFormat
 	}
 	return n, nil

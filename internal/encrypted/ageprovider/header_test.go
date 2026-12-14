@@ -99,6 +99,29 @@ func TestStrictFraming(t *testing.T) {
 	}
 }
 
+func TestPayloadLengthGaps(t *testing.T) {
+	// Only the very first chunk can contain a tag and no plaintext.
+	// Each subsequent chunk needs at least one byte plus a 16-byte tag.
+	for _, n := range []int{1, 2, maxStanzas} {
+		const full = (64 << 10) + 16
+		b := framing(n)
+		start := len(b) - 16 // Exclude the fixture's single empty-message tag.
+		b = append(b, make([]byte, 2*full+1)...)
+		for _, size := range []int{16, 17, full, full + 17, 2 * full, 2*full + 17} {
+			if got, err := StanzaCount(b[:start+size]); got != n || err != nil {
+				t.Fatalf("rejected representable payload length %d", size)
+			}
+		}
+		for _, base := range []int{full, 2 * full} {
+			for extra := 1; extra <= 16; extra++ {
+				if got, err := StanzaCount(b[:start+base+extra]); got != 0 || err != ErrFormat {
+					t.Fatalf("accepted impossible payload length %d", base+extra)
+				}
+			}
+		}
+	}
+}
+
 func FuzzStanzaCount(f *testing.F) {
 	f.Add(framing(1))
 	f.Add(framing(2))
