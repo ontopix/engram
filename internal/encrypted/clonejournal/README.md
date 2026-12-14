@@ -97,11 +97,18 @@ audit and final local and remote rechecks before returning an `Audit`.
 Reconstruct Floor from the checked prefix including its actual inner tip.
 Return the remaining data links in Tail and the exact resulting checkpoint,
 audit digest and signed policy expiry. At equality the tail is empty.
-A pending later A, denial, invalid transition or uncertain audit must stop
-the caller. Report failure from the callback. Earlier holds remain durable,
-including preventive holds across unverified data. Successful verification
-through the retained line discharges those holds. An authenticated
-conflicting hold freezes the binding.
+For a later pending A, verify the entire existing prefix and submit its
+exact pending checkpoint, digest and unexpired policy deadline. A successful
+restricted scan returns `ErrPending` and no live result. Read the protected
+journal to recover `Pending` for administrative reconciliation. The original
+observation, installation and all holds remain unchanged. An expired A
+deadline cannot unfreeze writers or authorize a new transfer. Starting a
+new scan invalidates this private scan receipt while keeping every hold.
+
+Report a denial, invalid transition or uncertain audit as a callback error.
+Earlier holds remain durable, including preventive holds across unverified
+data. Only successful verification through a compatible live successor can
+discharge them. An authenticated conflicting hold freezes the binding.
 
 For an invited clone, call `BeginInstall` before the installer changes
 anything. The installer owns crash-safe staging, destination exclusion

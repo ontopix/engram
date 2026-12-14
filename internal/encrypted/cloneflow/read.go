@@ -176,7 +176,8 @@ func (r *Reader) audit(ctx context.Context, line []outergit.Entry, floor wire.Re
 		}
 		return verifiedLine{result: Result{Checkpoint: pending}}, nil
 	}
-	if len(policies) == 0 || records[len(records)-1].Kind == wire.Authorize || m.Retired == nil || now <= 0 {
+	pending := records[len(records)-1].Kind == wire.Authorize
+	if len(policies) == 0 || m.Retired == nil || now <= 0 {
 		return zero, ErrAudit
 	}
 	opener, err := r.age.Recipient(ctx, m.Identity)
@@ -239,7 +240,7 @@ func (r *Reader) audit(ctx context.Context, line []outergit.Entry, floor wire.Re
 		}
 	}
 	signed, err := admin.VerifyWriters(ctx, writers)
-	if err != nil || signed.Head().Frozen {
+	if err != nil || signed.Head().Frozen != pending {
 		return zero, ErrAudit
 	}
 	var v verifiedLine
@@ -310,7 +311,11 @@ func (r *Reader) audit(ctx context.Context, line []outergit.Entry, floor wire.Re
 		return zero, ErrAudit
 	}
 	fmt.Fprintln(sum, v.result.Checkpoint.Record, policy)
-	v.result.Data = previous
+	// A later A blocks the release of plaintext, but only after every
+	// prior policy, writer, ciphertext and inner transition has been checked.
+	if !pending {
+		v.result.Data = previous
+	}
 	v.result.Expires = expires
 	v.result.Digest = hex.EncodeToString(sum.Sum(nil))
 	return v, nil

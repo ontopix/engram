@@ -45,6 +45,15 @@ type Observation struct {
 	PolicyExpires, At int64
 }
 
+// PendingAudit is a private receipt for a verified prefix ending at a
+// post-genesis A. It grants no data access or publication authority.
+// The authorization deadline may have expired while the freeze remains.
+type PendingAudit struct {
+	Head              evidence.Checkpoint
+	Digest            string
+	PolicyExpires, At int64
+}
+
 // Receive holds the directory lock across one synchronous scan. Use the
 // supplied floor with wire.NewRestrictiveVerifier. Call Keep serially before
 // processing the next record. A failed scan cannot undo a prior hold.
@@ -67,6 +76,8 @@ func (j Journal) Receive(ctx context.Context, generation uint64, scan func(conte
 		}
 		// If a write fails or the process dies between authentication and
 		// persistence, no later call may silently use the earlier snapshot.
+		// Invalidate the prior scan receipt, never its durable holds.
+		s.Pending = PendingAudit{}
 		s.Receiving, s.RefreshRequired = true, true
 		if err := t.commit(); err != nil {
 			return err
@@ -222,6 +233,9 @@ func (r *reception) finish(a Audit) error {
 		return err
 	}
 	if r.count > 0 && s.Holds[r.count-1].Kind == wire.Authorize {
+		if h.Sequence > 1 {
+			return r.freeze(a, s.Holds[r.count-1])
+		}
 		if h.Sequence != 1 || h != s.Creation.Authorization || h.Target != s.Holds[0].Target || h.Deadline != s.Holds[0].Deadline ||
 			a.Digest != "" || a.Receipt != "" || a.PolicyExpires != 0 {
 			return ErrBlocked
@@ -252,4 +266,24 @@ func (r *reception) finish(a Audit) error {
 	s.Observed = Observation{Head: h, Digest: a.Digest, At: s.TimeFloor, PolicyExpires: a.PolicyExpires}
 	s.Holds = nil
 	return nil
+}
+
+// freeze records a completed audit without discharging any holds or
+// advancing the live observation. Receive commits this even on ErrPending.
+func (r *reception) freeze(a Audit, hold wire.Restriction) error {
+	s, h := &r.state, a.Head
+	if r.base.Sequence < 3 || len(a.Tail) != 0 || a.Receipt != "" || h.Sequence != hold.Sequence ||
+		h.Commit != hold.OID || h.Record != hold.ID || h.Policy != hold.PolicyID || h.Revision != hold.Revision ||
+		h.Epoch != hold.Epoch || h.Target != hold.Target || h.Deadline != hold.Deadline ||
+		!oid(h.Inner, h.Tip) || !hashes(a.Digest) || !r.data && h.Tip != r.base.Tip {
+		return ErrLine
+	}
+	if a.PolicyExpires <= s.TimeFloor {
+		return ErrTime
+	}
+	if h.Policy == s.Observed.Head.Policy && a.PolicyExpires != s.Observed.PolicyExpires {
+		return ErrInvalid
+	}
+	s.Pending = PendingAudit{Head: h, Digest: a.Digest, At: s.TimeFloor, PolicyExpires: a.PolicyExpires}
+	return ErrPending
 }

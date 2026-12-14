@@ -75,6 +75,23 @@ journal, decrypted data, private exchange or host material.
    requires a new restrictive receive. The installed checkout is inspected
    before completion is recorded. It has a local branch and no remote.
 
+## E5 pending changes
+
+A later pending authorization requires a fresh audit of every previous
+policy and data transition. The authenticated authorization is retained
+before the audit. On complete verification the journal records the
+pending target, deadline, digest and earlier inner tip separately, and
+`Reader.Receive` returns `clonejournal.ErrPending` without a data handle.
+A missing key or invalid transition leaves the hold and no new receipt.
+A pending audit grants neither installation nor policy release. Policy
+expiry still blocks ordinary acquisition. Custodian recovery is a separate
+operation.
+
+`TestPendingAuthorizationAuditsWithoutReleasingData` adds a signed A2
+in memory to the native genesis vector and checks an invalid intermediate
+transition under the same freeze. The journal package separately covers
+intervening data, rejected rescans and acceptance of a verified successor.
+
 ## Evidence and limits
 
 | Test | Scope |

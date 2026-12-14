@@ -112,6 +112,8 @@ func (r *Reader) scan(ctx context.Context, floor wire.RestrictiveFloor, keep clo
 // Receive binds an audited observation to the caller's protected generation.
 // Pending genesis returns no data. Only an authorized creator can confirm a
 // pair. Neither an unverified prefix nor a failed final CAS yields a Result.
+// A verified post-genesis authorization returns clonejournal.ErrPending.
+// Read the private journal for the administrative receipt and retained holds.
 func (r *Reader) Receive(ctx context.Context, j clonejournal.Journal, generation uint64, m Material, confirm Confirmation) (clonejournal.State, Result, error) {
 	var empty clonejournal.State
 	if r == nil || j.Pin.Binding != r.binding || j.Now == nil || (!j.Pin.Creation && m.Grant != j.Pin.Grant) {

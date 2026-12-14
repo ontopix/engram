@@ -25,6 +25,7 @@ const (
 	ErrStorage    Error = "private storage unavailable"
 	ErrChanged    Error = "concurrent change"
 	ErrBlocked    Error = "unresolved obligation"
+	ErrPending    Error = "pending administrative authorization"
 	ErrLine       Error = "incompatible history"
 	ErrTime       Error = "unreliable time or expired authority"
 	ErrLimit      Error = "budget exceeded"
@@ -79,6 +80,7 @@ type State struct {
 	Holds                      []wire.Restriction
 	Conflict                   wire.Restriction
 	Observed                   Observation
+	Pending                    PendingAudit `json:",omitzero"`
 	Installation               Installation
 }
 
