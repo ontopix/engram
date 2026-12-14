@@ -412,9 +412,11 @@ branch replacement or missing evidence. Keep guarded publication isolated
 from automatic grants and retries. Reserve the guard before making any
 protected acceptance eligible for publication, then record its exact range
 under the same lock. Test crashes on both sides of the ref update.
-Test later ordinary pushes, including descendants
-and post-commit synchronization, until explicit review or verified inclusion
-releases the hold. Test redaction of progress, errors and logs separately
+For a one-shot guard on an existing commit, check for unresolved attempts
+and persist the exact hold under the operation lock before any network
+call, including the first observation. Test later ordinary pushes, including
+descendants and post-commit synchronization, until explicit review or verified
+inclusion releases the hold. Test redaction of progress, errors and logs separately
 from deliberately requested private conflict details and exports.
 
 Make authority tests enumerate every network-capable path. Include
@@ -463,7 +465,7 @@ failures after a process restart.
 | L | Two writers race on disjoint notes and on the same path. Retain, resolve, continue and abort a replay. | Bounded attempts. Exact conflict behavior and preservation of local changes. No publication during active replay or recovery. |
 | M | Lose the response before and after acceptance, including during policy changes. Crash after dispatch and before persisting a receipt. | Reconcile the exact attempt once. No duplicate data or policy operation. Unknown stays unknown. |
 | N | Change only membership while inner tips match. Move the policy during an attempt. | Re-evaluate authorization and the outer base. A revoked writer cannot publish using a quick path. |
-| O | Delete the branch, publish ordinary data or change policy under a guard. Lose a response and restart. Try descendant sync, divergent replay, already-satisfied changes and mixed-mode bases. | Hold the original range before acceptance. No automatic retry, transformed range, downgraded guard or duplicate effect. |
+| O | Test guards established before acceptance and on existing work. Delete the branch, publish ordinary data or change policy. Lose a response and restart. Try descendant sync, divergent replay, already-satisfied changes and mixed-mode bases. | Reserve before acceptance or persist the existing range before first remote contact. No automatic retry, transformed range, downgraded guard or duplicate effect. |
 | P | Run offline and refreshed reads, local acceptance, explicit export and opt-in sync with provider failures. Compare private conflict and recovery views with progress and diagnostic logs. | No hidden network request or rollback of accepted work. Sensitive paths and messages occur only in authorized private results. |
 | Q | Recreate or move a checkout, alter an alias, drop state, reuse grants in a linked worktree, use old clients or omit age. | No inherited authority. Document the host boundary for direct Git or stripped clones. Existing plaintext workflows still pass. |
 | R | Migrate an existing synthetic history, simulate a failed cutover, then restore from a clean environment. | One authoritative destination at all times. No automatic dual publication. Exact audited history survives. |
@@ -473,6 +475,14 @@ failures after a process restart.
 | V | Restore a coherent older controller with an identical remote tip but missing exposure, consumed proofs, withdrawn grants, denials and a held range. | Require outside evidence of local obligations. Invalidate old grants and block unreconciled work, including replay. Matching remote observations alone cannot release it. |
 | W | Lose ordinary identities, replace the sole custodian, consume the instruction, lose the acknowledgment and restart both peers. Let the new policy expire. | Recover the exact authenticated receipt once without repeating handover. Require restricted renewal before live use or remain frozen with the backup. |
 | X | Replace an expired channel above 1 GiB with lost source administration. Interrupt between ranges. Test a missing bundle and substituted final instruction. | Verify independent migration authority, separate initial and final receipts and all original ranges. No prefix can activate the target. Stop on missing evidence. |
+
+For O, start with an accepted local commit, no prior hold and no pending
+transfer. Request guarded publication. At entry to the first remote read,
+verify the exact hold is durable. Interrupt that read before any upload
+intent exists. Restart from disk and verify ordinary sync, automatic
+publication and replay remain blocked. Repeat with a failed precondition.
+Inject a hold persistence failure and an unresolved earlier attempt in
+separate runs. Each must produce zero network calls.
 
 For F, inspect **decompressed** Git objects and the outbound pack inventory,
 including unreachable objects retained by the disposable receiver. Test the

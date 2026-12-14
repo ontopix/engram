@@ -881,7 +881,8 @@ This profile establishes no independent trusted time of publication.
    lock. Stop for active or interrupted replay, pending pull transition,
    recovery journal, pending authorization, unresolved publication, lost
    trust or a guard covering the outgoing range that the caller did not
-   supply. Local acceptance has no network dependency.
+   supply. For a guarded request, establish or verify the durable hold
+   under §7.4 before step 2. Local acceptance has no network dependency.
 2. Observe and validate the outer branch under §5. Verify the current
    role and key. For an ordinary synchronizing operation, integrate or
    replay divergence under [Git annex §7.2](../spec/annex-git.md#72-divergent-replay)
@@ -977,10 +978,18 @@ accepted base and decision ID **before** local acceptance can expose a
 candidate to ordinary or automatic publication. Under the operation lock,
 bind the held range to the actual accepted tip before releasing the lock.
 A crash between reservation and binding holds the whole uncertain range.
-Keep this local step network-silent. A later one-shot guard over existing
-work cannot protect a transfer that has already started. Reject that use
-until earlier intents are reconciled. A new A or policy invalidates the
-decision even when the Markdown is identical.
+Keep this local step network-silent.
+
+For a one-shot guard on previously accepted work, acquire the operation
+lock and check for earlier attempts. If any remain unresolved, stop before
+network access and require separate reconciliation. A new guard cannot
+protect a transfer already in progress. Under the same lock validate the
+local binding and durably bind the decision ID, expected base, branch and
+exact accepted range through the captured tip **before the first network
+operation**, including observation of the remote. If persistence fails,
+do not contact the remote. The hold survives interruption and precondition
+failure, even when no publication intent has been written yet. A new A or
+policy invalidates the decision even when the Markdown is identical.
 
 Check holds before computing or applying any [divergent replay](../spec/annex-git.md#72-divergent-replay),
 including pull, sync, continuation and automatic paths. Refuse an operation
