@@ -158,19 +158,38 @@ func (c Codec) Respond(ctx context.Context, pending Enrollment, challenge []byte
 		return nil, ErrUnavailable
 	}
 	sig, err := sign(ctx, pending.WriterKey, bytes.Clone(line))
-	if err != nil || !validSignature(pending.WriterKey, line, sig) {
+	if err != nil || len(sig) != ed25519.SignatureSize {
 		return nil, ErrProof
 	}
-	if err := checkContext(ctx); err != nil {
+	signature := [ed25519.SignatureSize]byte(sig)
+	if err := c.checkSignature(ctx, pending.WriterKey, line, signature); err != nil {
 		return nil, err
 	}
-	return append(line, sig...), nil
+	return append(line, signature[:]...), nil
 }
 
-// proofPrefix has already required the strict public-key provider.
-func validSignature(key string, line, sig []byte) bool {
+// A signing provider can require a narrower domain for R in both directions.
+// The base proof reader still checks the equation for every provider.
+type signaturePoints interface {
+	ValidateSignatureR(context.Context, [ed25519.PublicKeySize]byte) error
+}
+
+// proofPrefix already checked A. Both callers enforce the exact signature size.
+func (c Codec) checkSignature(ctx context.Context, key string, line []byte, sig [ed25519.SignatureSize]byte) error {
+	if err := checkContext(ctx); err != nil {
+		return err
+	}
+	if points, ok := c.Signing.(signaturePoints); ok {
+		verdict := points.ValidateSignatureR(ctx, [ed25519.PublicKeySize]byte(sig[:]))
+		if err := pointResult(ctx, verdict, ErrProof); err != nil {
+			return err
+		}
+	}
 	raw, err := hex.DecodeString(key)
-	return err == nil && len(raw) == ed25519.PublicKeySize && ed25519.Verify(raw, line, sig)
+	if err != nil || len(raw) != ed25519.PublicKeySize || !ed25519.Verify(raw, line, sig[:]) {
+		return ErrProof
+	}
+	return checkContext(ctx)
 }
 
 func (c Codec) verifyProof(ctx context.Context, e Enrollment, response []byte, now int64, store ProofStore) ([32]byte, error) {
@@ -194,9 +213,11 @@ func (c Codec) verifyProof(ctx context.Context, e Enrollment, response []byte, n
 	if err != nil {
 		return digest, err
 	}
-	if subtle.ConstantTimeCompare(line, response[:lineSize]) != 1 ||
-		e.Role == Writer && !validSignature(e.WriterKey, line, response[lineSize:]) {
+	if subtle.ConstantTimeCompare(line, response[:lineSize]) != 1 {
 		return digest, ErrProof
+	}
+	if e.Role == Writer {
+		return digest, c.checkSignature(ctx, e.WriterKey, line, [ed25519.SignatureSize]byte(response[lineSize:]))
 	}
 	return digest, checkContext(ctx)
 }

@@ -186,10 +186,19 @@ func (c Codec) signingKey(ctx context.Context, encoded string) ([ed25519.PublicK
 		return key, ErrFormat
 	}
 	_, _ = hex.Decode(key[:], []byte(encoded))
-	if c.Signing.ValidateSigningKey(ctx, key) != nil {
-		return key, ErrKey
+	return key, pointResult(ctx, c.Signing.ValidateSigningKey(ctx, key), ErrKey)
+}
+
+// Keep provider diagnostics private and distinguish unavailable checks
+// from negative verdicts for public keys and proof signatures.
+func pointResult(ctx context.Context, err error, invalid Error) error {
+	if ctx.Err() != nil {
+		return ErrCanceled
 	}
-	return key, checkContext(ctx)
+	if err != nil && err != ErrUnavailable {
+		return invalid
+	}
+	return err
 }
 
 func (c Codec) validateMember(ctx context.Context, m Member) error {
