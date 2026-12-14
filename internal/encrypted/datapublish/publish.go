@@ -145,6 +145,10 @@ type window struct {
 }
 
 func (w *window) check(ctx context.Context) error {
+	return w.checkObserved(ctx, nil)
+}
+
+func (w *window) checkObserved(ctx context.Context, observe func(int64) error) error {
 	if ctx.Err() != nil {
 		return failure(ctx, nil)
 	}
@@ -152,10 +156,21 @@ func (w *window) check(ctx context.Context) error {
 	if ctx.Err() != nil {
 		return failure(ctx, nil)
 	}
-	if err != nil || now <= 0 || now < w.floor || now >= w.until {
+	if err != nil || now <= 0 || now < w.floor {
 		return ErrTime
 	}
+	// Expiration denies the operation. The trusted time that caused the
+	// denial still advances the floor and must reach the host.
 	w.floor = now
+	if observe != nil && observe(now) != nil {
+		return ErrTime
+	}
+	if now >= w.until {
+		return ErrTime
+	}
+	if ctx.Err() != nil {
+		return failure(ctx, nil)
+	}
 	return nil
 }
 

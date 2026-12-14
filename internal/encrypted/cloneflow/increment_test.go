@@ -200,6 +200,10 @@ func TestEncryptedIncrementDeliveryClockRegression(t *testing.T) {
 	exerciseIncrement(t, "sha1", "sha256", "delivery-clock")
 }
 
+func TestEncryptedIncrementDeliveryExpiry(t *testing.T) {
+	exerciseIncrement(t, "sha256", "sha1", "delivery-expiry")
+}
+
 type stageClock struct {
 	outergit.Transport
 	host *incrementHost
@@ -250,7 +254,7 @@ func exerciseIncrement(t *testing.T, inner, outer, fault string) {
 	// Only the preparer's last private sample jumps ahead. The very
 	// next call to the host clock sees a lower value above both journals.
 	privateTime := host.Now
-	if fault == "delivery-clock" {
+	if fault == "delivery-clock" || fault == "delivery-expiry" {
 		privateTime = func(ctx context.Context) (int64, error) {
 			curr, e := log.Read(ctx)
 			if e != nil {
@@ -258,6 +262,9 @@ func exerciseIncrement(t *testing.T, inner, outer, fault string) {
 			}
 			if curr.Last().Phase == datajournal.Unknown && host.peak == 0 {
 				host.peak = time.Now().Unix() + 60
+				if fault == "delivery-expiry" {
+					host.peak = curr.Last().Authority.Expires
+				}
 				host.clock = host.peak - 10
 				return host.peak, nil
 			}
@@ -283,12 +290,15 @@ func exerciseIncrement(t *testing.T, inner, outer, fault string) {
 		t.Fatal("missing prepared data intent")
 	}
 	proposal := draft.proposal
-	if fault == "clock" || fault == "delivery-clock" {
+	if fault == "clock" || fault == "delivery-clock" || fault == "delivery-expiry" {
 		var wrapped outergit.Transport = stageClock{Transport: lost, host: host}
 		var expected error = outergit.ErrBlocked
 		if fault == "delivery-clock" {
 			wrapped = lost
 			expected = datajournal.ErrTime
+		} else if fault == "delivery-expiry" {
+			wrapped = lost
+			expected = datapublish.ErrTime
 		}
 		report, e := w.handoff(ctx, state, draft, wrapped, hash([]byte(nonce())))
 		if !errors.Is(e, expected) || report.Dispatch != outergit.BeforeHandoff || lost.calls != 0 || host.peak == 0 || host.clock >= host.peak {
@@ -298,6 +308,12 @@ func exerciseIncrement(t *testing.T, inner, outer, fault string) {
 		must(t, e)
 		if retained.Last().Phase != datajournal.Unknown || retained.TimeFloor != host.peak || retained.Last().Dispatch.At == 0 {
 			t.Fatal("staging clock or exposure lost")
+		}
+		if fault == "delivery-expiry" && (retained.TimeFloor != req.Authority.Expires || host.clock != req.Authority.Expires-10) {
+			t.Fatal("failed to retain the exclusive delivery deadline across rollback")
+		}
+		if _, e := openLog().ProtectTime(ctx, retained.Generation, req.Attempt, retained.TimeFloor); !errors.Is(e, datajournal.ErrTime) {
+			t.Fatal("reopened host accepted the regressed clock")
 		}
 		must(t, r.CheckHead(ctx, initial))
 		return

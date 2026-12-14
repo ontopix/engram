@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -178,5 +179,41 @@ func TestDeliveryClockCrossesHostBoundary(t *testing.T) {
 	env, err = h.DeliverChecked(t.Context(), func(context.Context, Intent) (Exposure, error) { called = true; return Exposure{}, nil }, func(int64) error { return ErrTime })
 	if called || err != ErrTime || !empty(env) {
 		t.Fatal("rejected clock reached authorization")
+	}
+}
+
+func TestDeliveryReportsTrustedExpiry(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		before, after int64
+		want          []int64
+	}{
+		{"before authorization", 200, 190, []int64{200}},
+		{"at deadline", 100, 200, []int64{100, 200}},
+		{"after deadline", 100, 201, []int64{100, 201}},
+		{"regression", 110, 100, []int64{110}},
+		{"provider failure", 100, 300, []int64{100}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := tc.before
+			h := handoff(t, &now)
+			var samples []int64
+			calls := 0
+			env, err := h.DeliverChecked(t.Context(), func(ctx context.Context, i Intent) (Exposure, error) {
+				calls++
+				now = tc.after
+				if tc.name == "provider failure" {
+					h.state.clock.now = func(context.Context) (int64, error) { return now, errors.New("unavailable") }
+				}
+				return Exposure{Intent: i, At: tc.before}, nil
+			}, func(at int64) error {
+				samples = append(samples, at)
+				return nil
+			})
+			if err != ErrTime || !empty(env) || !slices.Equal(samples, tc.want) ||
+				tc.before < 200 && calls != 1 || tc.before >= 200 && calls != 0 {
+				t.Fatalf("unexpected expiry result %v, samples %v, calls %d", err, samples, calls)
+			}
+		})
 	}
 }

@@ -270,6 +270,29 @@ func (j Journal) ClosePrepared(ctx context.Context, generation uint64, attempt s
 	})
 }
 
+// RetainTime preserves a trusted sample when private delivery was denied.
+// The callback may have failed before Dispatch or lost its acknowledgement
+// after recording exposure. Reload the exact pending intent, and change
+// only its clock floor. Success never grants permission to transfer.
+func (j Journal) RetainTime(ctx context.Context, expected Intent, high int64) error {
+	t, err := j.open(ctx)
+	if err != nil {
+		return err
+	}
+	a := t.state.Last()
+	if !a.Pending() || a.Intent != expected {
+		return ErrChanged
+	}
+	if high <= 0 {
+		return ErrTime
+	}
+	if high <= t.state.TimeFloor {
+		return nil
+	}
+	t.state.TimeFloor = high
+	return t.commit()
+}
+
 // ProtectTime persists the highest trusted sample from private staging
 // before checking the final clock. It neither performs nor authorizes a
 // dispatch. This is only for the same in-process, already marked attempt.

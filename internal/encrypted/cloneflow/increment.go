@@ -287,8 +287,16 @@ func (owner *incrementalWriter) handoff(ctx context.Context, s datajournal.State
 		a.Authority.Member != w.member.Grant.Recipient || a.Authority.Writer != hash(w.writer) {
 		return zero, ErrTrust
 	}
+	refuse := func(reason error) (outergit.Evidence, error) {
+		if clock.high > s.TimeFloor {
+			if e := w.log.RetainTime(ctx, a.Intent, clock.high); e != nil {
+				return zero, e
+			}
+		}
+		return zero, reason
+	}
 	if err := w.eligible(ctx, &d.parent); err != nil {
-		return zero, err
+		return refuse(err)
 	}
 	u := outergit.Update{Binding: w.reader.dst, Kind: outergit.Data, Expected: a.View.Head.Commit, Tip: a.Child.Head.Commit}
 	var recorded datajournal.State
@@ -325,13 +333,10 @@ func (owner *incrementalWriter) handoff(ctx context.Context, s datajournal.State
 	}, clock.observe)
 	// Seal the private delivery sample before starting transport. Persist
 	// it first even if the next host reading is lower or delivery failed.
-	if recorded.Generation != 0 {
-		checked, e := w.log.ProtectTime(ctx, recorded.Generation, a.Attempt, clock.high)
-		if e != nil {
-			return zero, e
-		}
-		recorded = checked
+	if err != nil {
+		return refuse(err)
 	}
+	recorded, err = w.log.ProtectTime(ctx, recorded.Generation, a.Attempt, clock.high)
 	if err != nil {
 		return zero, err
 	}

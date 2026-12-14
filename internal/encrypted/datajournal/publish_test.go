@@ -295,3 +295,33 @@ func TestProtectStagingClockBeforeHandoff(t *testing.T) {
 		t.Fatal("time protection changed disposition")
 	}
 }
+
+func TestRetainTimeOnDeniedDelivery(t *testing.T) {
+	for _, phase := range []Phase{Prepared, Unknown} {
+		f := newFixture(t, Ordinary)
+		s := f.prepare(t)
+		if phase == Unknown {
+			s = f.dispatch(t)
+		}
+		intent := s.Last().Intent
+		j, ctx := f.journal(), t.Context()
+		wrong := intent
+		wrong.Child.Operation = short("other attempt")
+		reject(t, j.RetainTime(ctx, wrong, 201), ErrChanged)
+		reject(t, j.RetainTime(ctx, intent, 0), ErrTime)
+		must(t, j.RetainTime(ctx, intent, 200))
+		must(t, j.RetainTime(ctx, intent, 190))
+		restored, err := f.journal().Read(ctx)
+		must(t, err)
+		if restored.Generation != s.Generation+1 || restored.TimeFloor != 200 || restored.Last() != s.Last() {
+			t.Fatal("delivery refusal lost the deadline or changed exposure")
+		}
+		f.now = 190
+		if phase == Prepared {
+			_, err = j.Dispatch(ctx, restored.Generation, intent.Attempt, f.update(), f.gate)
+		} else {
+			_, err = j.ProtectTime(ctx, restored.Generation, intent.Attempt, 200)
+		}
+		reject(t, err, ErrTime)
+	}
+}

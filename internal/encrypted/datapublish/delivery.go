@@ -72,8 +72,8 @@ func (p *Prepared) Deliver(ctx context.Context, authorize Authorize) (outergit.E
 }
 
 // DeliverChecked binds the private clock to the host's monotonic timeline.
-// Report each sample at the boundary, before and after the authorization
-// callback. The host must preserve the greatest observed value even when
+// Report trusted samples, including expiry, before and after authorization.
+// The host must preserve the greatest observed value even when
 // the following step fails. The callback grants no delivery authority.
 func (p *Prepared) DeliverChecked(ctx context.Context, authorize Authorize, observe func(int64) error) (outergit.Envelope, error) {
 	var zero outergit.Envelope
@@ -90,19 +90,13 @@ func (p *Prepared) DeliverChecked(ctx context.Context, authorize Authorize, obse
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	if err := clockAndIdentity(ctx, d); err != nil {
+	if err := clockAndIdentity(ctx, d, observe); err != nil {
 		return zero, err
 	}
 	start := d.clock.floor
-	if observe(start) != nil {
-		return zero, ErrTime
-	}
 	exposure, err := authorize(ctx, d.intent)
-	if clockErr := d.clock.check(ctx); clockErr != nil {
+	if clockErr := d.clock.checkObserved(ctx, observe); clockErr != nil {
 		return zero, clockErr
-	}
-	if observe(d.clock.floor) != nil {
-		return zero, ErrTime
 	}
 	if err != nil || exposure.Intent != d.intent || exposure.At < start || exposure.At > d.clock.floor {
 		return zero, ErrDenied
@@ -110,7 +104,7 @@ func (p *Prepared) DeliverChecked(ctx context.Context, authorize Authorize, obse
 	return d.envelope, nil
 }
 
-func clockAndIdentity(ctx context.Context, d *delivery) error {
+func clockAndIdentity(ctx context.Context, d *delivery, observe func(int64) error) error {
 	if ctx.Err() != nil {
 		return failure(ctx, nil)
 	}
@@ -123,5 +117,5 @@ func clockAndIdentity(ctx context.Context, d *delivery) error {
 	if err != nil || id != i.Result.Record {
 		return ErrInvalid
 	}
-	return d.clock.check(ctx)
+	return d.clock.checkObserved(ctx, observe)
 }
