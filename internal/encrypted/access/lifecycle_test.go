@@ -34,13 +34,13 @@ func TestChainedSupersessionRetiresByFingerprintAndPreservesSpentProofs(t *testi
 		if len(fresh) != 3 {
 			t.Fatal("wrong number of retirements")
 		}
-		for _, fp := range []string{
-			fmt.Sprintf("%x", sha256.Sum256([]byte(epochKey))),
-			fmt.Sprintf("%x", sha256.Sum256([]byte(applicant.Recipient))),
-			signingFingerprint(applicant.WriterKey),
+		for _, entry := range []Retirement{
+			{EpochKey, 3, fmt.Sprintf("%x", sha256.Sum256([]byte(epochKey)))},
+			{MemberKey, 3, fmt.Sprintf("%x", sha256.Sum256([]byte(applicant.Recipient)))},
+			{WriterKey, 3, signingFingerprint(applicant.WriterKey)},
 		} {
-			if !slices.Contains(fresh, Retirement{3, fp}) {
-				t.Fatal("missing abandoned fingerprint")
+			if !slices.Contains(fresh, entry) {
+				t.Fatal("missing abandoned key or incorrect role")
 			}
 		}
 		tr.Retired = append(tr.Retired, fresh...)
@@ -170,7 +170,7 @@ func TestRestrictedCustodyHandover(t *testing.T) {
 	if !slices.Equal(a.Recipients(), []string{"safe2"}) {
 		t.Fatal("handover includes former identities")
 	}
-	if !slices.Contains(a.OnAbandon(), Retirement{3, hashText([]byte("safe2"))}) {
+	if !slices.Contains(a.OnAbandon(), Retirement{RecoveryKey, 3, hashText([]byte("safe2"))}) {
 		t.Fatal("missing custody retirement")
 	}
 	after := audit(t, tr, View{"safe2", now, true}, d1, d2, d3)
@@ -219,7 +219,7 @@ func TestSupersededGrantLeavesItsHistoricalEpochUsable(t *testing.T) {
 	a, err := h.Approve(ctx, r.Parent, r, now, s)
 	must(t, err)
 	tr.Retired = a.OnAbandon()
-	if !slices.Equal(tr.Retired, []Retirement{{1, hashText([]byte("env2"))}}) {
+	if !slices.Equal(tr.Retired, []Retirement{{MemberKey, 1, hashText([]byte("env2"))}}) {
 		t.Fatal("same-epoch admission retired legitimate keys")
 	}
 	h = audit(t, tr, View{"env1", now, false}, d1)
@@ -249,10 +249,69 @@ func TestRestrictedRenewalIsSingleUseEvenWithoutNewKeys(t *testing.T) {
 }
 
 func TestMalformedAndMissingRetirementStateBlocksApproval(t *testing.T) {
-	for _, entries := range [][]Retirement{nil, {{0, id(1)}}, {{MaxEpochs + 1, id(1)}}, {{1, "bad"}}, {{1, signingFingerprint(root)}}} {
+	for _, entries := range [][]Retirement{
+		nil, {{EpochKey, 0, id(1)}}, {{EpochKey, MaxEpochs + 1, id(1)}},
+		{{MemberKey, 1, "bad"}}, {{WriterKey, 1, signingFingerprint(root)}},
+		{{"", 1, id(1)}}, {{"reader", 1, id(1)}}, {{"unknown", 1, id(1)}},
+	} {
 		tr := trust()
 		tr.Retired = entries
 		_, err := codec.Genesis(t.Context(), tr)
 		rejected(t, err)
+	}
+}
+
+func TestRetirementsBlockRoleSwitchesAfterAbandonment(t *testing.T) {
+	ctx := t.Context()
+	tr := trust()
+	v := View{"env1", now, false}
+	first := directory(1, 1, north)
+	h := audit(t, tr, v, first)
+	s := newLedger()
+	replacement := Member{"env1", Writer, public(4)}
+	incoming := Member{"safe2", Recovery, ""}
+	next := directory(2, 2, replacement, south)
+	next.Recovery = incoming.Recipient
+	r := reviewed(next)
+	r.Evidence = []Evidence{proof(t, s, id(1), replacement), proof(t, s, id(1), incoming), proof(t, s, id(1), south)}
+	a, err := h.Approve(ctx, r.Parent, r, now, s)
+	must(t, err)
+	tr.Retired = a.OnAbandon()
+	want := []Retirement{
+		{EpochKey, 2, hashText([]byte("epoch2"))},
+		{RecoveryKey, 2, hashText([]byte("safe2"))},
+		{MemberKey, 2, hashText([]byte("env2"))},
+		{WriterKey, 2, signingFingerprint(public(4))},
+	}
+	if len(tr.Retired) != len(want) {
+		t.Fatal("continuing member wrongly retired")
+	}
+	for _, entry := range want {
+		if !slices.Contains(tr.Retired, entry) {
+			t.Fatal("wrong retired key role")
+		}
+	}
+	h = audit(t, tr, v, first)
+	for _, change := range []func(*Directory){
+		func(d *Directory) { d.Recipient = "env2" },
+		func(d *Directory) { d.Recovery = "epoch2" },
+		func(d *Directory) { d.Members = append(d.Members, Member{"safe2", Reader, ""}) },
+		func(d *Directory) { d.Members = append(d.Members, Member{"env9", Writer, public(4)}) },
+	} {
+		d := directory(2, 2, north)
+		d.Recipient = "epoch3"
+		change(&d)
+		r := reviewed(d)
+		r.Parent.Superseding = true
+		if _, err := h.Approve(ctx, r.Parent, r, now, nil); err != ErrHistory {
+			t.Fatal("discarded key reused under a different role or owner")
+		}
+		dirs := []Directory{first, d}
+		ps := records(dirs)
+		ps[1].Superseded = true
+		ring := makeRing(t, d.Scope, "epoch1", d.Recipient)
+		if _, err := codec.Audit(ctx, tr, ring, ps, v, opener(dirs)); err != ErrHistory {
+			t.Fatal("verifier accepted a discarded key")
+		}
 	}
 }

@@ -15,10 +15,16 @@ type Ring struct {
 }
 
 type ringData struct {
+	*ringManifest
+	secrets [][]byte
+	size    int
+}
+
+// Each parsed ring owns a distinct immutable manifest. A successful audit
+// retains its identity for later data checks without retaining the secrets.
+type ringManifest struct {
 	scope      Scope
-	secrets    [][]byte
 	recipients []string
-	size       int
 }
 
 func (Ring) Format(s fmt.State, _ rune) { redact(s) }
@@ -88,7 +94,7 @@ func (c Codec) NewRing(ctx context.Context, scope Scope, secrets [][]byte) (*Rin
 		}
 		size += len(secret)
 	}
-	r := &Ring{&ringData{scope: scope, size: size}}
+	r := &Ring{&ringData{ringManifest: &ringManifest{scope: scope}, size: size}}
 	seen := make(map[string]bool)
 	budget := maxHistoryBytes
 	for _, secret := range secrets {

@@ -14,10 +14,21 @@ const (
 	maxHistoryBytes = 128 << 20
 )
 
-// Retirement identifies one fresh key from an abandoned attempt by
-// (proposed epoch, canonical public fingerprint). Never overwrite a prior
-// entry for the same epoch. Reuse is forbidden at ANY later epoch.
+// KeyRole describes key material, independently of a member's access role.
+// A new writing environment has both a MemberKey and a WriterKey.
+type KeyRole string
+
+const (
+	MemberKey   KeyRole = "member"
+	RecoveryKey KeyRole = "recovery"
+	EpochKey    KeyRole = "epoch"
+	WriterKey   KeyRole = "writer"
+)
+
+// Retirement identifies one fresh key from an abandoned attempt. Keep
+// every triple, including multiple attempts at the same proposed epoch.
 type Retirement struct {
+	Role        KeyRole
 	Epoch       int64
 	Fingerprint string
 }
@@ -61,9 +72,8 @@ type History struct {
 	codec               Codec
 	channel, policyID   string
 	last                Directory
-	epochs              []string
-	writers             [][]string
-	policies            []string
+	manifest            *ringManifest
+	policies            []auditedPolicy
 	retired             map[string]bool
 	recipients, signers map[string]bool
 	view                View
@@ -72,26 +82,6 @@ type History struct {
 }
 
 func (History) Format(s fmt.State, _ rune) { redact(s) }
-
-// Writers returns the public verification keys in force at a specific
-// historical revision. No other revision is a fallback.
-func (h *History) Writers(revision int64) []string {
-	if revision < 1 || revision > int64(len(h.writers)) {
-		return nil
-	}
-	return slices.Clone(h.writers[revision-1])
-}
-
-// CheckWriter authorizes only the public key of a separately verified
-// signature for the exact policy active at the data record. It does not
-// grant publication permission or lift a freeze.
-func (h *History) CheckWriter(revision int64, policyID, signingKey string) error {
-	if h == nil || revision < 1 || revision > int64(len(h.policies)) ||
-		h.policies[revision-1] != policyID || !slices.Contains(h.writers[revision-1], signingKey) {
-		return ErrDenied
-	}
-	return nil
-}
 
 // Genesis creates an empty private history for explicit channel creation.
 func (c Codec) Genesis(ctx context.Context, t Trust) (*History, error) {
@@ -113,9 +103,16 @@ func (c Codec) Genesis(ctx context.Context, t Trust) (*History, error) {
 	}
 	h.retired = make(map[string]bool)
 	for _, entry := range t.Retired {
+		switch entry.Role {
+		case MemberKey, RecoveryKey, EpochKey, WriterKey:
+		default:
+			return nil, ErrHistory
+		}
 		if entry.Epoch < 1 || entry.Epoch > MaxEpochs || !lowerHex(entry.Fingerprint, 64) {
 			return nil, ErrHistory
 		}
+		// The journal retains the role and epoch. The denial applies across
+		// every role and epoch, even after another supersession.
 		h.retired[entry.Fingerprint] = true
 	}
 	if h.retired[signingFingerprint(t.Administrator)] {
@@ -172,6 +169,7 @@ func (c Codec) Audit(ctx context.Context, trust Trust, ring *Ring, policies []Po
 		return nil, ErrExpired
 	}
 	h.view = view
+	h.manifest = ring.ringManifest
 	if view.RecoveryAudit {
 		h.recoveryUsed = new(atomic.Bool)
 	}
@@ -239,19 +237,18 @@ func (h *History) transition(d Directory, superseded bool) error {
 }
 
 func (h *History) record(id string, d Directory) {
-	if d.Epoch != h.last.Epoch {
-		h.epochs = append(h.epochs, d.Recipient)
-	}
 	h.recipients[d.Recipient], h.recipients[d.Recovery] = true, true
-	var writers []string
+	p := auditedPolicy{scope: d.Scope, id: id}
 	for _, m := range d.Members {
 		h.recipients[m.Recipient] = true
 		if m.Role == Writer {
 			h.signers[m.WriterKey] = true
-			writers = append(writers, m.WriterKey)
+			p.writers = append(p.writers, auditedWriter{
+				member: hashText([]byte(m.Recipient)), key: m.WriterKey,
+				fingerprint: signingFingerprint(m.WriterKey),
+			})
 		}
 	}
-	h.policies = append(h.policies, id)
-	h.writers = append(h.writers, writers)
+	h.policies = append(h.policies, p)
 	h.last, h.policyID = d, id
 }

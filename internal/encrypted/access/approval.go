@@ -101,7 +101,10 @@ func (h *History) Approve(ctx context.Context, current Parent, review Review, no
 	if h.recoveryUsed != nil && !h.recoveryUsed.CompareAndSwap(false, true) {
 		return nil, ErrReview
 	}
-	epochs := slices.Clone(h.epochs)
+	var epochs []string
+	if h.manifest != nil {
+		epochs = slices.Clone(h.manifest.recipients)
+	}
 	if d.Epoch != h.last.Epoch {
 		epochs = append(epochs, d.Recipient)
 	}
@@ -124,20 +127,20 @@ func (h *History) changes(d Directory) ([]Retirement, []Request) {
 	var fresh []Retirement
 	var required []Request
 	if d.Epoch != h.last.Epoch {
-		fresh = append(fresh, Retirement{d.Epoch, hashText([]byte(d.Recipient))})
+		fresh = append(fresh, Retirement{EpochKey, d.Epoch, hashText([]byte(d.Recipient))})
 	}
 	if d.Recovery != h.last.Recovery {
-		fresh = append(fresh, Retirement{d.Epoch, hashText([]byte(d.Recovery))})
+		fresh = append(fresh, Retirement{RecoveryKey, d.Epoch, hashText([]byte(d.Recovery))})
 		required = append(required, Request{d.Channel, Member{Recipient: d.Recovery, Role: Recovery}})
 	}
 	for _, m := range d.Members {
 		old, retained := h.last.member(m.Recipient)
 		if !retained {
-			fresh = append(fresh, Retirement{d.Epoch, hashText([]byte(m.Recipient))})
+			fresh = append(fresh, Retirement{MemberKey, d.Epoch, hashText([]byte(m.Recipient))})
 		}
 		newWriter := m.Role == Writer && old.WriterKey != m.WriterKey
 		if newWriter {
-			fresh = append(fresh, Retirement{d.Epoch, signingFingerprint(m.WriterKey)})
+			fresh = append(fresh, Retirement{WriterKey, d.Epoch, signingFingerprint(m.WriterKey)})
 		}
 		if !retained || newWriter {
 			required = append(required, Request{d.Channel, m})
