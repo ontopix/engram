@@ -106,12 +106,15 @@ type Pause struct {
 }
 
 type Stop struct {
-	Freeze    Freeze
-	FrozenAt  int64
-	Pause     Pause
-	PausedAt  int64
-	Resume    Comparison
-	ResumedAt int64
+	Freeze   Freeze
+	FrozenAt int64
+	Pause    Pause
+	PausedAt int64
+	// Each attempt consumes one comparison while writers remain frozen.
+	// Only a separate receipt for a time-checked attempt sets ResumedAt.
+	ResumeAttempts []Comparison
+	Resume         Comparison
+	ResumedAt      int64
 }
 
 // Attempt binds the original authority and limits and the exact inventory
@@ -196,9 +199,12 @@ type Confirmation struct {
 // Before a signed P exists, IntendedPolicy commits to A.Target and only the
 // A attempt exists. After A inclusion without a prepared P require explicit
 // proof of no P handoff. With a prepared P use its exact record and attempt.
+// ChildAudit is the digest of the independently verified data child's
+// audit, required only when that child won the race against A.
 type Closure struct {
 	evidence.Reconciliation
 	Scope, Operator, Receipt string
+	ChildAudit               string
 	Authorization, Head      evidence.Checkpoint
 	Expires                  int64
 }

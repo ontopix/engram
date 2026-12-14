@@ -148,10 +148,24 @@ func (j Journal) ConfirmPolicy(ctx context.Context, g uint64, x Confirmation, ve
 	})
 }
 
-// Resume records the final independent comparison and reconciliation of
-// the verified rotation and writer dispositions. It grants no permissions.
+// Resume consumes a fresh comparison while still frozen. The trusted
+// clock readings bracketing that CAS must both precede the comparison
+// and policy deadlines. Only then can a second CAS record that decision.
+// An interrupted attempt without its receipt requires a fresh comparison.
+// A lost receipt acknowledgement can leave a completed, valid decision.
+//
+// ResumedAt is the post-check time, not a real-time guarantee about when
+// the receipt reaches storage or a writer acts. The host must check live
+// time, policy, permissions and the current fence at the actual effect.
 func (j Journal) Resume(ctx context.Context, g uint64, x Comparison, verify Verify[Comparison]) (State, error) {
-	return change(ctx, j, g, x, verify, func(s *State, x Comparison) error {
+	if g == 0 {
+		return State{}, ErrChanged
+	}
+	receipt := func(s *State, x Comparison) {
+		stop := s.stop()
+		stop.Resume, stop.ResumedAt = x, s.TimeFloor
+	}
+	return update(ctx, j, g, x, verify, receipt, func(s *State, x Comparison) error {
 		stop := s.stop()
 		if stop == nil || s.Pending.Sequence != 0 || len(s.Changes) == 0 {
 			return ErrBlocked
@@ -166,7 +180,7 @@ func (j Journal) Resume(ctx context.Context, g uint64, x Comparison, verify Veri
 		if !s.compare(x, c.Release.Attempt.ID, s.Floor, c.ConfirmedAt) {
 			return ErrInvalid
 		}
-		stop.Resume, stop.ResumedAt = x, s.TimeFloor
+		stop.ResumeAttempts = append(stop.ResumeAttempts, x)
 		return nil
 	})
 }
@@ -175,6 +189,8 @@ func (j Journal) Resume(ctx context.Context, g uint64, x Comparison, verify Veri
 // original scope, complete handle and writer inventories, fence against all
 // retries, and independent authoritative line after the last terminal result
 // or barrier. Unchanged Git state or a provider rejection is insufficient.
+// For a winning D, verify ChildAudit against both links and the complete
+// audited inner history of Head independently of the closure receipt.
 // Inclusion follows ConfirmAuthorization or KeepPolicy instead.
 func (j Journal) Close(ctx context.Context, g uint64, x Closure, verify Verify[Closure]) (State, error) {
 	return change(ctx, j, g, x, verify, func(s *State, x Closure) error {
@@ -197,8 +213,14 @@ func (j Journal) Close(ctx context.Context, g uint64, x Closure, verify Verify[C
 		if x.Method != "no-handoff" && (!possible || x.Method != "all-terminal" && x.Method != "barrier") {
 			return ErrInvalid
 		}
-		if x.Head != s.head() && (c.AuthorizedAt != 0 || x.Head.Commit == a.Authorization.Commit ||
-			x.Head.Record == a.Authorization.Record || !dataChild(a.Parent, x.Head)) {
+		competing := x.Head != s.head()
+		if competing {
+			if c.AuthorizedAt != 0 || x.Head.Commit == a.Authorization.Commit ||
+				x.Head.Record == a.Authorization.Record || !dataChild(a.Parent, x.Head) ||
+				!hashes(x.ChildAudit) || x.ChildAudit == x.Receipt {
+				return ErrInvalid
+			}
+		} else if x.ChildAudit != "" {
 			return ErrInvalid
 		}
 		latest := max(c.ApprovedAt, c.DispatchedAt, c.AuthorizedAt, c.PreparedAt, c.ExposedAt)
@@ -219,8 +241,8 @@ func (j Journal) Close(ctx context.Context, g uint64, x Closure, verify Verify[C
 			}
 			s.Discarded = append(s.Discarded, a.Authorization.Target)
 			s.Retired = append(s.Retired, a.Fresh...)
-		} else if x.Head != s.Floor && x.Head.Target == "" {
-			s.Floor, s.Audit = x.Head, x.Receipt
+		} else if competing {
+			s.Floor, s.Audit = x.Head, x.ChildAudit
 		}
 		c.Closure, c.ClosedAt = x, s.TimeFloor
 		return nil

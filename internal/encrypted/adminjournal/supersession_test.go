@@ -117,6 +117,7 @@ func TestClosureRequiresCompleteIndependentEvidence(t *testing.T) {
 	f.restart()
 	for _, mutate := range []func(*Closure){
 		func(x *Closure) { x.Receipt = "" },
+		func(x *Closure) { x.ChildAudit = digest("no competing data child") },
 		func(x *Closure) { x.Operator = "" },
 		func(x *Closure) { x.Attempt = short("other") },
 		func(x *Closure) { x.Authorization.Target = digest("other") },

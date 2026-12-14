@@ -84,6 +84,24 @@ func (j Journal) decode(raw []byte) (State, error) {
 		doc.Branch != j.Branch || doc.State.Generation == 0 || doc.State.TimeFloor <= 0 {
 		return State{}, ErrState
 	}
+	// Older lab images could record a premature resume or substitute a
+	// closure receipt for a competing child's audit. The seal authenticates
+	// those bytes but cannot supply the missing evidence.
+	for i := range doc.State.Stops {
+		stop := &doc.State.Stops[i]
+		n := len(stop.ResumeAttempts)
+		if stop.ResumedAt != 0 && (n == 0 || stop.ResumeAttempts[n-1] != stop.Resume ||
+			stop.ResumedAt < stop.Resume.Observed || stop.ResumedAt >= stop.Resume.Expires) {
+			return State{}, ErrState
+		}
+	}
+	for i := range doc.State.Changes {
+		c := &doc.State.Changes[i]
+		if c.ClosedAt != 0 && c.AuthorizedAt == 0 && c.Closure.Head != c.Approval.Parent &&
+			(!hashes(c.Closure.ChildAudit) || c.Closure.ChildAudit == c.Closure.Receipt) {
+			return State{}, ErrState
+		}
+	}
 	return State(doc.State), nil
 }
 
@@ -140,10 +158,13 @@ func change[T any](ctx context.Context, j Journal, generation uint64, input T, v
 	if generation == 0 {
 		return State{}, ErrChanged
 	}
-	return update(ctx, j, generation, input, verify, apply)
+	return update(ctx, j, generation, input, verify, nil, apply)
 }
 
-func update[T any](ctx context.Context, j Journal, generation uint64, input T, verify Verify[T], apply transition[T]) (State, error) {
+// A transition lifting a hold must keep it through the first CAS. Its
+// optional receipt records that this exact generation passed the clock
+// check after persistence. Never run the receipt on a restart or CAS error.
+func update[T any](ctx context.Context, j Journal, generation uint64, input T, verify Verify[T], receipt func(*State, T), apply transition[T]) (State, error) {
 	if !j.available(ctx) || verify == nil {
 		return State{}, ErrCapability
 	}
@@ -249,16 +270,27 @@ func update[T any](ctx context.Context, j Journal, generation uint64, input T, v
 		if err = apply(&previous, fixed); err != nil {
 			// A gate expired during persistence. Preserve both the already
 			// committed disposition and the later clock, never a rewind.
-			seal, loadErr := j.Anchor.Load(ctx)
-			if loadErr != nil || seal.Generation != committed.Generation {
-				return State{}, ErrState
-			}
 			committed.TimeFloor = end
-			if _, saveErr := j.save(ctx, seal, committed); saveErr != nil {
+			if _, saveErr := j.followup(ctx, committed); saveErr != nil {
 				return State{}, saveErr
 			}
 			return State{}, err
 		}
 	}
+	if receipt != nil {
+		committed.TimeFloor = end
+		receipt(&committed, fixed)
+		return j.followup(ctx, committed)
+	}
 	return committed, nil
+}
+
+// The protected slot is strictly monotonic. A competing mutation between
+// saves invalidates this follow-up, including a new hold or comparison.
+func (j Journal) followup(ctx context.Context, s State) (State, error) {
+	seal, err := j.Anchor.Load(ctx)
+	if err != nil || seal.Generation != s.Generation {
+		return State{}, ErrState
+	}
+	return j.save(ctx, seal, s)
 }

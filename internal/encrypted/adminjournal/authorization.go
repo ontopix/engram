@@ -12,7 +12,7 @@ import (
 // Create requires an authenticated clean baseline and complete external
 // inventories. It cannot replace a missing image under a used anchor.
 func (j Journal) Create(ctx context.Context, b Baseline, verify Verify[Baseline]) (State, error) {
-	return update(ctx, j, 0, b, verify, func(s *State, b Baseline) error {
+	return update(ctx, j, 0, b, verify, nil, func(s *State, b Baseline) error {
 		if len(b.Spent) > maxEntries || len(b.Retired) > maxEntries || len(b.Discarded) > maxEntries {
 			return ErrLimit
 		}
@@ -99,6 +99,11 @@ func (s State) compare(c Comparison, attempt string, head evidence.Checkpoint, e
 	for _, stop := range s.Stops {
 		if c.Digest == stop.Resume.Digest {
 			return false
+		}
+		for _, attempt := range stop.ResumeAttempts {
+			if c.Digest == attempt.Digest {
+				return false
+			}
 		}
 	}
 	return true

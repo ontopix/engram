@@ -42,12 +42,21 @@ func TestWriterShutdownAndRemoval(t *testing.T) {
 				f.ok(f.j.DispatchAuthorization(f.ctx, f.s.Generation, dispatch(stale), accept[Dispatch]))
 				x := f.closure("all-terminal")
 				x.Head = writerChild(old)
+				f.denied(f.j.Close(f.ctx, f.s.Generation, x, accept[Closure]))
+				f.restart()
+				x.ChildAudit = x.Receipt
+				f.denied(f.j.Close(f.ctx, f.s.Generation, x, accept[Closure]))
+				x.ChildAudit = digest("verified D2 audit")
 				f.denied(f.j.Close(f.ctx, f.s.Generation, x, reject[Closure]))
 				f.restart()
 				if f.s.Floor != old || f.s.current() == nil {
 					t.Fatal("race resolved without closure")
 				}
 				f.ok(f.j.Close(f.ctx, f.s.Generation, x, accept[Closure]))
+				f.restart()
+				if f.s.Audit != x.ChildAudit || f.s.Changes[0].Closure != x {
+					t.Fatal("data audit and transfer closure were not retained separately")
+				}
 			}
 			if order != "A-first" {
 				if f.s.Floor != writerChild(old) {
@@ -64,6 +73,7 @@ func TestWriterShutdownAndRemoval(t *testing.T) {
 			if order == "A-first" {
 				x := f.closure("no-handoff")
 				x.Head = writerChild(old)
+				x.ChildAudit = digest("verified D2 audit")
 				f.denied(f.j.Close(f.ctx, f.s.Generation, x, accept[Closure]))
 				f.restart()
 			}

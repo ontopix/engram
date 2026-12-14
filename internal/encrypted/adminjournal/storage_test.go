@@ -5,6 +5,7 @@ package adminjournal
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/ontopix/engram/internal/encrypted/access"
 	"github.com/ontopix/engram/internal/encrypted/clonejournal"
+	"github.com/ontopix/engram/internal/encrypted/evidence"
 )
 
 func TestCASFailureAndRestartAtBothTransferBoundaries(t *testing.T) {
@@ -221,4 +223,175 @@ func TestBootstrapBoundsAndDiagnosticPrivacy(t *testing.T) {
 	f.denied(f.j.Create(f.ctx, base(), reject[Baseline]))
 	f.ok(f.j.Create(f.ctx, base(), accept[Baseline]))
 	f.denied(f.j.Create(f.ctx, base(), accept[Baseline]))
+}
+
+func confirmed(t *testing.T) (*lab, Release) {
+	t.Helper()
+	f := paused(t)
+	f.authorize(f.proposal("resume", true))
+	r := f.expose()
+	result := f.keep(r)
+	f.ok(f.j.ConfirmPolicy(f.ctx, f.s.Generation, result, accept[Confirmation]))
+	return f, r
+}
+
+func TestResumeExpiredDuringCASStaysFrozen(t *testing.T) {
+	for _, fault := range []string{"expiry", "lost reply", "failed time write", "lost clock", "clock regression", "interrupted"} {
+		t.Run(fault, func(t *testing.T) {
+			f, r := confirmed(t)
+			x := f.compare(r.Attempt, r.Result, "initial comparison")
+			ctx, cancel := context.WithCancel(f.ctx)
+			defer cancel()
+			clockLost := false
+			f.j.Now = func(context.Context) (int64, error) {
+				if clockLost {
+					return 0, privateError
+				}
+				return f.now, nil
+			}
+			f.slot.onSwap = func() {
+				f.slot.onSwap = nil
+				switch fault {
+				case "lost clock":
+					clockLost = true
+				case "clock regression":
+					f.now--
+				case "interrupted":
+					cancel()
+				default:
+					f.now = x.Expires
+					if fault == "lost reply" {
+						f.slot.fault = "after"
+					}
+					if fault == "failed time write" {
+						f.img.fault = "put"
+					}
+				}
+			}
+			f.denied(f.j.Resume(ctx, f.s.Generation, x, accept[Comparison]))
+			f.slot.fault, f.img.fault = "", ""
+			f.restart()
+			if !f.s.Frozen() || f.s.Stops[0].ResumedAt != 0 || f.s.Floor != r.Result || f.s.Changes[0].ExposedAt == 0 {
+				t.Fatal("uncertain or expired comparison lifted the hold or lost obligations")
+			}
+			if fault == "expiry" && f.s.TimeFloor != x.Expires {
+				t.Fatal("lost expiry time")
+			}
+			f.now = max(f.now, f.s.TimeFloor)
+			f.denied(f.j.Resume(f.ctx, f.s.Generation, x, accept[Comparison]))
+			f.restart()
+			f.resume(r)
+			f.restart()
+			if f.s.Frozen() || f.s.Stops[0].Resume.Digest == x.Digest {
+				t.Fatal("fresh comparison did not resume")
+			}
+		})
+	}
+}
+
+func TestResumeReceiptPersistence(t *testing.T) {
+	for _, fault := range []string{"put", "short", "before", "after"} {
+		t.Run(fault, func(t *testing.T) {
+			f, r := confirmed(t)
+			x := f.compare(r.Attempt, r.Result, "receipt")
+			f.slot.onSwap = func() {
+				// The first CAS committed only an attempt. Exercise loss
+				// before, during and after saving the post-check receipt.
+				f.now++
+				f.img.fault = fault
+				f.slot.fault = fault
+				f.slot.onSwap = nil
+				if fault == "after" {
+					// Faults are checked on return from CompareAndSwap.
+					// Defer the lost acknowledgement to the second CAS.
+					f.slot.fault = ""
+					f.slot.onSwap = func() { f.slot.fault = "after" }
+				}
+			}
+			f.denied(f.j.Resume(f.ctx, f.s.Generation, x, accept[Comparison]))
+			f.img.fault, f.slot.fault = "", ""
+			f.slot.onSwap = nil
+			f.restart()
+			stop := f.s.Stops[0]
+			if len(stop.ResumeAttempts) != 1 || stop.ResumeAttempts[0] != x {
+				t.Fatal("missing reserved comparison")
+			}
+			if fault == "after" {
+				if f.s.Frozen() || stop.Resume != x || stop.ResumedAt != f.now || f.s.TimeFloor != f.now || stop.ResumedAt >= x.Expires {
+					t.Fatal("lost valid decision after receipt acknowledgement failure")
+				}
+				f.denied(f.j.Resume(f.ctx, f.s.Generation, x, accept[Comparison]))
+				return
+			}
+			if !f.s.Frozen() || stop.ResumedAt != 0 || stop.Resume != (Comparison{}) {
+				t.Fatal("incomplete receipt lifted the hold")
+			}
+			f.denied(f.j.Resume(f.ctx, f.s.Generation, x, accept[Comparison]))
+			f.restart()
+			f.resume(r)
+		})
+	}
+}
+
+func TestResumeCannotDisplaceInterveningHold(t *testing.T) {
+	f, r := confirmed(t)
+	x := f.compare(r.Attempt, r.Result, "competing hold")
+	fork := r.Result
+	fork.Commit = digest("fork after first CAS")
+	reserved := false
+	f.slot.onSwap = func() { reserved = true; f.slot.onSwap = nil }
+	f.j.Now = func(ctx context.Context) (int64, error) {
+		if reserved {
+			reserved = false
+			other := f.open()
+			s, err := other.Read(ctx)
+			if err != nil || !s.Frozen() || s.Stops[0].ResumedAt != 0 {
+				t.Fatal("intermediate image was usable")
+			}
+			if _, err := other.Block(ctx, s.Generation, fork, accept[evidence.Checkpoint]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return f.now, nil
+	}
+	f.denied(f.j.Resume(f.ctx, f.s.Generation, x, accept[Comparison]))
+	f.restart()
+	if !f.s.Frozen() || f.s.Conflict != fork || f.s.Stops[0].ResumedAt != 0 {
+		t.Fatal("overwrote intervening hold")
+	}
+}
+
+func TestEarlierSealedImagesWithoutRequiredEvidence(t *testing.T) {
+	for _, kind := range []string{"resume", "child audit"} {
+		t.Run(kind, func(t *testing.T) {
+			f := paused(t)
+			a := f.proposal("legacy", true)
+			if kind == "resume" {
+				f.authorize(a)
+				r := f.expose()
+				x := f.keep(r)
+				f.ok(f.j.ConfirmPolicy(f.ctx, f.s.Generation, x, accept[Confirmation]))
+				f.resume(r)
+				f.s.Stops[0].ResumeAttempts = nil
+			} else {
+				f.prepare(a)
+				f.ok(f.j.DispatchAuthorization(f.ctx, f.s.Generation, dispatch(a), accept[Dispatch]))
+				x := f.closure("all-terminal")
+				x.Head = writerChild(a.Parent)
+				x.ChildAudit = digest("verified audit")
+				f.ok(f.j.Close(f.ctx, f.s.Generation, x, accept[Closure]))
+				f.s.Changes[0].Closure.ChildAudit = ""
+				f.s.Audit = x.Receipt
+			}
+			// Simulate an authentic image produced by the earlier journal.
+			// A new controller must reject it even with a matching seal.
+			raw, err := json.Marshal(image{version, f.j.Binding, f.j.Branch, snapshot(f.s)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.slot.seal.Digest = sha256.Sum256(raw)
+			f.img.data[f.slot.seal] = raw
+			f.denied(f.open().Read(f.ctx))
+		})
+	}
 }
