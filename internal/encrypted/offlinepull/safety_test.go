@@ -5,6 +5,7 @@ package offlinepull
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"github.com/ontopix/engram/internal/encrypted/bundle"
 	"github.com/ontopix/engram/internal/gitraw"
 	"github.com/ontopix/engram/internal/journal"
+	"github.com/ontopix/engram/internal/managedread"
 	"github.com/ontopix/engram/internal/rendezvous"
 	"github.com/ontopix/engram/internal/syncstate"
 )
@@ -35,8 +37,9 @@ func TestClosedInputs(t *testing.T) {
 	}
 	reject(f.bridge, f.target, nil, ErrInvalid)
 	reject(f.bridge, f.target, f.exported, ErrInvalid)
-	reject(Bridge{Local: f.bridge.Local, Guard: f.bridge.Guard}, f.target, f.received, ErrInvalid)
-	reject(Bridge{Local: f.bridge.Local, Authorize: f.bridge.Authorize}, f.target, f.received, ErrInvalid)
+	reject(Bridge{Local: f.bridge.Local, Guard: f.bridge.Guard, Final: f.bridge.Final}, f.target, f.received, ErrInvalid)
+	reject(Bridge{Local: f.bridge.Local, Authorize: f.bridge.Authorize, Final: f.bridge.Final}, f.target, f.received, ErrInvalid)
+	reject(Bridge{Local: f.bridge.Local, Authorize: f.bridge.Authorize, Guard: f.bridge.Guard}, f.target, f.received, ErrInvalid)
 	for _, change := range []func(*Target){
 		func(x *Target) { x.OperationID = "" },
 		func(x *Target) { x.OperationID = strings.Repeat("f", 32) },
@@ -75,6 +78,88 @@ func TestClosedInputs(t *testing.T) {
 	f.untouched(t, index)
 }
 
+// Change only the synthetic host clock as the real adapter's last blocking
+// recheck completes. Moving Final ahead of recheck must break this test.
+type clockAdapter struct {
+	Adapter
+	now  *int64
+	late int64
+}
+
+func (a clockAdapter) ApplyLab(ctx context.Context, store *managedread.Store, action string, original managedread.GitState,
+	raw *gitraw.Audit, binding, replay [32]byte,
+	gate func(gitraw.OID, []gitraw.OID, bool, func() error) error,
+) (string, int, []string, [32]byte, error) {
+	return a.Adapter.ApplyLab(ctx, store, action, original, raw, binding, replay,
+		func(common gitraw.OID, sources []gitraw.OID, importMissing bool, recheck func() error) error {
+			return gate(common, sources, importMissing, func() error {
+				if err := recheck(); err != nil {
+					return err
+				}
+				if !importMissing {
+					*a.now = a.late
+				}
+				return nil
+			})
+		})
+}
+
+func TestFinalProtectedTimeBeforeDispatch(t *testing.T) {
+	const floor, expires int64 = 100, 120
+	for _, test := range []struct {
+		name, local string
+		late        int64
+	}{
+		{"expired at fast-forward", "", expires},
+		{"below protected floor at replay", other, floor - 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newFixture(t, gitraw.SHA1, test.local != "")
+			f.change(t, test.local)
+			index := read(t, f.root, ".git/index")
+			refs := localGit(t, f.root, "show-ref")
+			now := floor
+			b := f.bridge
+			b.Local = clockAdapter{b.Local, &now, test.late}
+			var sources []gitraw.OID
+			if test.local != "" {
+				sources = []gitraw.OID{f.target.Original}
+			}
+			b.Authorize = func(ctx context.Context, d Decision) error {
+				if now < floor || now >= expires {
+					t.Fatal("expected a valid initial sample")
+				}
+				return f.bridge.Authorize(ctx, d)
+			}
+			b.Guard = func(ctx context.Context, d Decision) error {
+				clear(d.Transform)
+				return f.bridge.Guard(ctx, d)
+			}
+			var samples []int64
+			b.Final = func(ctx context.Context, d Decision) error {
+				must(t, f.bridge.Final(ctx, d))
+				if d.Action != Integrate || d.Replay != [32]byte{} || d.Index != sha256.Sum256(index) ||
+					d.Common != f.base || !slices.Equal(d.Transform, sources) {
+					t.Fatal("final decision changed")
+				}
+				samples = append(samples, now)
+				if now < floor || now >= expires {
+					return errors.New("invalid protected time")
+				}
+				return nil
+			}
+			_, err := b.Run(t.Context(), Integrate, f.target, f.received, [32]byte{})
+			if err != ErrAuthority || !slices.Equal(samples, []int64{floor, floor, test.late}) {
+				t.Fatalf("final samples %v, error %v", samples, err)
+			}
+			if refs != localGit(t, f.root, "show-ref") || !bytes.Equal(index, read(t, f.root, ".git/index")) {
+				t.Fatal("late denial changed refs or index")
+			}
+			f.clean(t, f.target.Original)
+		})
+	}
+}
+
 func TestProtectedAlreadySatisfied(t *testing.T) {
 	f := newFixture(t, gitraw.SHA1, true)
 	appendText(t, f.root, note, "Incoming")
@@ -87,13 +172,15 @@ func TestProtectedAlreadySatisfied(t *testing.T) {
 	}
 	original := f.bridge
 	for _, test := range []struct {
-		name      string
-		deny      int
-		authority bool
-		want      error
+		name  string
+		deny  int
+		check string
+		want  error
 	}{
-		{"held", 1, false, ErrGuard}, {"held before import", 2, false, ErrGuard},
-		{"expired before import", 2, true, ErrAuthority}, {"held before replay", 3, false, ErrGuard},
+		{"held", 1, "guard", ErrGuard}, {"held before import", 2, "guard", ErrGuard},
+		{"expired before import", 2, "authorize", ErrAuthority},
+		{"final denial before import", 2, "final", ErrAuthority},
+		{"held before replay", 3, "guard", ErrGuard},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			calls := 0
@@ -110,10 +197,13 @@ func TestProtectedAlreadySatisfied(t *testing.T) {
 				return nil
 			}
 			b := original
-			if test.authority {
+			switch test.check {
+			case "authorize":
 				b.Authorize = check
-			} else {
+			case "guard":
 				b.Guard = check
+			case "final":
+				b.Final = check
 			}
 			_, err := b.Run(t.Context(), Integrate, f.target, f.received, [32]byte{})
 			if err != test.want || calls != test.deny {

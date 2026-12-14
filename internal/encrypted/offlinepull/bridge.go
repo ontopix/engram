@@ -29,9 +29,22 @@
 // Authorize verifies the exact binding, checkpoint, operation, range,
 // original branch, live policy and local action against protected state.
 // Guard checks the whole binding and original ordered range for holds.
-// Both checks must be repeatable, local and fail closed. Keep host policy
-// and holds serialized across all clones for the entire call. Run acquires
-// the clone operation lock itself and never changes the host checkpoint.
+// Each check sequence runs Authorize, Guard, checkout isolation, index and
+// presentation checks, the adapter's blocking recheck, then Final. Final
+// must revalidate the exact Decision using a fresh protected host clock
+// sample. Reject unavailable time, a sample below any applicable protected
+// floor, or a sample at or beyond expiry. Never reuse an earlier sample.
+// All three callbacks are mandatory, local, repeatable and fail closed.
+// Keep host policy and holds serialized across all clones for the entire
+// call. Run acquires the clone lock and never changes the host checkpoint.
+//
+// The sequence runs before object comparison, again immediately before
+// importing a missing batch, and after the installed audit and any replay
+// inspection, immediately before dispatch (including a no-op). Unrelated
+// histories stop after the first sequence. Final authorizes entry to one
+// local operation. It does not sample time inside each object write, replay
+// step or ref update. A refusal at dispatch leaves any imported objects
+// unreachable from the accepted branch and returns ErrAuthority.
 //
 // For a conflict or rejected draft retain Result.Replay with Target in
 // protected host state. Use that pair for Continue or Abort. Independently
@@ -122,6 +135,9 @@ type Adapter interface {
 type Bridge struct {
 	Local            Adapter
 	Authorize, Guard Check
+	// Final checks live authority and protected time after all blocking
+	// checks. It must leave the checkout and the reviewed decision intact.
+	Final Check
 }
 
 // Result is private local evidence. HEAD can be a private conflict branch.
@@ -179,7 +195,7 @@ func (t Target) binding() [32]byte {
 // exact retained pair digest and the same original Target. This method owns
 // the clone lock. Callers must not already hold it.
 func (b Bridge) Run(ctx context.Context, action Action, t Target, received *bundle.Verified, replay [32]byte) (out Result, err error) {
-	if ctx == nil || !t.valid(received) || b.Local == nil || b.Authorize == nil || b.Guard == nil ||
+	if ctx == nil || !t.valid(received) || b.Local == nil || b.Authorize == nil || b.Guard == nil || b.Final == nil ||
 		(action != Integrate && action != Continue && action != Abort) || (action == Integrate) != (replay == [32]byte{}) {
 		return Result{}, ErrInvalid
 	}
@@ -243,7 +259,19 @@ func (b Bridge) Run(ctx context.Context, action Action, t Target, received *bund
 			if !cleanPresentation(ctx, t.Root, action) {
 				return ErrBlocked
 			}
-			return recheck()
+			if err := recheck(); err != nil {
+				return err
+			}
+			// A guard or the local recheck can outlive the earlier grant.
+			// Give Final its own copy of the exact original source range.
+			decision.Transform = slices.Clone(sources)
+			if b.Final(ctx, decision) != nil {
+				return ErrAuthority
+			}
+			if ctx.Err() != nil {
+				return ErrBlocked
+			}
+			return nil
 		}
 		if e := check(); e != nil {
 			return e

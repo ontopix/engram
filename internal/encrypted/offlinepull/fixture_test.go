@@ -121,7 +121,7 @@ func newFixture(t *testing.T, format gitraw.ObjectFormat, writer bool) *fixture 
 		}
 		return nil
 	}
-	f.bridge = Bridge{Local: local, Authorize: confirm, Guard: confirm}
+	f.bridge = Bridge{Local: local, Authorize: confirm, Guard: confirm, Final: confirm}
 	f.receive(t, f.base)
 	return f
 }

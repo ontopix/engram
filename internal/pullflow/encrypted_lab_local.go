@@ -239,14 +239,20 @@ func (l EncryptedLab) ApplyLab(ctx context.Context, store *managedread.Store, ac
 	if e != nil || !p.labIncoming(ctx, r, installed) || !slices.Equal(historyIDs(raw), historyIDs(installed.Raw)) {
 		return "", 0, nil, retained, ErrUnrelated
 	}
+	var start *Result
 	var report *ReplayReport
-	if action != "integrate" {
+	if move {
+		start = &Result{Remote: label, RemoteRef: *original.Ref, Before: original, After: original,
+			Fetched: len(raw.Commits) - common, Conflicts: []string{}, Validation: cloneValidation(installed.Validation), Audits: cloneAudits(installed.Audits)}
+	} else if action != "integrate" {
 		report, e = InspectReplay(ctx, store)
 		expected, sourceErr := sourceRecords(local, common)
 		if e != nil || sourceErr != nil || !report.clean || !slices.Equal(expected, report.plan.Sources) {
 			return "", 0, nil, retained, ErrReplayChanged
 		}
 	}
+	// Finish preparation before the gate. Its last host check samples
+	// protected time after recheck, immediately before local dispatch.
 	if err = gate(base, sources, false, recheck); err != nil {
 		return
 	}
@@ -256,8 +262,6 @@ func (l EncryptedLab) ApplyLab(ctx context.Context, store *managedread.Store, ac
 		if !move {
 			return string(UpToDate), 0, nil, retained, nil
 		}
-		start := &Result{Remote: label, RemoteRef: *original.Ref, Before: original, After: original,
-			Fetched: len(raw.Commits) - common, Conflicts: []string{}, Validation: cloneValidation(installed.Validation), Audits: cloneAudits(installed.Audits)}
 		if divergent {
 			result, err = p.startReplay(ctx, r, local, installed, common, start)
 		} else {

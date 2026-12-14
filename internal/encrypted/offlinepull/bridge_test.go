@@ -5,6 +5,7 @@ package offlinepull
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"os"
 	"path/filepath"
@@ -62,6 +63,12 @@ func TestFastForwardAndEqualInner(t *testing.T) {
 		t.Fatalf("equal tip skipped authority: %v", err)
 	}
 	f.bridge.Authorize = authorize
+	final := f.bridge.Final
+	f.bridge.Final = func(context.Context, Decision) error { return errors.New("expired at final check") }
+	if _, err := f.bridge.Run(t.Context(), Integrate, f.target, f.received, [32]byte{}); err != ErrAuthority {
+		t.Fatalf("equal tip skipped final authorization: %v", err)
+	}
+	f.bridge.Final = final
 	equal := f.run(t, Integrate, [32]byte{}, "up-to-date")
 	if equal.Outer == out.Outer || equal.Head != out.Head {
 		t.Fatal("policy-only change lost")
@@ -154,10 +161,30 @@ func TestConflictResolutionAndAbort(t *testing.T) {
 				return errors.New("hold")
 			}
 			run(action, out.Replay, ErrGuard)
+			f.bridge.Guard = guard
+			final := f.bridge.Final
+			checks := 0
+			f.bridge.Final = func(ctx context.Context, d Decision) error {
+				must(t, final(ctx, d))
+				if d.Action != action || d.Replay != out.Replay || d.Index != sha256.Sum256(index) ||
+					d.Common != f.base || !slices.Equal(d.Transform, []gitraw.OID{first, f.target.Original}) {
+					t.Fatal("final resolution decision changed")
+				}
+				checks++
+				if checks == 2 {
+					return errors.New("authorization expired during replay inspection")
+				}
+				return nil
+			}
+			run(action, out.Replay, ErrAuthority)
+			f.bridge.Final = final
+			if localGit(t, f.root, "rev-parse", "main") != f.target.Original.String() ||
+				localGit(t, f.root, "rev-parse", "HEAD") != out.Head.String() {
+				t.Fatal("late denial moved the original or private branch")
+			}
 			if !bytes.Equal(index, read(t, f.root, ".git/index")) || !bytes.Equal(resolved, read(t, f.root, note)) {
 				t.Fatal("blocked resolution lost a draft")
 			}
-			f.bridge.Guard = guard
 			want := "replayed"
 			if action == Abort {
 				want = "aborted"
