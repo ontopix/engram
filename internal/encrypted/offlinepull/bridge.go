@@ -1,0 +1,295 @@
+//go:build darwin && arm64 && !ios && ed25519lab
+
+// Package offlinepull exercises draft.2 integration on isolated synthetic
+// worktrees. It has no transport, key material, credentials or grants.
+//
+// # Local capabilities
+//
+// Use a disposable, host-owned 0700 root on a local macOS ARM64 volume.
+// The canonical checkout must have its own .git directory, a born local
+// branch, loose objects and refs, a normal index and E4-compatible local
+// configuration. PATH must resolve git to /usr/bin/git. The host provides
+// exclusive custody, private temporary space and resource limits. No other
+// writers, configuration changes or direct replay commands may intervene.
+// The bridge creates the usual advisory lock metadata even for a no-op.
+//
+// E4 readers need no local author identity or hook trust for fast-forward
+// or equality. They still need local filesystem access to update the
+// checkout. Leave their configuration unchanged. For divergence use a
+// separate synthetic writer with the standard installed pre-commit guard,
+// no core.hooksPath override, local user.name and user.email ending in
+// .invalid, and an external hooks.Registry. The lab permits only empty
+// preparation-hook sets on replay inputs. Abort needs no writer.
+//
+// # Host contract
+//
+// Inject pullflow.EncryptedLab{Registry: registry} as Bridge.Local in the
+// laboratory composition root. Pass the last received bundle.Verified and
+// independently pinned Target to Run with Integrate and a zero replay ID.
+// Authorize verifies the exact binding, checkpoint, operation, range,
+// original branch, live policy and local action against protected state.
+// Guard checks the whole binding and original ordered range for holds.
+// Both checks must be repeatable, local and fail closed. Keep host policy
+// and holds serialized across all clones for the entire call. Run acquires
+// the clone operation lock itself and never changes the host checkpoint.
+//
+// For a conflict or rejected draft retain Result.Replay with Target in
+// protected host state. Use that pair for Continue or Abort. Independently
+// approve the exact SHA-256 of the live index for the requested action.
+// Continue accepts the complete staged resolution. Abort discards the
+// authorized draft. Neither action releases holds. Interrupted operations,
+// lost replay evidence and ErrUncertain require independent inspection.
+// A late refusal can leave audited unreachable objects. Never infer
+// completion, permission to retry or publication from object presence.
+package offlinepull
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/ontopix/engram/internal/advisorylock"
+	"github.com/ontopix/engram/internal/encrypted/bundle"
+	"github.com/ontopix/engram/internal/encrypted/evidence"
+	"github.com/ontopix/engram/internal/gitraw"
+	"github.com/ontopix/engram/internal/managedread"
+	"github.com/ontopix/engram/internal/syncstate"
+)
+
+var (
+	ErrInvalid   = errors.New("offline integration: invalid input")
+	ErrAuthority = errors.New("offline integration: authority unavailable")
+	ErrGuard     = errors.New("offline integration: protected or uncertain range")
+	ErrBlocked   = errors.New("offline integration: local state blocked")
+	ErrAudit     = errors.New("offline integration: incomplete object audit")
+	ErrUncertain = errors.New("offline integration: inspect local effects before retry")
+)
+
+type Action string
+
+const (
+	Integrate Action = "integrate"
+	Continue  Action = "continue"
+	Abort     Action = "abort"
+)
+
+// Target is an independent host expectation. Original always names the
+// accepted branch tip before integration, even while HEAD is private.
+type Target struct {
+	Root, Branch string
+	Original     gitraw.OID
+	Checkpoint   evidence.Checkpoint
+	OperationID  string
+	Span         bundle.Range
+}
+
+// Decision is private. Transform contains EVERY original local source in
+// order before any changeset computation, including satisfied and previously
+// replayed sources. Abort checks the same range and never releases a hold.
+// Index identifies the exact staged resolution or draft to be discarded.
+type Decision struct {
+	Target
+	Action        Action
+	Replay, Index [32]byte
+	Common        gitraw.OID
+	Transform     []gitraw.OID
+}
+
+// Check runs synchronously under the clone operation lock. Only nil permits
+// proceeding. The host must serialize binding changes across clones, pin the
+// checkout and received record, and check live policy, clock, recovery,
+// outstanding intents, holds and explicit resolution authority locally.
+type Check func(context.Context, Decision) error
+
+// Adapter is implemented by pullflow.EncryptedLab. The composition root
+// injects it so this package never imports a network-capable controller.
+// The gate controls both the import of missing objects and final dispatch.
+type Adapter interface {
+	ApplyLab(ctx context.Context, store *managedread.Store, action string, original managedread.GitState,
+		raw *gitraw.Audit, binding, replay [32]byte,
+		gate func(common gitraw.OID, sources []gitraw.OID, importMissing bool, recheck func() error) error,
+	) (state string, replayed int, conflicts []string, retained [32]byte, err error)
+}
+
+type Bridge struct {
+	Local            Adapter
+	Authorize, Guard Check
+}
+
+// Result is private local evidence. HEAD can be a private conflict branch.
+// Incoming is the audited inner tip. Outer never enters inner Git operations.
+type Result struct {
+	State                 string
+	Outer, Incoming, Head gitraw.OID
+	Replayed              int
+	Conflicts             []string
+	Replay                [32]byte
+}
+
+func (Target) Format(f fmt.State, _ rune)   { io.WriteString(f, "[private integration target]") }
+func (Target) MarshalJSON() ([]byte, error) { return nil, ErrInvalid }
+func (Result) Format(f fmt.State, _ rune)   { io.WriteString(f, "[private integration result]") }
+func (Result) MarshalJSON() ([]byte, error) { return nil, ErrInvalid }
+
+var refPart = regexp.MustCompile(`^[a-zA-Z0-9_.-]+$`)
+
+func branch(s string) bool {
+	if len(s) > 1024 || !strings.HasPrefix(s, "refs/heads/") {
+		return false
+	}
+	for p := range strings.SplitSeq(s, "/") {
+		if !refPart.MatchString(p) || p[0] == '.' || strings.Contains(p, "..") || strings.HasSuffix(p, ".") || strings.HasSuffix(p, ".lock") {
+			return false
+		}
+	}
+	return true
+}
+
+func id(s string, n int) bool {
+	return n > 0 && len(s) == n && strings.Trim(s, "0") != "" && strings.Trim(s, "0123456789abcdef") == ""
+}
+
+func (t Target) valid(v *bundle.Verified) bool {
+	c := t.Checkpoint
+	return v != nil && v.OperationID() != "" && v.OperationID() == t.OperationID && v.Range() == t.Span &&
+		t.Span.Tip.Valid() && t.Original.Valid() && t.Original.Format() == t.Span.Format() &&
+		filepath.IsAbs(t.Root) && filepath.Clean(t.Root) == t.Root && branch(t.Branch) && !strings.HasPrefix(t.Branch, "refs/heads/engram-pull/") &&
+		c.Tip == t.Span.Tip.String() && c.Inner == string(t.Span.Format()) && c.Target == "" && c.Deadline == 0 &&
+		c.Sequence >= 3 && c.Epoch > 0 && c.Epoch <= 4096 && c.Epoch <= c.Revision && c.Revision <= (c.Sequence-1)/2 &&
+		(c.Record != c.Policy || c.Revision > 1) && branch(c.Ref) && id(c.Commit, gitraw.ObjectFormat(c.Outer).HexWidth()) &&
+		id(c.Channel, 32) && id(c.Root, 64) && id(c.Destination, 64) && id(c.Record, 64) && id(c.Policy, 64)
+}
+
+func (t Target) binding() [32]byte {
+	// OID has private fields. Encode its canonical spelling explicitly.
+	data, _ := json.Marshal([]any{"offlinepull/draft.2", t.Root, t.Branch, t.Original.String(), t.Checkpoint,
+		t.OperationID, t.Span.Base.String(), t.Span.Length, t.Span.Digest})
+	return sha256.Sum256(data)
+}
+
+// Run requires a zero replay for Integrate. Continue and Abort require the
+// exact retained pair digest and the same original Target. This method owns
+// the clone lock. Callers must not already hold it.
+func (b Bridge) Run(ctx context.Context, action Action, t Target, received *bundle.Verified, replay [32]byte) (out Result, err error) {
+	if ctx == nil || !t.valid(received) || b.Local == nil || b.Authorize == nil || b.Guard == nil ||
+		(action != Integrate && action != Continue && action != Abort) || (action == Integrate) != (replay == [32]byte{}) {
+		return Result{}, ErrInvalid
+	}
+	limits := bundle.SyntheticLimits()
+	ctx, cancel := context.WithTimeout(ctx, limits.Timeout)
+	defer cancel()
+	dir := filepath.Join(t.Root, ".git")
+	if !isolated(ctx, t.Root) {
+		return Result{}, ErrBlocked
+	}
+	lock, e := advisorylock.Acquire(ctx, syncstate.OperationLockPath(dir), "offline-integration", 0)
+	if e != nil {
+		return Result{}, ErrBlocked
+	}
+	defer func() {
+		if lock.Release() != nil {
+			out, err = Result{}, ErrUncertain
+		}
+	}()
+	if !isolated(ctx, t.Root) {
+		return Result{}, ErrBlocked
+	}
+	store, e := managedread.Open(ctx, t.Root)
+	if e != nil {
+		return Result{}, ErrBlocked
+	}
+	repo := store.Repository()
+	if repo.Root != t.Root || repo.GitDir != dir || repo.CommonGitDir != dir || repo.Head == nil || repo.Format != t.Span.Format() {
+		return Result{}, ErrBlocked
+	}
+	capture := inventory{source: received, left: limits, objects: make(map[gitraw.OID]gitraw.Object)}
+	raw, e := gitraw.AuditLineage(ctx, &capture, t.Span.Tip)
+	if e != nil || !raw.Complete || len(raw.Findings) != 0 || len(raw.Commits) == 0 {
+		return Result{}, ErrAudit
+	}
+	index, e := indexDigest(dir)
+	if e != nil {
+		return Result{}, ErrBlocked
+	}
+	decision := Decision{Target: t, Action: action, Replay: replay, Index: index}
+	checked := false
+	gate := func(common gitraw.OID, sources []gitraw.OID, importMissing bool, recheck func() error) error {
+		decision.Common = common
+		check := func() error {
+			decision.Transform = slices.Clone(sources)
+			if b.Authorize(ctx, decision) != nil {
+				return ErrAuthority
+			}
+			decision.Transform = slices.Clone(sources)
+			if b.Guard(ctx, decision) != nil {
+				return ErrGuard
+			}
+			if ctx.Err() != nil || !isolated(ctx, t.Root) {
+				return ErrBlocked
+			}
+			if current, e := indexDigest(dir); e != nil || current != index {
+				return ErrBlocked
+			}
+			// The managed logical status compares file contents. Also
+			// reject mode-only edits, including in an unrelated file.
+			if !cleanPresentation(ctx, t.Root, action) {
+				return ErrBlocked
+			}
+			return recheck()
+		}
+		if e := check(); e != nil {
+			return e
+		}
+		if !checked {
+			if common.Valid() {
+				if e := capture.compare(ctx, repo, importMissing, check); e != nil {
+					return e
+				}
+			}
+			checked = true
+		}
+		return nil
+	}
+	ref, oid := t.Branch, t.Original.String()
+	original := managedread.GitState{Ref: &ref, Commit: &oid}
+	state, n, paths, retained, e := b.Local.ApplyLab(ctx, store, string(action), original, raw, t.binding(), replay, gate)
+	if e != nil {
+		for _, known := range []error{ErrAuthority, ErrGuard, ErrAudit, ErrBlocked, ErrUncertain} {
+			if errors.Is(e, known) {
+				return Result{}, known
+			}
+		}
+		if checked {
+			return Result{}, ErrUncertain
+		}
+		return Result{}, ErrBlocked
+	}
+	if !checked {
+		return Result{}, ErrBlocked
+	}
+	after, e := gitraw.Discover(ctx, t.Root)
+	if e != nil || after.Head == nil || after.GitDir != dir || after.CommonGitDir != dir ||
+		(retained == [32]byte{} && after.HeadRef != t.Branch) {
+		return Result{}, ErrUncertain
+	}
+	outer, _ := gitraw.ParseOID(gitraw.ObjectFormat(t.Checkpoint.Outer), t.Checkpoint.Commit)
+	return Result{State: state, Outer: outer, Incoming: t.Span.Tip, Head: *after.Head, Replayed: n, Conflicts: paths, Replay: retained}, nil
+}
+
+func indexDigest(dir string) ([32]byte, error) {
+	index := filepath.Join(dir, "index")
+	info, err := os.Lstat(index)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 32<<20 {
+		return [32]byte{}, ErrBlocked
+	}
+	data, err := os.ReadFile(index)
+	return sha256.Sum256(data), err
+}

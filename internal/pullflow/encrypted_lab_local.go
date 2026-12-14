@@ -1,0 +1,293 @@
+//go:build darwin && arm64 && !ios && ed25519lab
+
+package pullflow
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/ontopix/engram/internal/advisorylock"
+	"github.com/ontopix/engram/internal/checker"
+	"github.com/ontopix/engram/internal/gitraw"
+	"github.com/ontopix/engram/internal/guard"
+	"github.com/ontopix/engram/internal/hookexec"
+	"github.com/ontopix/engram/internal/hooks"
+	"github.com/ontopix/engram/internal/journal"
+	"github.com/ontopix/engram/internal/managedread"
+	"github.com/ontopix/engram/internal/managedwrite"
+	"github.com/ontopix/engram/internal/rendezvous"
+	"github.com/ontopix/engram/internal/syncstate"
+)
+
+// EncryptedLab is the local half of the synthetic integration adapter.
+// The caller holds the clone operation lock and supplies a pinned raw
+// audit and a mandatory synchronous gate. No endpoint is selected here.
+// Only replay needs a pre-provisioned writer and external trust registry.
+type EncryptedLab struct{ Registry *hooks.Registry }
+
+// Even a previously trusted program cannot run in this offline experiment.
+// Preserve the managed writer's physical-store check for the empty set.
+type labTrust struct{ registry *hooks.Registry }
+
+func (t labTrust) List(root string, set hooks.Set) (hooks.Selection, error) {
+	if t.registry == nil || len(set.Hooks) != 0 {
+		return hooks.Selection{}, ErrUnrelated
+	}
+	return t.registry.List(root, set)
+}
+
+func (l EncryptedLab) writerReady(ctx context.Context, p *Puller, r *gitraw.Repository) bool {
+	installed, err := guard.Inspect(ctx, r)
+	if err != nil || installed != guard.Unchanged {
+		return false
+	}
+	selected, err := (labTrust{l.Registry}).List(r.Root, hooks.EmptySet())
+	if err != nil || !selected.Trusted {
+		return false
+	}
+	for _, k := range []string{"user.name", "user.email"} {
+		out := p.command(ctx, "/usr/bin/git", r.Root, nil, "config", "--local", "--no-includes", "--get", k)
+		if !out.started || out.status != 0 || out.err != nil || len(out.stdout) < 2 {
+			return false
+		}
+	}
+	return true
+}
+
+func labPair(r *gitraw.Repository, original managedread.GitState, label, tip string) ([32]byte, error) {
+	state, plan, present, err := readReplay(r)
+	if err != nil || !present || validateReplayPair(r, state, plan) != nil || !plan.DraftReady ||
+		!sameGitState(original, state.Original) || !strings.HasPrefix(plan.PrivateRef, "refs/heads/engram-pull/") ||
+		plan.Remote != label || plan.RemoteRef != *original.Ref || plan.RemoteTip != tip {
+		return [32]byte{}, ErrReplayChanged
+	}
+	data, err := encodeCanonical(struct {
+		State replayState
+		Plan  replayPlan
+	}{state, plan})
+	if err != nil {
+		return [32]byte{}, ErrReplayChanged
+	}
+	return sha256.Sum256(data), nil
+}
+
+// A private HEAD is never the original acceptance boundary. Reject
+// interrupted controllers instead of letting Continue repair them implicitly.
+func labReady(ctx context.Context, store *managedread.Store, original managedread.GitState, label, tip string, replay [32]byte) error {
+	r := store.Repository()
+	if held, _, err := advisorylock.Inspect(syncstate.OperationLockPath(r.CommonGitDir)); err != nil || !held {
+		return ErrRecovery
+	}
+	if err := verifyRepository(ctx, r, r.Head.String()); err != nil {
+		return err
+	}
+	locks := filepath.Dir(rendezvous.RefPath(r.CommonGitDir, r.HeadRef))
+	if entries, err := os.ReadDir(locks); !os.IsNotExist(err) && (err != nil || len(entries) != 0) {
+		return ErrRecovery
+	}
+	// The lab only admits loose refs. A surviving private ref without its
+	// controller is evidence of an interrupted replay, even on main.
+	private, err := os.ReadDir(filepath.Join(r.CommonGitDir, "refs/heads/engram-pull"))
+	if err != nil && !os.IsNotExist(err) {
+		return ErrRecovery
+	}
+	if replay == [32]byte{} && len(private) != 0 || replay != [32]byte{} &&
+		(len(private) != 1 || "refs/heads/engram-pull/"+private[0].Name() != r.HeadRef) {
+		return ErrRecovery
+	}
+	for _, name := range []string{journal.Path(r.GitDir), rendezvous.WorktreePath(r.GitDir),
+		filepath.Join(r.CommonGitDir, r.HeadRef+".lock"), filepath.Join(r.CommonGitDir, *original.Ref+".lock"),
+		filepath.Join(r.GitDir, "index.lock"), filepath.Join(r.GitDir, "HEAD.lock")} {
+		if _, err := os.Lstat(name); !os.IsNotExist(err) {
+			return ErrRecovery
+		}
+	}
+	if replay == [32]byte{} {
+		if err := RequireIdle(r); err != nil {
+			return err
+		}
+		if r.HeadRef != *original.Ref || r.Head.String() != *original.Commit {
+			return ErrReplayChanged
+		}
+	} else {
+		inspection, err := InspectRecovery(ctx, r)
+		if err != nil || inspection.Disposition != RecoveryAbsent {
+			return ErrRecovery
+		}
+		digest, err := labPair(r, original, label, tip)
+		if err != nil || digest != replay {
+			return ErrReplayChanged
+		}
+		current, err := resolveRef(ctx, r.Root, *original.Ref, r.Format)
+		if err != nil || !equalString(current, original.Commit) {
+			return ErrReplayChanged
+		}
+	}
+	status, err := store.Status(ctx)
+	if err != nil || len(status.Unstaged) != 0 || replay == [32]byte{} && len(status.Staged) != 0 {
+		return ErrUnrelated
+	}
+	return nil
+}
+
+func labNoPrograms(s *checker.Snapshot) bool {
+	if s == nil {
+		return false
+	}
+	set, err := hooks.SelectTree(s.Tree)
+	return err == nil && len(set.Hooks) == 0
+}
+
+// ApplyLab accepts only inner IDs. The opaque binding is a replay label,
+// never a transport location. A retained pair is returned only for a
+// complete, inspectable conflict or rejected draft.
+func (l EncryptedLab) ApplyLab(ctx context.Context, store *managedread.Store, action string, original managedread.GitState,
+	raw *gitraw.Audit, binding, replay [32]byte,
+	gate func(common gitraw.OID, sources []gitraw.OID, importMissing bool, recheck func() error) error,
+) (state string, replayed int, conflicts []string, retained [32]byte, err error) {
+	if ctx == nil || store == nil || store.Repository() == nil || store.Repository().Head == nil ||
+		gate == nil || original.Ref == nil || original.Commit == nil || raw == nil || !raw.Tip.Valid() ||
+		raw.Tip.Format() != store.Repository().Format || binding == [32]byte{} ||
+		(action != "integrate" && action != "continue" && action != "abort") || (action == "integrate") != (replay == [32]byte{}) {
+		return "", 0, nil, retained, ErrReplayChanged
+	}
+	r := store.Repository()
+	label := fmt.Sprintf("offline-lab:%x", binding)
+	p := New(managedwrite.New(hookexec.New(labTrust{l.Registry})))
+	ready := func() error { return labReady(ctx, store, original, label, raw.Tip.String(), replay) }
+	if err = ready(); err != nil {
+		return
+	}
+	local, e := store.AuditAccepted(ctx)
+	if e != nil || requireCompleteLocal(local) != nil || local.Tip != r.Head.String() ||
+		local.Validation.Status != checker.StatusComplete || local.Validation.HasErrors() {
+		return "", 0, nil, retained, ErrUnrelated
+	}
+	verified, e := managedread.ValidateLineage(ctx, raw)
+	incoming := (*lineageAudit)(verified)
+	if e != nil || !p.labIncoming(ctx, r, incoming) {
+		return "", 0, nil, retained, ErrUnrelated
+	}
+	if action != "integrate" {
+		if commonPrefix(local, incoming) != len(raw.Commits) {
+			return "", 0, nil, retained, ErrReplayChanged
+		}
+		oid, e := gitraw.ParseOID(r.Format, *original.Commit)
+		if e != nil {
+			return "", 0, nil, retained, ErrReplayChanged
+		}
+		prior, e := auditIncoming(ctx, r, oid)
+		if e != nil || !p.labIncoming(ctx, r, prior) {
+			return "", 0, nil, retained, ErrReplayChanged
+		}
+		local = (*managedread.AcceptedAudit)(prior)
+	}
+	common := commonPrefix(local, incoming)
+	if common == 0 {
+		if action != "integrate" {
+			return "", 0, nil, retained, ErrReplayChanged
+		}
+		if err = gate(gitraw.OID{}, nil, false, ready); err != nil {
+			return
+		}
+		return string(CauseUnrelated), 0, nil, retained, nil
+	}
+	base := local.Raw.Commits[common-1].ID
+	divergent := common < len(local.Raw.Commits) && common < len(raw.Commits)
+	var sources []gitraw.OID
+	if divergent {
+		for _, commit := range local.Raw.Commits[common:] {
+			sources = append(sources, commit.ID)
+		}
+	} else if action != "integrate" {
+		return "", 0, nil, retained, ErrReplayChanged
+	}
+	recheck := func() error {
+		if err := ready(); err != nil {
+			return err
+		}
+		if divergent && action != "abort" {
+			if !l.writerReady(ctx, p, r) || !labNoPrograms(incoming.Snapshots[incoming.Tip]) {
+				return managedwrite.ErrGuard
+			}
+			for _, id := range sources {
+				if !labNoPrograms(local.Snapshots[id.String()]) {
+					return managedwrite.ErrGuard
+				}
+			}
+			if action == "continue" {
+				staged, err := store.Staged(ctx)
+				if err != nil || !labNoPrograms(staged.Snapshot) {
+					return managedwrite.ErrGuard
+				}
+			}
+		}
+		return nil
+	}
+	// Guard the original range before sourceRecords, replay.Apply, or even
+	// inserting a loose object. Repeat after re-auditing from the clone.
+	move := action == "integrate" && common < len(raw.Commits)
+	if err = gate(base, sources, move, recheck); err != nil {
+		return
+	}
+	installed, e := auditIncoming(ctx, r, raw.Tip)
+	if e != nil || !p.labIncoming(ctx, r, installed) || !slices.Equal(historyIDs(raw), historyIDs(installed.Raw)) {
+		return "", 0, nil, retained, ErrUnrelated
+	}
+	var report *ReplayReport
+	if action != "integrate" {
+		report, e = InspectReplay(ctx, store)
+		expected, sourceErr := sourceRecords(local, common)
+		if e != nil || sourceErr != nil || !report.clean || !slices.Equal(expected, report.plan.Sources) {
+			return "", 0, nil, retained, ErrReplayChanged
+		}
+	}
+	if err = gate(base, sources, false, recheck); err != nil {
+		return
+	}
+	var result *Result
+	switch action {
+	case "integrate":
+		if !move {
+			return string(UpToDate), 0, nil, retained, nil
+		}
+		start := &Result{Remote: label, RemoteRef: *original.Ref, Before: original, After: original,
+			Fetched: len(raw.Commits) - common, Conflicts: []string{}, Validation: cloneValidation(installed.Validation), Audits: cloneAudits(installed.Audits)}
+		if divergent {
+			result, err = p.startReplay(ctx, r, local, installed, common, start)
+		} else {
+			result, err = p.fastForward(ctx, r, local, installed, start)
+		}
+	case "abort":
+		result, err = p.AbortInspected(ctx, store, report)
+	case "continue":
+		result, err = p.Continue(ctx, store)
+	}
+	if err != nil {
+		return
+	}
+	current, e := recapture(ctx, r)
+	if e != nil || result == nil || current.Head == nil ||
+		!sameGitState(result.After, gitState(current.HeadRef, current.Head.String())) {
+		return "", 0, nil, retained, ErrRecovery
+	}
+	if result.State == Conflict || result.State == Rejected {
+		retained, err = labPair(current, original, label, raw.Tip.String())
+		if err != nil {
+			return
+		}
+	} else if err = RequireIdle(current); err != nil {
+		return
+	}
+	return string(result.State), result.Replayed, result.Conflicts, retained, nil
+}
+
+func (p *Puller) labIncoming(ctx context.Context, r *gitraw.Repository, a *lineageAudit) bool {
+	return requireCompleteIncoming(a) == nil && p.auditIncomingAttributes(ctx, "/usr/bin/git", r, a) == nil &&
+		a.Validation.Status == checker.StatusComplete && !a.Validation.HasErrors()
+}
