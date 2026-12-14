@@ -70,7 +70,13 @@ func MarshalInput(changes []changeset.Change) ([]byte, error) {
 // protocol variables. Duplicate inherited variable names under that same
 // comparison are rejected on case-insensitive hosts by the caller-selected
 // flag.
+//
+// The variable named by an HTTPS credential grant (networkgit's
+// ENGRAM_HTTPS_TOKEN_ENV) is also removed. The grant authorizes engram's
+// own repository-network Git processes; a preparation hook never acquires
+// synchronization authority, so it never receives the token.
 func Environment(inherited []string, base, candidate string, caseInsensitiveHost bool) ([]string, error) {
+	granted := grantedTokenVariables(inherited, caseInsensitiveHost)
 	seen := make(map[string]struct{})
 	result := make([]string, 0, len(inherited)+3)
 	for _, item := range inherited {
@@ -80,6 +86,9 @@ func Environment(inherited []string, base, candidate string, caseInsensitiveHost
 		}
 		folded := asciiUpper(name)
 		if strings.HasPrefix(folded, "ENGRAM_") || strings.HasPrefix(folded, "GIT_") {
+			continue
+		}
+		if _, token := granted[environmentKey(name, caseInsensitiveHost)]; token {
 			continue
 		}
 		key := name
@@ -141,4 +150,33 @@ func asciiUpper(value string) string {
 		}
 	}
 	return string(result)
+}
+
+// tokenGrantVariable mirrors networkgit.TokenEnvVariable. It is repeated here
+// so the byte-level hook contract keeps no dependency on network code.
+const tokenGrantVariable = "ENGRAM_HTTPS_TOKEN_ENV"
+
+// grantedTokenVariables returns every variable name an inherited HTTPS
+// credential grant designates. Every grant entry counts, so an ambiguous or
+// duplicated grant removes more rather than less.
+func grantedTokenVariables(inherited []string, caseInsensitiveHost bool) map[string]struct{} {
+	result := make(map[string]struct{})
+	for _, item := range inherited {
+		name, value, found := strings.Cut(item, "=")
+		if !found || value == "" {
+			continue
+		}
+		if environmentKey(name, caseInsensitiveHost) != environmentKey(tokenGrantVariable, caseInsensitiveHost) {
+			continue
+		}
+		result[environmentKey(value, caseInsensitiveHost)] = struct{}{}
+	}
+	return result
+}
+
+func environmentKey(name string, caseInsensitiveHost bool) string {
+	if caseInsensitiveHost {
+		return asciiUpper(name)
+	}
+	return name
 }

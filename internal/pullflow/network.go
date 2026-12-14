@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ontopix/engram/internal/gitraw"
+	"github.com/ontopix/engram/internal/managedread"
 	"github.com/ontopix/engram/internal/networkgit"
 	"github.com/ontopix/engram/internal/remoteselect"
 )
@@ -91,7 +92,7 @@ func (p *Puller) acquireTip(ctx context.Context, git string, repository *gitraw.
 		if strings.Contains(strings.ToLower(detail), "unknown option") {
 			return gitraw.OID{}, typed(ErrorCapability, "fetch incoming branch", errors.New(detail))
 		}
-		return gitraw.OID{}, typed(ErrorNetwork, "fetch incoming branch", errors.New(detail))
+		return gitraw.OID{}, typed(ErrorNetwork, "fetch incoming branch", networkFailure(fetched))
 	}
 	after, err := p.observe(ctx, git, private.Root(), repository.Format, selection, credential)
 	if err != nil {
@@ -145,7 +146,7 @@ func (p *Puller) observe(ctx context.Context, git, root string, format gitraw.Ob
 		return nil, typed(ErrorCancelled, "observe incoming branch", ctx.Err())
 	}
 	if result.err != nil || result.status != 0 {
-		return nil, typed(ErrorNetwork, "observe incoming branch", errors.New(commandDetail(result)))
+		return nil, typed(ErrorNetwork, "observe incoming branch", networkFailure(result))
 	}
 	return parseObservedRef(result.stdout, selection.RemoteRef, format)
 }
@@ -181,6 +182,12 @@ func parseObservedRef(output []byte, ref string, format gitraw.ObjectFormat) (*s
 func classifyReadError(ctx context.Context, operation string, err error) error {
 	if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return typed(ErrorCancelled, operation, ctx.Err())
+	}
+	// A managed read whose HEAD, ref, or other captured input moved while it
+	// was observed lost a race with another writer or synchronizer. That is a
+	// retryable concurrency failure, not an ineligible repository.
+	if errors.Is(err, managedread.ErrConcurrent) {
+		return typed(ErrorConcurrency, operation, err)
 	}
 	var raw *gitraw.Error
 	if errors.As(err, &raw) && (raw.Kind == gitraw.FailureCapability || raw.Kind == gitraw.FailureMissing) {

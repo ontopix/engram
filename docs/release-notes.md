@@ -1,17 +1,32 @@
-# engram 1.0.0-rc.9 release notes
+# engram 1.0.0-rc.10 release notes
 
-This prerelease adds two canonical skills for routines: `engram-routine`
-writes or changes a routine and `engram-run` runs one. The store format and
-the command surface are unchanged from rc.8.
+This prerelease hardens pull, push, clone, and divergent replay. The store
+format and the command surface are unchanged from rc.9.
 
-It carries the rc.8 routine directories. A routine is now a directory with a
-skill-shaped declaration and support files, a breaking draft-format change for
-stores that declare routines: a declaration in the earlier single-file form
-stays in the store but is no longer a routine until it is converted, which is
-done in place. A store that has never declared a routine needs no change. It
-also carries the rc.7 named routine state, the rc.6 HTTPS
-credential and bounded `doctor`, and the rc.5 skill and packages, none of
-which was published as a separate release.
+It carries the rc.9 skills for routines and the rc.8 routine directories. A
+routine is now a directory with a skill-shaped declaration and support files,
+a breaking draft-format change for stores that declare routines: a
+declaration in the earlier single-file form stays in the store but is no
+longer a routine until it is converted, which is done in place. A store that
+has never declared a routine needs no change. It also carries the rc.7 named
+routine state, the rc.6 HTTPS credential and bounded `doctor`, and the rc.5
+skill and packages, none of which was published as a separate release.
+
+## Synchronization hardening
+
+- Divergent replay reports every file/directory collision. A sibling whose
+  name sorts between a file and its descendants, such as `topic-keep` between
+  `topic` and `topic/note.md`, could hide one, and the replay then applied the
+  changeset instead of stopping on the conflict.
+- Overlapping pulls on one clone fail with a `concurrency` error, which
+  callers may retry, instead of a `repository` error.
+- Preparation hooks, including those a pull replay runs, never receive the
+  HTTPS token named by `ENGRAM_HTTPS_TOKEN_ENV`.
+- Network steps are bounded. `ssh` never prompts and drops a dead
+  connection, HTTP drops a stalled transfer, and each clone, fetch, remote
+  observation, or push stops after ten minutes with a `network` error. A push
+  stopped after dispatch stays `indeterminate`. See
+  [CLI §2.1](cli/README.md#21-network-and-authority-boundary).
 
 ## Skills for routines
 

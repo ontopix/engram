@@ -75,6 +75,32 @@ func TestApplyRejectsFileDirectoryCollisionAsAWhole(t *testing.T) {
 	}
 }
 
+func TestApplyFindsFileDirectoryCollisionPastSortedSiblings(t *testing.T) {
+	t.Parallel()
+	// '-' sorts before '/', so "topic-keep" lies between "topic" and its
+	// descendants in byte order and must not end the collision scan.
+	original := Files{"topic-keep": []byte("keep")}
+	next := Files{"topic-keep": []byte("keep"), "topic": []byte("file")}
+	current := Files{"topic-keep": []byte("keep"), "topic/README.md": []byte("map"), "topic/note.md": []byte("record")}
+	result := Apply(original, next, current)
+	want := []string{"topic", "topic/README.md", "topic/note.md"}
+	if !reflect.DeepEqual(result.Conflicts, want) {
+		t.Fatalf("conflicts = %v, want %v", result.Conflicts, want)
+	}
+	if _, exists := result.Files["topic"]; exists {
+		t.Fatal("conflicting addition was partially applied")
+	}
+}
+
+func TestPrefixCollisionsChecksEveryAncestor(t *testing.T) {
+	t.Parallel()
+	got := prefixCollisions(Files{"a": nil, "a-b": nil, "a/b": nil, "a/b/c": nil, "a.b/c": nil})
+	want := [][2]string{{"a", "a/b"}, {"a/b", "a/b/c"}, {"a", "a/b/c"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("collisions = %v, want %v", got, want)
+	}
+}
+
 func TestInputsAreNotAliased(t *testing.T) {
 	t.Parallel()
 	original := Files{"a": []byte("a")}

@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.0.0-rc.10 — 2026-12-14
+
+Hardening of pull, push, clone, and replay before clone synchronization. No
+store-format, normative, or command-surface change: the core specification
+and both annexes are unchanged.
+
+- Divergent replay now reports every file/directory collision. A sibling
+  whose name sorts between a file and its descendants, such as `topic-keep`
+  between `topic` and `topic/note.md` because `-` sorts before `/`, ended the
+  scan early, so the replay could apply a changeset that turns a file into a
+  directory, or the reverse, instead of reporting the conflict that Git annex
+  §7.2 requires. Each path is now checked against every one of its component
+  ancestors.
+- A pull whose managed read observes `HEAD` or the accepted ref moving, such
+  as two overlapping pulls on one clone, is now a `concurrency` error as in
+  push. It was reported as a `repository` error.
+- Preparation hooks no longer receive the HTTPS token. Their environment
+  omits the variable that `ENGRAM_HTTPS_TOKEN_ENV` names, in addition to every
+  `GIT_*` and `ENGRAM_*` variable. Engram's own network Git keeps the grant.
+- Repository-network Git can no longer wait indefinitely. `ssh` runs in batch
+  mode with a connect timeout and keepalive, so it never reads a passphrase,
+  password, or host-key answer from the terminal. HTTP aborts a transfer
+  below 1 KiB/s for a minute. Each clone, fetch, remote observation, and
+  conditional push is stopped after ten minutes, and engram stops waiting for
+  a descendant holding its output five seconds after the step ends. A step
+  stopped this way is a `network` error; a push stopped after its update was
+  dispatched stays `indeterminate`.
+
 ## 1.0.0-rc.9 — 2026-12-09
 
 - Added two canonical skills for routines. `engram-routine` writes or changes

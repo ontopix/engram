@@ -181,6 +181,17 @@ only when its `.memory/<name>` destination is absent; it never fetches an
 existing store. Local inspection, editing, staging, attachment, acceptance,
 and recovery do not fetch or publish implicitly.
 
+Repository-network Git never prompts and never waits without bound. `ssh`
+runs in batch mode, so a passphrase, password, or unknown host key fails the
+step instead of reading the terminal, and it abandons a connection that stops
+answering keepalives for about a minute. An HTTP transfer slower than 1 KiB/s
+for a minute is abandoned. Each network step, which is one clone, fetch,
+remote observation, or conditional push, is also stopped after ten minutes.
+A step stopped by these limits is a `network` error, never `cancelled`, and
+leaves local state as it was before the step. A conditional push stopped after
+its update was dispatched remains `indeterminate`, as for any other lost
+response.
+
 Read, write, hook-execution, credential, fetch, and publication authority are
 separate. Selecting or attaching a store grants none of them. A trusted store
 hook is an external program with its own host authority; its authorization
@@ -230,10 +241,12 @@ ENGRAM_HTTPS_TOKEN_ENV=MEMORY_TOKEN \
 The grant is opt-in because the default isolation keeps ambient credentials,
 such as keychains, global helpers, and agent-managed logins, out of every Git
 process engram starts: a store, a remote, or a trusted hook cannot cause a
-credential to be used that the invocation did not name. Like any environment
-secret, the token is visible to same-user processes that can read the
-environment of engram, its Git children, and trusted preparation hooks run
-during a pull replay. Set it only for the invocations that need it.
+credential to be used that the invocation did not name. Preparation hooks,
+including those a pull replay runs, never receive the token: their
+environment omits the variable that `ENGRAM_HTTPS_TOKEN_ENV` names, as it
+omits every `GIT_*` and `ENGRAM_*` variable. Like any environment secret, the
+token remains visible to same-user processes that can read the environment of
+engram and its Git children. Set it only for the invocations that need it.
 
 ## 3. JSON protocol and exit status
 

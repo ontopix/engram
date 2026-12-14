@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/ontopix/engram/internal/networkgit"
 )
@@ -32,6 +34,7 @@ func runGitCommand(ctx context.Context, executable, root string, environment []s
 	global = append(global, "-C", root)
 	command := exec.CommandContext(ctx, executable, append(global, arguments...)...)
 	command.Env = isolatedEnvironment(environment)
+	networkgit.ConfigureProcess(command)
 	command.Stdin = bytes.NewReader(input)
 	var stdout, stderr bytes.Buffer
 	command.Stdout = &stdout
@@ -112,12 +115,39 @@ func (p *Puller) credential(location string) (*networkgit.Credential, error) {
 // network runs one repository-network Git command. The credential's -c
 // options precede the subcommand, and every byte Git returns is redacted
 // before it can reach a diagnostic.
+//
+// The step runs under its own time limit. When that limit, rather than the
+// caller, stops it, the error becomes networkgit.ErrTimeout so it classifies
+// as a network failure and never as caller interruption.
 func (p *Puller) network(ctx context.Context, executable, root string, credential *networkgit.Credential, arguments ...string) commandResult {
-	result := p.command(ctx, executable, root, nil, append(credential.ConfigArgs(), arguments...)...)
+	var limit time.Duration
+	if p != nil {
+		limit = p.NetworkTimeout
+	}
+	step, cancel := networkgit.StepContext(ctx, limit)
+	defer cancel()
+	result := p.command(step, executable, root, nil, append(credential.ConfigArgs(), arguments...)...)
+	if (result.err != nil || result.status != 0) && networkgit.TimedOut(ctx, step) {
+		result.status, result.err = -1, networkgit.ErrTimeout
+	}
 	result.stdout = credential.Redact(result.stdout)
 	result.stderr = credential.Redact(result.stderr)
 	result.err = credential.RedactError(result.err)
 	return result
+}
+
+// networkFailure is the cause of a failed network step. A timed-out step keeps
+// networkgit.ErrTimeout in its chain so callers can tell a stall from a
+// refusal.
+func networkFailure(result commandResult) error {
+	detail := commandDetail(result)
+	if errors.Is(result.err, networkgit.ErrTimeout) {
+		if detail == networkgit.ErrTimeout.Error() {
+			return networkgit.ErrTimeout
+		}
+		return fmt.Errorf("%w: %s", networkgit.ErrTimeout, detail)
+	}
+	return errors.New(detail)
 }
 
 func commandDetail(result commandResult) string {
