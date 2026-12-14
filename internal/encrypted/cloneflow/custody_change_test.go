@@ -148,6 +148,14 @@ func (c *custodyReplacement) custodyStage(ctx context.Context, r *Reader, order 
 // candidate. For A it checks the exact one-step extension of that prefix.
 func custodyCompare(t *testing.T, r *Reader, line []outergit.Entry, floor, head evidence.Checkpoint, mandate policychange.Mandate, at int64) policychange.Comparison {
 	t.Helper()
+	return custodyChallenge(t, r, floor, head, mandate, at, func(ctx context.Context) ([]outergit.Entry, error) {
+		return line, ctx.Err()
+	})
+}
+
+func custodyChallenge(t *testing.T, r *Reader, floor, head evidence.Checkpoint, mandate policychange.Mandate, at int64,
+	read func(context.Context) ([]outergit.Entry, error)) policychange.Comparison {
+	t.Helper()
 	ctx := t.Context()
 	plan := evidence.Plan{Purpose: evidence.Comparison, ID: nonce(), Subject: head, Operation: mandate.Attempt, Scope: mandate.Scope, Expires: mandate.Expires}
 	operator, observer := custodyPeers(t, r.profile, &plan, "operator", "observer", at)
@@ -156,8 +164,11 @@ func custodyCompare(t *testing.T, r *Reader, line []outergit.Entry, floor, head 
 	m.raw, err = m.from.Issue(ctx, plan)
 	must(t, err)
 	digest, err := m.exchange(ctx, func(ctx context.Context, p evidence.Plan) (evidence.Result, error) {
-		if p != plan || floor.Binding != r.binding || head.Binding != r.binding || floor.Sequence < 3 ||
-			int64(len(line)) != head.Sequence || head.Sequence < floor.Sequence || line[floor.Sequence-1].ID != floor.Commit {
+		if p != plan || floor.Binding != r.binding || head.Binding != r.binding || floor.Sequence < 3 {
+			return evidence.Result{}, ErrTrust
+		}
+		line, err := read(ctx)
+		if err != nil || int64(len(line)) != head.Sequence || head.Sequence < floor.Sequence || line[floor.Sequence-1].ID != floor.Commit {
 			return evidence.Result{}, ErrTrust
 		}
 		if _, err := r.profile.VerifyAdmin(ctx, r.wirePin(), limits(), line); err != nil {
@@ -185,10 +196,9 @@ func custodyCompare(t *testing.T, r *Reader, line []outergit.Entry, floor, head 
 	return policychange.Comparison{Mandate: mandate, Head: head, Digest: digest, Observed: at, ValidUntil: plan.Expires}
 }
 
-func custodyPrepare(t *testing.T, r *Reader, c *custodyReplacement, line []outergit.Entry, at int64) (*policychange.Prepared, []outergit.Entry) {
+func custodyPrepare(t *testing.T, r *Reader, c *custodyReplacement, prefix []outergit.Entry, at int64) *policychange.Prepared {
 	t.Helper()
 	i := c.pending.Intent()
-	prefix := append(slices.Clone(line), c.authorization)
 	release := policychange.Mandate{Attempt: nonce(), Scope: hash([]byte("release " + i.Scope + i.Authorization.Record + i.PolicyDigest)), Expires: at + 120}
 	comparison := custodyCompare(t, r, prefix, c.base, i.Authorization, release, at)
 	confirmed := false
@@ -208,5 +218,5 @@ func custodyPrepare(t *testing.T, r *Reader, c *custodyReplacement, line []outer
 		},
 	})
 	must(t, err)
-	return prepared, prefix
+	return prepared
 }

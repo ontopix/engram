@@ -18,6 +18,17 @@ import (
 	"github.com/ontopix/engram/internal/encrypted/wire"
 )
 
+func custodyCopy(entry outergit.Entry) outergit.Entry {
+	out := entry
+	out.Record = bytes.Clone(entry.Record)
+	out.Signature = bytes.Clone(entry.Signature)
+	out.Payloads = make(map[string][]byte, len(entry.Payloads))
+	for path, body := range entry.Payloads {
+		out.Payloads[path] = bytes.Clone(body)
+	}
+	return out
+}
+
 func custodyAnchor(t *testing.T, f *fixture, p publication, at int64) (*custodyHold, custodyOrder, custodyAuthority) {
 	t.Helper()
 	r := f.publisher
@@ -32,12 +43,7 @@ func custodyAnchor(t *testing.T, f *fixture, p publication, at int64) (*custodyH
 	proof := custodyCompare(t, r, p.entries[:], base, base, decision, at)
 	h := &custodyHold{frozen: true, backup: p.entries, comparison: proof}
 	for i, entry := range p.entries {
-		h.backup[i].Record = bytes.Clone(entry.Record)
-		h.backup[i].Signature = bytes.Clone(entry.Signature)
-		h.backup[i].Payloads = make(map[string][]byte, len(entry.Payloads))
-		for path, body := range entry.Payloads {
-			h.backup[i].Payloads[path] = bytes.Clone(body)
-		}
+		h.backup[i] = custodyCopy(entry)
 	}
 	permit := func(ctx context.Context, got custodyOrder) (int64, error) {
 		if got != order || !h.frozen || h.comparison != proof || proof.Mandate != decision || proof.Head != base ||
@@ -166,18 +172,16 @@ func TestCustodyRestrictedAudit(t *testing.T) {
 	}
 }
 
-func TestCustodyHandover(t *testing.T) {
-	f := fixtureFor(t, "sha1", "sha256")
-	p := f.publish(t)
-	ctx, at, r := t.Context(), f.expires+1, f.publisher
+func custodyLoseMembers(f *fixture) {
 	clear(f.member.Identity)
 	clear(f.author.Identity)
 	clear(f.writer)
-	h, old, inspect := custodyAnchor(t, f, p, at)
-	var err error
-	h.audit, err = custodyAudit(ctx, r, h.backup[:], f.custodian, []access.Retirement{}, old, inspect, nil)
-	must(t, err)
+	f.member.Identity, f.author.Identity, f.writer = nil, nil, nil
+}
 
+func custodyReview(t *testing.T, f *fixture, h *custodyHold, old custodyOrder, inspect custodyAuthority, at int64) (*custodyReplacement, *Reader, []byte) {
+	t.Helper()
+	ctx, r := t.Context(), f.publisher
 	// A new verifier receives no prior key or ordinary invitation.
 	cfg := f.cfg
 	cfg.Scratch = private(t)
@@ -185,7 +189,7 @@ func TestCustodyHandover(t *testing.T) {
 	must(t, err)
 	key, recipient, err := incoming.age.Generate(ctx)
 	must(t, err)
-	defer clear(key)
+	t.Cleanup(func() { clear(key) })
 	store := challenges{map[[32]byte]bool{}, map[[32]byte][]byte{}, map[[32]byte]int64{}}
 	proof := custodyProof(t, incoming, old.Base, at, recipient, key, store)
 	c := custodyReplacement{base: old.Base, audit: h.audit, comparison: h.comparison.Digest, recipient: recipient, store: store, proof: proof}
@@ -199,19 +203,38 @@ func TestCustodyHandover(t *testing.T) {
 	if digest, err := stage(); err != nil || digest != h.audit || c.pending == nil || len(store.pending) != 0 {
 		t.Fatalf("replacement was not approved exactly once: %v", err)
 	}
-	prepared, prefix := custodyPrepare(t, r, &c, p.entries[:], at)
+	return &c, incoming, key
+}
+
+func TestCustodyHandover(t *testing.T) {
+	f := fixtureFor(t, "sha1", "sha256")
+	p := f.publish(t)
+	ctx, at, r := t.Context(), f.expires+1, f.publisher
+	custodyLoseMembers(f)
+	h, old, inspect := custodyAnchor(t, f, p, at)
+	var err error
+	h.audit, err = custodyAudit(ctx, r, h.backup[:], f.custodian, []access.Retirement{}, old, inspect, nil)
+	must(t, err)
+
+	c, incoming, key := custodyReview(t, f, h, old, inspect, at)
+	prefix := append(slices.Clone(p.entries[:]), c.authorization)
+	prepared := custodyPrepare(t, r, c, prefix, at)
 	clear(f.admin)
 	h.exposure = prepared.Metadata()
 	d := prepared.Metadata()
 	removed := []string{old.Recipient, f.member.Grant.Recipient, f.author.Grant.Recipient}
 	slices.Sort(removed)
-	if !slices.Equal(d.Intent.Removed, removed) || !slices.Equal(d.Intent.Recipients, []string{hash([]byte(recipient))}) || len(d.Intent.Epochs) != 2 ||
+	if !slices.Equal(d.Intent.Removed, removed) || !slices.Equal(d.Intent.Recipients, []string{hash([]byte(c.recipient))}) || len(d.Intent.Epochs) != 2 ||
 		d.Policy.Epoch != 2 || d.Policy.Revision != 2 || d.Policy.Tip != old.Base.Tip || d.Intent.Epochs[0] != hash([]byte(p.epoch)) ||
 		d.Intent.Epochs[1] == d.Intent.Epochs[0] {
 		t.Fatal("incomplete replacement or broken historical continuity")
 	}
 	w := custodyJournals(t, incoming.profile, h, d, at)
-	line, req := w.custodyRelease(t, prepared, prefix)
+	req := w.custodyIssue(t)
+	env := w.custodyDeliver(t, prepared, prefix, req, func(ctx context.Context, got policychange.Delivery) error {
+		return w.issuer.Authenticate(ctx, w.issuer.Pin)
+	})
+	line := append(prefix, outergit.Entry{ID: d.Policy.Commit, Parent: d.Intent.Authorization.Commit, Envelope: env})
 	must(t, r.CheckHead(ctx, old.Base))
 	custodyRejectSuccessor(t, incoming, line, key, w.order, at)
 	custodyDenied(t, incoming, line, key, at)

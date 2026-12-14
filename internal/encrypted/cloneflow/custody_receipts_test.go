@@ -73,8 +73,8 @@ func custodyPeers(t *testing.T, profile labsign.Profile, plan *evidence.Plan, fr
 	return a, b
 }
 
-// Protected fixture records outside both receipt stores. Possible exposure
-// is conservatively retained even though no A2 or P2 ever goes to transport.
+// Protected fixture records outside both receipt stores. Retain the
+// prospective exposure inventory before issuing the instruction.
 type custodyHold struct {
 	frozen     bool
 	backup     [3]outergit.Entry
@@ -168,13 +168,28 @@ func (w custodyHandover) custodyVerify(ctx context.Context, p evidence.Plan, req
 	return host.result, nil
 }
 
-// Issue before exposing P2, then keep the exact simulated release in memory.
-func (w custodyHandover) custodyRelease(t *testing.T, prepared *policychange.Prepared, prefix []outergit.Entry) ([]outergit.Entry, []byte) {
+// Deliver the authenticated bytes privately before releasing P2. Reservation
+// and consumption still belong to Receive during independent read-back.
+func (w custodyHandover) custodyIssue(t *testing.T) []byte {
 	t.Helper()
 	ctx := t.Context()
 	issuer := custodyOpen(t, w.issuer)
 	req, err := issuer.Issue(ctx, w.plan)
 	must(t, err)
+	verifier := custodyOpen(t, w.verifier)
+	must(t, verifier.Host.Trust(ctx, w.plan.Audience, w.plan))
+	n := len(req) - ed25519.SignatureSize
+	if n <= 0 || verifier.Host.Verify(ctx, w.plan.Issuer, req[:n], req[n:]) != nil {
+		t.Fatal("instruction failed private delivery")
+	}
+	return bytes.Clone(req)
+}
+
+// The issuer must retain the exact instruction before the exposure gate.
+func (w custodyHandover) custodyDeliver(t *testing.T, prepared *policychange.Prepared, prefix []outergit.Entry, req []byte, expose policychange.Gate) outergit.Envelope {
+	t.Helper()
+	ctx := t.Context()
+	issuer := custodyOpen(t, w.issuer)
 	authorized := false
 	env, err := prepared.Deliver(ctx, func(ctx context.Context, d policychange.Delivery) error {
 		stored, reply, err := issuer.Store.Load(ctx, w.plan.ID)
@@ -190,8 +205,8 @@ func (w custodyHandover) custodyRelease(t *testing.T, prepared *policychange.Pre
 		if !authorized || !reflect.DeepEqual(d, prepared.Metadata()) {
 			return ErrTrust
 		}
-		return w.issuer.Authenticate(ctx, w.issuer.Pin)
+		return expose(ctx, d)
 	})
 	must(t, err)
-	return append(prefix, outergit.Entry{ID: w.plan.Subject.Commit, Parent: w.plan.Verification.Authorization.Commit, Envelope: env}), req
+	return env
 }
