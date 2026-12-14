@@ -52,6 +52,7 @@ func TestMemoryPackagesInstallIndependently(t *testing.T) {
 				t.Parallel()
 				for _, test := range []packageCase{
 					{"clean", minimal, ""},
+					{"wrong-base", minimal, "shared destination or reviewed base changed"},
 					{"untracked", minimal, "local-note.md"},
 					{"staged", minimal, "unexpected staged changes"},
 					{"map-prose", minimal, "README.md"},
@@ -116,11 +117,18 @@ func (suite packageSuite) exercise(t *testing.T, name, mode string, test package
 		t.Fatalf("grant = %v, want %s", got, grant)
 	}
 	base := git(remote, "rev-parse", "HEAD")
+	reviewed := base
+	if test.scenario == "clean" || test.scenario == "wrong-base" {
+		reviewed = run("shared", "--refresh")["base"].(string)
+		if test.scenario == "wrong-base" {
+			reviewed = strings.Repeat("0", 64) + ":" + base
+		}
+	}
 	preparePackageCase(t, store, name, test.scenario, run)
 	head := git(store, "rev-parse", "HEAD")
 	index := filepath.Join(store, ".git", "index")
 	beforeIndex, before := packageBytes(t, index), packageTree(t, store)
-	code, stdout, stderr := runExecutableWithEnvironment(t, suite.installer, root, env, binary, store, name, base)
+	code, stdout, stderr := runExecutableWithEnvironment(t, suite.installer, root, env, binary, store, name, reviewed)
 	if got := git(remote, "show-ref"); got != base+" refs/heads/main" {
 		t.Fatalf("installation changed remote refs: %s", got)
 	}

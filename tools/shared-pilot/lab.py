@@ -74,7 +74,27 @@ exec "$real" "$@"
     shim.chmod(0o700)
 
 
-def run(directory, binary, peer, applied, baseline):
+def check_context(directory, env, binary, reader, store, proof):
+    # Execute only explicitly supplied trusted programs, next to a fresh export.
+    programs = directory / "programs"
+    programs.mkdir()
+    (programs / "engram").symlink_to(binary)
+    (programs / "engram-reader").symlink_to(reader)
+    adapter = ROOT / "examples/integrations/generic-json/session-context.sh"
+    env = dict(env, PATH=str(programs) + os.pathsep + env["PATH"])
+    for mode in ["--shared", "--refresh"]:
+        result = json.loads(execute(env, "sh", adapter, mode, store, proof["destination_id"],
+                                    "lab-capture-1", "lab-peer-1", "origin", "main"))
+        require(result["shared"]["read_commit"] == proof["read_commit"] ==
+                result["evidence"]["host_commit"], "reader lost revision binding")
+        paths = {e["path"] for e in result["evidence"]["evidence"]}
+        require({A_NOTE, B_NOTE}.issubset(paths), ("missing shared record", paths))
+    refused = subprocess.run(["sh", adapter, "--shared", store, "0" * 64, "private", "other"],
+                             cwd=env["HOME"], env=env, capture_output=True, timeout=180)
+    require(refused.returncode == 2 and not refused.stdout, "accepted wrong destination")
+
+
+def run(directory, binary, peer, applied, baseline, reader):
     env_a, env_b, env_c = [host(directory / ("host-"+label)) for label in ("A", "B", "C")]
     seed, remote, a, b, c = [directory / name for name in ("seed", "remote.git", "a", "b", "c")]
     shutil.copytree(ROOT / "examples" / "minimal", seed)
@@ -139,6 +159,8 @@ def run(directory, binary, peer, applied, baseline):
     if not baseline:
         proof = cli(binary, env_c, "--store", c, "shared", "--refresh")
         require(proof["read_commit"] == tip() and proof["publication"] == "confirmed", proof)
+        if reader:
+            check_context(directory, env_c, binary, reader, c, proof)
         receipt.update(destination=proof["destination_id"], ref=proof["remote_ref"],
                        observed_at=proof["observed_at"])
     print(json.dumps(receipt), flush=True)
@@ -149,8 +171,11 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("--peer", type=Path)
     parser.add_argument("--baseline", action="store_true", help="omit shared on rc.11")
+    parser.add_argument("--reader", type=Path, help="test the verified session adapter as well")
     options = parser.parse_args()
+    if options.baseline and options.reader:
+        parser.error("--reader requires a shared-capable build")
     for updated in [False, True]:
         with tempfile.TemporaryDirectory(prefix="engram-lab-") as work:
             run(Path(work).resolve(), options.binary.resolve(), (options.peer or options.binary).resolve(),
-                updated, options.baseline)
+                updated, options.baseline, options.reader.resolve() if options.reader else None)

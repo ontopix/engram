@@ -10,7 +10,13 @@ schema references such as `note@v1`, supported from CLI `1.0.0-rc.3`.
 |---|---|---|
 | Codex | [`codex/`](codex/README.md) | `MEMORY.md`, an `AGENTS.md` pointer, and verified project skills |
 | Claude Code | [`claude-code/`](claude-code/README.md) | `MEMORY.md`, a `CLAUDE.md` pointer, and verified project skills |
+| Routine host | [Controller](routine-controller/README.md) | Scoped authorization, publication receipts, delivery reconciliation and coverage |
 | Generic filesystem agent | [`generic-json/`](generic-json/README.md) | Read-only orientation, bounded search, JSON diagnostics, and managed acceptance |
+
+The optional Go examples use Engram's internal packages. Build them in a
+trusted source checkout matching the CLI's revision. Release archives carry
+the examples for inspection and include the reference CLI binary. They do
+not include a Go module or prebuilt integration executables.
 
 All three keep the same boundaries:
 

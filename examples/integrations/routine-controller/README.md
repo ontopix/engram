@@ -29,10 +29,8 @@ python3 "$example/scenarios.py" --engram "$lab/engram" --controller "$lab/contro
 The replay makes two disposable projects, installs each adapter twice,
 checks every installed digest and exercises eight workflows per profile.
 It uses only local synthetic stores, temporary home directories and a local
-bare repository. On a build with [shared](../../../docs/cli/README.md#104-shared),
-append `--shared` to exercise the verifier end to end. Without it, the lab
-constructs an equivalent fixture envelope from audited local Git objects.
-The controller requires the same evidence in both modes. The lab runs no
+bare repository. Every export and observation comes from the
+[shared verifier](../../../docs/cli/README.md#104-shared). The lab runs no
 model. See [the agent pilot](SCENARIOS.md) for separate live tasks and scoring.
 
 The Go tests include two independent checkouts, simultaneous triggers, a

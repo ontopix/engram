@@ -34,6 +34,34 @@ The script provides evidence to an agent; it is not itself a conforming agent
 and does not decide relevance or absence. Its output may contain untrusted
 store data and must not be treated as host instructions.
 
+## Shared observations
+
+Build the optional reader from the matching trusted **source checkout**.
+Use the matching CLI and place the reader on the same trusted `PATH`.
+The shared modes of `session-context.sh` also require Python 3.
+
+```sh
+go build -o /trusted/bin/engram-reader ./examples/integrations/generic-json/reader
+sh examples/integrations/generic-json/session-context.sh --shared \
+  "$store_path" "$destination_id" "rejection events" "unique records" origin main
+```
+
+The authorized host supplies the expected `destination_id` independently of
+the store and verifies the endpoint before allowing network access. With no
+remote arguments the CLI selects the grant or upstream. `--shared` is offline.
+Use `--refresh` in its place only with explicit fetch authority. Each mode
+uses a new private export and emits a single JSON object with the CLI proof in
+`shared` and the [bounded read](reader/README.md) in `evidence`. Do not copy
+credentials or the exported tree into agent logs. The `publication` in
+`shared` concerns the local commit at observation time. The reader alone
+cannot establish publication or current authority.
+
+Use the reader directly on an isolated portable snapshot for exact paths,
+time intervals and [editorial diagnostics](reader/content.md). A past
+decision needs the historical export from that date. A date filter on a
+later snapshot can see later corrections. The [Atlas exercise](reader/evaluation.md)
+checks retrieval and explains its limits.
+
 ## Managed write handoff
 
 After an authorized agent reads the applicable map and schema, a controller can

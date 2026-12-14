@@ -37,7 +37,7 @@ var packages embed.FS
 //go:embed packages/README.md
 var packageMap string
 
-type store struct{ binary, root, base string }
+type store struct{ binary, root, base, sharedBase string }
 
 func (s store) run(result any, args ...string) {
 	command := exec.Command(s.binary, append([]string{"--store", s.root, "--format", "json"}, args...)...)
@@ -70,7 +70,15 @@ func (s store) checkStatus(want []changeset.Change) {
 	if state.Mode != managedread.StatusNormal || state.Accepted.Commit == nil || *state.Accepted.Commit != s.base {
 		log.Fatal("expected a normal checkout at the reviewed base. Inspect status and log for pending commits or replay")
 	}
-	if u := state.Upstream; u != nil && u.ObservedTip != nil && *u.ObservedTip != s.base {
+	if s.sharedBase != "" {
+		// Network authority belongs to the caller. Re-check the actual granted
+		// destination offline, even if the configured upstream is different.
+		var shared struct{ Base string }
+		s.run(&shared, "shared")
+		if shared.Base != s.sharedBase {
+			log.Fatal("shared destination or reviewed base changed")
+		}
+	} else if u := state.Upstream; u != nil && u.ObservedTip != nil && *u.ObservedTip != s.base {
 		log.Fatal("reviewed base differs from the last observed upstream. Review pending commits or use a clean clone")
 	}
 	if state.Staged == nil || state.Unstaged == nil {
@@ -170,9 +178,12 @@ func packageFiles(name string) []string {
 func main() {
 	log.SetFlags(0)
 	if len(os.Args) != 5 || !slices.Contains([]string{"journal", "people", "project"}, os.Args[3]) {
-		log.Fatal("usage: install-package ENGRAM STORE journal|people|project REVIEWED_BASE_SHA")
+		log.Fatal("usage: install-package ENGRAM STORE journal|people|project REVIEWED_BASE")
 	}
 	s := store{binary: os.Args[1], root: os.Args[2], base: os.Args[4]}
+	if _, id, ok := strings.Cut(s.base, ":"); ok {
+		s.sharedBase, s.base = s.base, id
+	}
 	name := os.Args[3]
 	files := packageFiles(name)
 	source, err := fs.Sub(packages, "packages/"+name)

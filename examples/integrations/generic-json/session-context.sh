@@ -1,6 +1,14 @@
 #!/bin/sh
 set -eu
 
+# Shared reads use the optional snapshot reader from the trusted installation.
+# The path beside this script must be trusted independently of the store.
+case "${1-}" in
+  --shared|--refresh)
+    exec python3 -I "$(dirname "$0")/shared_context.py" "$@"
+    ;;
+esac
+
 if [ "$#" -ne 3 ]; then
   echo "usage: session-context.sh STORE QUERY REFORMULATED_QUERY" >&2
   exit 2

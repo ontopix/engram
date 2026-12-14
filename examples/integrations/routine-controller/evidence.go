@@ -181,10 +181,6 @@ func physical(machine string, id syncgrant.Binding) string {
 	return fingerprint([]string{machine, id.Store.Path, id.Store.FileID, id.GitDir.Path, id.GitDir.FileID, id.Checkout})
 }
 
-func destinationID(d syncgrant.Destination) string {
-	return digest([]byte("engram-shared-v1\x00" + d.URL + "\x00" + d.RemoteRef))
-}
-
 // Resolve both URLs again, under the host lock. A stale grant, split
 // destination, missing checkout nonce or concurrent change cannot redirect work.
 func (e *evidence) recheck(ctx context.Context, r request) error {
@@ -204,7 +200,7 @@ func (e *evidence) recheck(ctx context.Context, r request) error {
 		return err
 	}
 	d, err := clonesync.ResolveDestination(ctx, store, r.Remote, strings.TrimPrefix(r.Ref, "refs/heads/"))
-	if err != nil || d.Remote != r.Remote || d.RemoteRef != r.Ref || destinationID(d) != r.Destination {
+	if err != nil || d.Remote != r.Remote || d.RemoteRef != r.Ref || d.ID() != r.Destination {
 		return errors.New("unverified, changed or split synchronization destination")
 	}
 	return nil

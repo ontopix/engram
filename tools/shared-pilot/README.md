@@ -8,7 +8,7 @@ bare Git remote, and an independent verifier.
 ```sh
 python3 tools/shared-pilot/lab.py /path/to/rc11 --baseline
 python3 tools/shared-pilot/lab.py /path/to/engram --peer /path/to/rc11
-python3 tools/shared-pilot/lab.py /path/to/engram
+python3 tools/shared-pilot/lab.py /path/to/engram --reader /path/to/engram-reader
 ```
 
 A accepts a capture locally with a stable operation key. B publishes other

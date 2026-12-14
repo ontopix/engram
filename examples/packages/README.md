@@ -78,28 +78,31 @@ store_path="../my-memory"
 Stop on any error. Review the root map, the package files and the **whole**
 index. A clean index alone says nothing about unpublished commits.
 
-- **Shared store.** Obtain the full reviewed commit ID from a trusted
-  observation of the intended remote URL and branch, for example the accepted
-  commit of a freshly authorized clone. Check the grant separately. It may
-  target a different branch from the upstream in `status`, which reports only
-  local observations. Never substitute local `HEAD` for remote evidence.
+- **Shared store.** Verify the destination independently, then run
+  `engram --store "$store_path" --format json shared --refresh` with fetch
+  permission. Use the complete `result.base` value including the destination
+  identifier. Check the grant separately. It may target a different branch
+  from the upstream in `status`. Use a dedicated checkout with the intended
+  selection. Never substitute local `HEAD` for remote evidence.
   If the base is unknown or differs, inspect each intervening commit and use
   a separate clean clone for the installation. Leave unrelated commits in place.
 - **Local-only store.** After reviewing its history, use the full
   `result.accepted.commit` from `status`. Keep private history in a store that
   will stay private.
 
-Set `reviewed_base` to that full ID. Choose `people`, `project` or `journal`.
+Set `reviewed_base` to that shared base or local ID. Choose `people`, `project` or `journal`.
 This example accepts **one local commit**.
 
 ```sh
-reviewed_base="REPLACE_WITH_REVIEWED_COMMIT_ID"
+reviewed_base="REPLACE_WITH_REVIEWED_BASE"
 go run ./examples/install-package.go ./engram "$store_path" people "$reviewed_base"
 ```
 
 The helper lives outside this snapshot in `examples/install-package.go`.
-It requires local `HEAD` to match the supplied ID and stops if a known
-upstream tip differs. It cannot verify freshness or authorization. It
+It requires local `HEAD` to match the supplied revision. It compares a
+shared base with the cached, audited destination and tip. With a local
+ID it stops if a known upstream tip differs. The caller verifies freshness
+and authorization before installing and before publishing. The helper
 stops before copying if the local author is missing, the destination exists
 (even an empty directory or dangling link), a replay is active, the index
 or working draft has any changes, or a root preparation hook needs review.

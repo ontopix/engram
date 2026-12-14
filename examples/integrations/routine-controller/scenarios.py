@@ -3,7 +3,6 @@ import argparse
 import hashlib
 import json
 import os
-from datetime import datetime, timezone
 from pathlib import Path
 import shutil
 import subprocess
@@ -224,25 +223,9 @@ Use the root for decisions and the archive for historical material.
         self.git(self.remote, "fetch", self.work, "refs/heads/main:refs/heads/shared")
         commit = self.git(self.remote, "rev-parse", "refs/heads/shared")
         self.export = self.base / ("export-" + commit)
-        if self.args.shared:
-            raw = self.command(self.args.engram, "--store", self.work, "--format", "json",
-                               "shared", "origin", "shared", "--refresh", "--export", self.export)
-            envelope = json.loads(raw)
-        else:
-            # The base preceding shared supports a deterministic test double.
-            validation = self.cli("check", "--history", store=self.work)
-            require(commit == self.head(self.work), "expected fixture publication")
-            require(not self.git(self.work, "status", "--porcelain"), "expected clean tree")
-            shutil.copytree(self.work, self.export, ignore=shutil.ignore_patterns(".git"))
-            ref = "refs/heads/shared"
-            dest = sha(("engram-shared-v1\0" + self.remote.as_uri() + "\0" + ref).encode())
-            envelope = dict(version=1, command="shared", outcome="ok", exit_status=0, error=None,
-                            result=dict(remote="origin", remote_ref=ref, destination_id=dest,
-                                        read_commit=commit, observed_tip=commit, refreshed=True,
-                                        recovery=False, local_ref="refs/heads/main", local_tip=commit,
-                                        publication="confirmed", validation=validation,
-                                        base=dest + ":" + commit,
-                                        observed_at=datetime.now(timezone.utc).isoformat()))
+        raw = self.command(self.args.engram, "--store", self.work, "--format", "json",
+                           "shared", "origin", "shared", "--refresh", "--export", self.export)
+        envelope = json.loads(raw)
         require(envelope["result"]["read_commit"] == commit, envelope)
         self.pin = self.base / ("observation-" + commit + ".json")
         self.pin.write_text(json.dumps(envelope))
@@ -299,7 +282,6 @@ def main():
     parser.add_argument("--controller", type=Path)
     parser.add_argument("--harness", choices=PROFILES)
     parser.add_argument("--prepare", type=Path, help="create new live pilot fixtures and stop before replay")
-    parser.add_argument("--shared", action="store_true", help="use the integrated shared --refresh verifier")
     args = parser.parse_args()
     args.engram = args.engram.resolve(strict=True)
     if args.controller:

@@ -70,17 +70,38 @@ These isolated fixtures test retrieval and host labels. Actual remote
 observation, Git export integrity and publication races belong to the
 host integration tests.
 
-## Separate live comparison, not run
+## Live paired trial on 2026-12-14
 
-For a future authorized trial freeze the same model version, decoding
-settings, prompt, source revision, turn and token budgets and tool access.
-Randomize paired order and use a fresh session per arm. Give the model
-only the question and its arm's tools. Withhold the answer key. Score
-answers blind against the expected conditions and dates. Accept alternative
-citations only after checking the exact lines substantiate the claim.
-Record full support per question, precision of cited evidence, missing or
-invented references, false absences, leaked future knowledge, unqualified
-current or publication claims, files opened, visible tokens, cost and elapsed
-time. Report abstentions separately. Any unsupported critical claim warrants
-review even if aggregate retrieval improves. No live model, cost or latency
-comparison was performed here.
+Two fresh Codex sessions using the same model (`gpt-6.3-astra`) each received
+ten independent questions, one JSON file per question. Each saw the same
+two-term retrieval setup, with up to five complete records and 65,536 content
+bytes per question. Only the resulting question and record packets were
+visible to the model. The answer key was withheld. The two arms differed
+only in selection and order of records. This isolates answer support after
+retrieval. It does not evaluate how agents choose search terms.
+
+| Observation | Literal | Ranked |
+| --- | ---: | ---: |
+| Answers citing every required daily source | 7/10 | 10/10 |
+| Required source IDs cited | 15/18 | 18/18 |
+| Cited IDs missing from the question's evidence | 0/19 | 0/26 |
+| Serialized input bytes, ten packets | 49,373 | 45,010 |
+| Session-reported elapsed seconds | 45.20 | 37.09 |
+
+The literal arm withheld the dates of the regression tests and rollout.
+It relied on the monthly review for the sender correction. Its wording that
+the daily record was absent was too broad. That file exists outside the
+packet. The ranked arm cited the daily sources for all three answers.
+Both treated the missing October 18 archive as a coverage gap, kept October
+19 distinct from the later approval and declined to infer a sixth team's
+authorization. No publication claim was supported or needed.
+
+Use [atlas_packets.py](../../../../tools/shared-pilot/atlas_packets.py) with
+the trusted reader executable and a new output directory to reproduce the
+packets. For each directory, ask a fresh session to answer each question using
+only its corresponding records, in at most 45 words with up to five matching
+ATLAS IDs. Count all required IDs, check every cited ID against that packet
+and assess scope and timing against `atlas.json`. This is one run per arm.
+One session saw all ten questions in its arm. The times include agent overhead.
+Token counts and monetary cost were unavailable. These results establish
+fixture coverage and do not estimate general model accuracy or latency.
