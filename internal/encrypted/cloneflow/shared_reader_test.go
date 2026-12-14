@@ -26,26 +26,27 @@ import (
 	"github.com/ontopix/engram/internal/managedread"
 )
 
-// The synthetic operator has exactly one local reader and one independently
-// pinned route. A refresh grant cannot be reused for publication or export.
-type installedReaderHost struct {
-	pin     bindinggate.Pin
-	route   bindinggate.Route
-	request bindinggate.Request
-	log     clonejournal.Journal
-	receipt clonejournal.Installation
+// Each synthetic installation has exactly one approved action and one
+// independently pinned route. Refresh grants cannot authorize a writer.
+type installedHost struct {
+	pin      bindinggate.Pin
+	route    bindinggate.Route
+	request  bindinggate.Request
+	log      clonejournal.Journal
+	receipt  clonejournal.Installation
+	accepted string // independently checked direct child for automatic use
 }
 
-func (h *installedReaderHost) Now(ctx context.Context) (int64, error) { return h.log.Now(ctx) }
+func (h *installedHost) Now(ctx context.Context) (int64, error) { return h.log.Now(ctx) }
 
-func (h *installedReaderHost) Resolve(ctx context.Context, alias string) ([]bindinggate.Route, error) {
+func (h *installedHost) Resolve(ctx context.Context, alias string) ([]bindinggate.Route, error) {
 	if alias != h.pin.Alias {
 		return nil, ErrTrust
 	}
 	return []bindinggate.Route{h.route}, ctx.Err()
 }
 
-func (h *installedReaderHost) Authorize(ctx context.Context, check bindinggate.Check) error {
+func (h *installedHost) Authorize(ctx context.Context, check bindinggate.Check) error {
 	if check.Pin != h.pin {
 		return ErrTrust
 	}
@@ -60,13 +61,21 @@ func (h *installedReaderHost) Authorize(ctx context.Context, check bindinggate.C
 		want.Tip = h.receipt.Head.Tip
 	case bindinggate.Issuance, bindinggate.Use:
 		want = h.request
+		if check.Step == bindinggate.Use && want.Mode == bindinggate.Automatic {
+			if h.accepted == "" {
+				return ErrTrust
+			}
+			want.Tip = h.accepted
+		}
 	default:
 		return ErrTrust
 	}
+	allowed := h.log.Pin.Grant.Access == "reader" && h.request.Mode == bindinggate.Manual && h.request.Action == bindinggate.Refresh ||
+		h.log.Pin.Grant.Access == "writer" && h.request.Mode == bindinggate.Automatic && h.request.Action == bindinggate.Synchronize
 	s, err := h.log.Read(ctx)
 	if err != nil || check.Request != want || s.Installation != h.receipt || s.Installation.CompletedAt == 0 ||
 		s.RefreshRequired || s.Receiving || len(s.Holds) != 0 || s.Pending.At != 0 || s.Conflict.Kind != "" ||
-		h.log.Pin.Grant.Access != "reader" || s.Observed.Head.Binding != h.pin.Target.Binding {
+		!allowed || s.Observed.Head.Binding != h.pin.Target.Binding {
 		return ErrTrust
 	}
 	at, err := h.Now(ctx)
@@ -74,6 +83,34 @@ func (h *installedReaderHost) Authorize(ctx context.Context, check bindinggate.C
 		return ErrTrust
 	}
 	return ctx.Err()
+}
+
+func bindInstalled(t *testing.T, cfg Config, j clonejournal.Journal, dest string, request bindinggate.Request) (*installedHost, bindinggate.Gate) {
+	t.Helper()
+	ctx := t.Context()
+	before, err := j.Read(ctx)
+	must(t, err)
+	if before.Installation.Head != before.Observed.Head || request.Tip != before.Installation.Head.Tip || j.Pin.Binding != cfg.Binding {
+		t.Fatal("enrollment requires the exact installed observation")
+	}
+	pin := bindinggate.Pin{Profile: wire.Profile, Host: hash([]byte(nonce())), Alias: "shared", Path: dest, Identity: cfg.Identity,
+		Target: datajournal.Pin{Binding: j.Pin.Binding, Checkout: j.Pin.Checkout, Branch: j.Pin.Branch}}
+	h := &installedHost{pin: pin, request: request, log: j, receipt: before.Installation,
+		route: bindinggate.Route{Binding: cfg.Binding, Identity: cfg.Identity, Fetch: cfg.Bare, Publish: cfg.Bare}}
+	store, anchor, err := journalstore.Data(private(t), &witness{})
+	must(t, err)
+	gate := bindinggate.Gate{Host: h, Pin: pin, Store: store, Anchor: anchor, Provider: func(ctx context.Context, p bindinggate.Pin) error {
+		if p != pin || hash(cfg.Root) != p.Target.Root {
+			return ErrTrust
+		}
+		if _, e := labsign.NewNative(ctx, cfg.Root, cfg.PointHelper, cfg.PointPin, 3*time.Second); e != nil {
+			return e
+		}
+		_, e := ageprovider.Open(ctx, cfg.AgeDir)
+		return e
+	}}
+	must(t, gate.Bind(ctx, request.Tip))
+	return h, gate
 }
 
 // The reader still has D2 installed when D3 has already been published.
@@ -93,25 +130,9 @@ func refreshInstalledReader(t *testing.T, cfg Config, reader *Reader, j clonejou
 		j.Pin.Binding != cfg.Binding || j.Pin.Grant != key.Grant || cfg.Identity != reader.identity {
 		t.Fatal("missing installed reader evidence")
 	}
-	pin := bindinggate.Pin{Profile: wire.Profile, Host: hash([]byte(nonce())), Alias: "shared", Path: dest, Identity: cfg.Identity,
-		Target: datajournal.Pin{Binding: j.Pin.Binding, Checkout: j.Pin.Checkout, Branch: j.Pin.Branch}}
 	request := bindinggate.Request{ID: hash([]byte(nonce())), Mode: bindinggate.Manual, Action: bindinggate.Refresh,
 		Expires: prior.Expires - 60, Tip: prior.Checkpoint.Tip}
-	h := &installedReaderHost{pin: pin, request: request, log: j, receipt: before.Installation,
-		route: bindinggate.Route{Binding: cfg.Binding, Identity: cfg.Identity, Fetch: cfg.Bare, Publish: cfg.Bare}}
-	store, anchor, err := journalstore.Data(private(t), &witness{})
-	must(t, err)
-	gate := bindinggate.Gate{Host: h, Pin: pin, Store: store, Anchor: anchor, Provider: func(ctx context.Context, p bindinggate.Pin) error {
-		if p != pin || hash(cfg.Root) != p.Target.Root {
-			return ErrTrust
-		}
-		if _, e := labsign.NewNative(ctx, cfg.Root, cfg.PointHelper, cfg.PointPin, 3*time.Second); e != nil {
-			return e
-		}
-		_, e := ageprovider.Open(ctx, cfg.AgeDir)
-		return e
-	}}
-	must(t, gate.Bind(ctx, request.Tip))
+	h, gate := bindInstalled(t, cfg, j, dest, request)
 	exportPath := filepath.Join(private(t), "approved-snapshot")
 	exportID, err := checkout.DestinationID(exportPath)
 	must(t, err)

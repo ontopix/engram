@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 
+	"github.com/ontopix/engram/internal/encrypted/bindinggate"
 	"github.com/ontopix/engram/internal/encrypted/bundle"
 	"github.com/ontopix/engram/internal/encrypted/clonejournal"
 	"github.com/ontopix/engram/internal/encrypted/datajournal"
@@ -21,7 +22,8 @@ import (
 
 // One synthetic writer under the host's shared operation lock. A new
 // instance can reconcile a lost acknowledgment without a signing capability.
-// Every explicit continuity-level publication consults the decision journal.
+// Every continuity-level publication consults the decision journal.
+// Only an explicitly enrolled writer can attempt a post-commit update.
 type incrementalWriter struct {
 	reader      *Reader
 	acquisition clonejournal.Journal
@@ -30,6 +32,7 @@ type incrementalWriter struct {
 	writer      ed25519.PublicKey
 	publisher   *datapublish.Publisher
 	sign        wire.RecordSigner
+	automatic   *bindinggate.Gate
 }
 
 type preparedIncrement struct {
@@ -45,6 +48,21 @@ func (w *incrementalWriter) bound() bool {
 	a, d := w.acquisition.Pin, w.decisions.Data.Pin
 	return a.Binding == w.reader.binding && a.Binding == d.Binding && a.Branch == d.Branch &&
 		a.Checkout == d.Checkout && !a.Creation && a.Grant == w.member.Grant && a.Grant.Access == "writer"
+}
+
+// An opt-in grant is scoped to the installed checkout and exact encrypted
+// endpoint. It never substitutes for the host decision or authorizes a guard.
+func (w *incrementalWriter) permitted(ctx context.Context, req datajournal.Request) bool {
+	if !req.Authority.Automatic {
+		return req.Mode == datajournal.Ordinary || req.Mode == datajournal.Guarded
+	}
+	g := w.automatic
+	if g == nil || req.Mode != datajournal.Ordinary || req.Decision != (datajournal.Decision{}) ||
+		g.Pin.Target != w.decisions.Data.Pin || g.Pin.Identity != w.reader.identity {
+		return false
+	}
+	return g.Preflight(ctx, bindinggate.Request{ID: req.Authority.Grant, Tip: req.Tip, Expires: req.Authority.Expires,
+		Mode: bindinggate.Automatic, Action: bindinggate.Synchronize}) == nil
 }
 
 // A separate initial read establishes an invited writer. Only a
@@ -115,8 +133,8 @@ func exactObservation(s clonejournal.State, r Result) bool {
 func (w *incrementalWriter) prepare(ctx context.Context, g uint64, r datajournal.Request,
 	export func(context.Context, evidence.Checkpoint) (*bundle.Verified, error)) (datajournal.State, *preparedIncrement, error) {
 	if !w.bound() || w.publisher == nil || len(w.writer) != ed25519.PublicKeySize || w.sign == nil || export == nil ||
-		r.Mode != datajournal.Ordinary && r.Mode != datajournal.Guarded || r.Authority.Automatic || r.Authority.Freshness != datajournal.Continuity ||
-		r.Authority.Member != w.member.Grant.Recipient || r.Authority.Writer != hash(w.writer) {
+		r.Authority.Freshness != datajournal.Continuity || r.Authority.Member != w.member.Grant.Recipient ||
+		r.Authority.Writer != hash(w.writer) || !w.permitted(ctx, r) {
 		return datajournal.State{}, nil, ErrTrust
 	}
 	if err := w.eligible(ctx, nil); err != nil {
@@ -125,7 +143,7 @@ func (w *incrementalWriter) prepare(ctx context.Context, g uint64, r datajournal
 	var draft *preparedIncrement
 	build := func(ctx context.Context, pin datajournal.Pin, req datajournal.Request) (datajournal.Proposal, error) {
 		var zero datajournal.Proposal
-		if pin != w.decisions.Data.Pin || req != r || w.eligible(ctx, nil) != nil {
+		if pin != w.decisions.Data.Pin || req != r || w.eligible(ctx, nil) != nil || !w.permitted(ctx, req) {
 			return zero, ErrTrust
 		}
 		parent, trail, e := w.observe(ctx)
@@ -133,7 +151,7 @@ func (w *incrementalWriter) prepare(ctx context.Context, g uint64, r datajournal
 			return zero, e
 		}
 		// Even a policy-only change invalidates a guarded base. Stop
-		// before touching the local export, epoch key or signer.
+		// before exporting local changes or signing a new record.
 		if req.Mode == datajournal.Guarded && req.Decision.Base != parent.Checkpoint {
 			return zero, datajournal.ErrBase
 		}
@@ -300,10 +318,9 @@ func (owner *incrementalWriter) handoff(ctx context.Context, s datajournal.State
 	log := w.decisions.Protected()
 	a := s.Last()
 	if !w.bound() || d == nil || d.handle == nil || tx == nil || a.Phase != datajournal.Prepared ||
-		a.Mode != datajournal.Ordinary && (a.Mode != datajournal.Guarded || a.Decision.Base != a.View.Head) ||
-		a.Authority.Freshness != datajournal.Continuity || a.Authority.Automatic ||
+		a.Mode == datajournal.Guarded && a.Decision.Base != a.View.Head || a.Authority.Freshness != datajournal.Continuity ||
 		a.Proposal != d.proposal || a.View.Head != d.parent.Checkpoint || a.View.Audit != d.parent.Digest ||
-		a.Authority.Member != w.member.Grant.Recipient || a.Authority.Writer != hash(w.writer) {
+		a.Authority.Member != w.member.Grant.Recipient || a.Authority.Writer != hash(w.writer) || !w.permitted(ctx, a.Request) {
 		return zero, ErrTrust
 	}
 	refuse := func(reason error) (outergit.Evidence, error) {
@@ -408,7 +425,7 @@ func (owner *incrementalWriter) handoff(ctx context.Context, s datajournal.State
 		if e != nil || current.Generation != recorded.Generation || current.Last() != recorded.Last() {
 			return ErrChanged
 		}
-		if log.Host.CheckDecision(ctx, log.Pin, a.Request) != nil {
+		if log.Host.CheckDecision(ctx, log.Pin, a.Request) != nil || !w.permitted(ctx, a.Request) {
 			return ErrTrust
 		}
 		// The host holds the operation lock across all participating journals.

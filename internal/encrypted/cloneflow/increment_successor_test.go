@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -14,12 +15,14 @@ import (
 
 	"github.com/ontopix/engram/internal/encrypted/access"
 	"github.com/ontopix/engram/internal/encrypted/adminjournal"
+	"github.com/ontopix/engram/internal/encrypted/bindinggate"
 	"github.com/ontopix/engram/internal/encrypted/datajournal"
 	"github.com/ontopix/engram/internal/encrypted/datapublish"
 	"github.com/ontopix/engram/internal/encrypted/evidence"
 	"github.com/ontopix/engram/internal/encrypted/install"
 	"github.com/ontopix/engram/internal/encrypted/journalstore"
 	"github.com/ontopix/engram/internal/encrypted/localbare"
+	"github.com/ontopix/engram/internal/managedread"
 )
 
 func (f *fixture) addIndependentWriter(t *testing.T) {
@@ -46,12 +49,17 @@ func publishFromSecondWriter(t *testing.T, a *fixture, initial publication, expe
 	if a.additional == nil || a.additional.signing.Equal(a.writer) || a.additional.material.Grant.Recipient == a.author.Grant.Recipient {
 		t.Fatal("writer identities overlap")
 	}
-	return publishRestored(t, a.cfg, *a.additional, initial.release.Result, initial.receipt, expected, admin, a.expires)
+	return publishFromInstallation(t, a.cfg, *a.additional, initial.release.Result, initial.receipt, expected, admin, a.expires, true)
 }
 
 // The writer receives just its own signing and decryption identities and
 // an independently authorized checkpoint. Its inner clone starts absent.
 func publishRestored(t *testing.T, cfg Config, keys additionalWriter, minimum evidence.Checkpoint, receipt string, expected evidence.Checkpoint, admin adminjournal.Journal, expires int64) evidence.Checkpoint {
+	t.Helper()
+	return publishFromInstallation(t, cfg, keys, minimum, receipt, expected, admin, expires, false)
+}
+
+func publishFromInstallation(t *testing.T, cfg Config, keys additionalWriter, minimum evidence.Checkpoint, receipt string, expected evidence.Checkpoint, admin adminjournal.Journal, expires int64, automatic bool) evidence.Checkpoint {
 	t.Helper()
 	ctx := t.Context()
 	cfg.Scratch = private(t)
@@ -86,7 +94,6 @@ func publishRestored(t *testing.T, cfg Config, keys additionalWriter, minimum ev
 	must(t, syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB))
 	physical, err := lock.Stat()
 	must(t, err)
-	tip := incrementSource(t, b, "Private update by an authorized restored writer")
 	host := &incrementHost{f: b, root: physical, pin: datajournal.Pin{Binding: cfg.Binding, Checkout: j.Pin.Checkout, Branch: j.Pin.Branch},
 		readAllowed: true, administration: admin}
 	store, slot, err := journalstore.Data(private(t), &witness{})
@@ -99,7 +106,52 @@ func publishRestored(t *testing.T, cfg Config, keys additionalWriter, minimum ev
 	must(t, err)
 	writer := incrementalWriter{reader: reader, acquisition: j, decisions: newDecisionJournal(t, host, log, j), member: b.author,
 		writer: b.writer.Public().(ed25519.PublicKey), publisher: publisher}
+	var installation *installedHost
+	if automatic {
+		// Opt in under an independent permission before accepting local work.
+		permission := bindinggate.Request{ID: hash([]byte(nonce())), Mode: bindinggate.Automatic, Action: bindinggate.Synchronize,
+			Tip: expected.Tip, Expires: expires - 65}
+		var gate bindinggate.Gate
+		installation, gate = bindInstalled(t, cfg, j, dest, permission)
+		must(t, gate.Grant(ctx, permission))
+		writer.automatic, host.automaticGrant = &gate, permission.ID
+	}
+	tip := incrementSource(t, b, "Private update by an authorized restored writer")
+	if automatic {
+		// Follow only the audited direct child approved by this synthetic host.
+		local, e := managedread.Open(ctx, dest)
+		must(t, e)
+		line, e := local.AuditAccepted(ctx)
+		must(t, e)
+		if line.Validation.HasErrors() || line.Tip != tip.String() || len(line.Audits) < 2 ||
+			line.Audits[len(line.Audits)-2].Candidate != expected.Tip {
+			t.Fatal("post-commit candidate lost branch continuity")
+		}
+		installation.accepted = line.Tip
+	}
 	req, export := host.authorize(t, &writer, got.Checkpoint, tip)
+	if automatic {
+		// A missing provider blocks synchronization after local acceptance.
+		// Keep the commit and make no observation, even via another protocol.
+		before, e := j.Read(ctx)
+		must(t, e)
+		denied, missing := writer, *writer.automatic
+		missing.Provider = nil
+		denied.automatic = &missing
+		if _, draft, e := denied.prepare(ctx, state.Generation, req, export); !errors.Is(e, ErrTrust) || draft != nil {
+			t.Fatal("automatic operation ignored provider loss")
+		}
+		after, e := j.Read(ctx)
+		must(t, e)
+		still, e := log.Read(ctx)
+		must(t, e)
+		if before.Generation != after.Generation || still.Generation != state.Generation || len(still.Attempts) != 0 {
+			t.Fatal("post-commit refusal observed or prepared a transfer")
+		}
+		checkClean(t, dest, tip.String())
+		// A later explicit host invocation has its own new attempt.
+		req, export = host.authorize(t, &writer, got.Checkpoint, tip)
+	}
 	state, draft, err := writer.prepare(ctx, state.Generation, req, export)
 	must(t, err)
 	tx, err := localbare.Open(ctx, reader.bare, reader.dst, reader.identity)
@@ -115,7 +167,7 @@ func publishRestored(t *testing.T, cfg Config, keys additionalWriter, minimum ev
 	confirmed, err := writer.reconcile(ctx, after.Generation, req.Attempt)
 	must(t, err)
 	final := confirmed.Last()
-	if final.Phase != datajournal.Confirmed || final.Receipt.Head.Tip != tip.String() || final.Receipt.Child.Writer != req.Authority.Writer ||
+	if final.Authority.Automatic != automatic || final.Phase != datajournal.Confirmed || final.Receipt.Head.Tip != tip.String() || final.Receipt.Child.Writer != req.Authority.Writer ||
 		final.Receipt.Parent != got.Checkpoint {
 		t.Fatal("restored writer failed to confirm the update")
 	}

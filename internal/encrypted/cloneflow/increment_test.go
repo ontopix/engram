@@ -41,6 +41,7 @@ type incrementHost struct {
 	request        datajournal.Request
 	readAllowed    bool
 	administration adminjournal.Journal
+	automaticGrant string
 	clock, peak    int64
 }
 
@@ -62,7 +63,8 @@ func (h *incrementHost) CheckObservation(ctx context.Context, p datajournal.Pin,
 func (h *incrementHost) CheckDecision(ctx context.Context, p datajournal.Pin, req datajournal.Request) error {
 	f := h.f
 	if p != h.pin || req != h.request || !h.readAllowed || p.Binding != f.cfg.Binding ||
-		req.Mode != datajournal.Ordinary && req.Mode != datajournal.Guarded || req.Authority.Automatic || time.Now().Unix() >= req.Authority.Expires ||
+		req.Mode != datajournal.Ordinary && req.Mode != datajournal.Guarded || time.Now().Unix() >= req.Authority.Expires ||
+		req.Authority.Automatic != (h.automaticGrant != "") || req.Authority.Automatic && (req.Mode != datajournal.Ordinary || req.Authority.Grant != h.automaticGrant) ||
 		req.Authority.Member != f.author.Grant.Recipient || req.Authority.Writer != hash(f.writer.Public().(ed25519.PublicKey)) {
 		return ErrTrust
 	}
@@ -160,6 +162,8 @@ func (h *incrementHost) authorizeDecision(t *testing.T, w *incrementalWriter, pa
 			t.Fatal("decision differs from the authorized base")
 		}
 		req.Mode, req.Decision = datajournal.Guarded, d
+	} else if h.automaticGrant != "" {
+		req.Authority.Automatic, req.Authority.Grant = true, h.automaticGrant
 	}
 	h.request = req
 	signed := false
