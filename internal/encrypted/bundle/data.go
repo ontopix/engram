@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync/atomic"
 
 	"github.com/ontopix/engram/internal/gitraw"
 )
@@ -212,7 +213,51 @@ func (c Codec) Seal(ctx context.Context, v *Verified, binding Binding, encrypt E
 	if v == nil || v.cipherBytes != 0 {
 		return nil, ErrInvalid
 	}
-	return c.seal(ctx, v, binding, encrypt)
+	return c.seal(ctx, v, binding, encrypt, "")
+}
+
+// GenesisSeal binds a single attempt (including failure) to the reserved
+// operation and exact full export. Supply the actual signed P1 binding later.
+type GenesisSeal func(context.Context, Binding, Encrypt) (*Sealed, error)
+
+// ReserveGenesis fixes D1's private operation before A1, without encrypting
+// anything or requiring a speculative policy ID. Copies share the same use.
+func (c Codec) ReserveGenesis(ctx context.Context, v *Verified) (string, GenesisSeal, error) {
+	if !c.Limits.valid() {
+		return "", nil, ErrCapability
+	}
+	ctx, cancel := context.WithTimeout(ctx, c.Limits.Timeout)
+	defer cancel()
+	if ctx.Err() != nil {
+		return "", nil, failure(ctx, ErrCanceled)
+	}
+	if v == nil || v.cipherBytes != 0 || v.span.Base.Valid() || len(v.objects) == 0 {
+		return "", nil, ErrInvalid
+	}
+	export := *v
+	if int64(len(export.raw)) >= c.Limits.PackageBytes {
+		return "", nil, ErrLimit
+	}
+	if _, err := export.span.pack(export.raw); err != nil {
+		return "", nil, err
+	}
+	if ctx.Err() != nil {
+		return "", nil, failure(ctx, ErrCanceled)
+	}
+	op := newOperation()
+	var used atomic.Bool
+	return op, func(ctx context.Context, b Binding, encrypt Encrypt) (*Sealed, error) {
+		if !used.CompareAndSwap(false, true) {
+			return nil, ErrInvalid
+		}
+		return c.seal(ctx, &export, b, encrypt, op)
+	}, nil
+}
+
+func newOperation() string {
+	var nonce [16]byte
+	rand.Read(nonce[:])
+	return hex.EncodeToString(nonce[:])
 }
 
 // Reissue takes the next protected manifest entry and a verified source
@@ -224,10 +269,10 @@ func (c Codec) Reissue(ctx context.Context, v *Verified, expected Range, binding
 		binding.Policy == v.source.Policy || binding.Writer == v.source.Writer {
 		return nil, ErrInvalid
 	}
-	return c.seal(ctx, v, binding, encrypt)
+	return c.seal(ctx, v, binding, encrypt, "")
 }
 
-func (c Codec) seal(ctx context.Context, v *Verified, binding Binding, encrypt Encrypt) (*Sealed, error) {
+func (c Codec) seal(ctx context.Context, v *Verified, binding Binding, encrypt Encrypt, operation string) (*Sealed, error) {
 	if !c.Limits.valid() || encrypt == nil {
 		return nil, ErrCapability
 	}
@@ -236,12 +281,16 @@ func (c Codec) seal(ctx context.Context, v *Verified, binding Binding, encrypt E
 	if !binding.valid() || len(v.objects) == 0 {
 		return nil, ErrInvalid
 	}
+	if ctx.Err() != nil {
+		return nil, failure(ctx, ErrCanceled)
+	}
 	if _, err := v.span.pack(v.raw); err != nil {
 		return nil, err
 	}
-	var nonce [16]byte
-	rand.Read(nonce[:])
-	p := Opened{binding: binding, operation: hex.EncodeToString(nonce[:]), span: v.span}
+	if operation == "" {
+		operation = newOperation()
+	}
+	p := Opened{binding: binding, operation: operation, span: v.span}
 	if v.operations[p.operation] {
 		return nil, ErrInvalid
 	}

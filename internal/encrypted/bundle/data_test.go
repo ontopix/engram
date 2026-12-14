@@ -179,3 +179,62 @@ func TestCiphertextOnlyPartsAndAuthentication(t *testing.T) {
 	}
 	clean(t, c)
 }
+
+func TestReserveGenesis(t *testing.T) {
+	ctx := t.Context()
+	c, f := codec(t), setup(t, gitraw.SHA1)
+	base := f.head(t)
+	v, err := c.Export(ctx, f.root, gitraw.OID{}, base)
+	check(t, err)
+	snapshot := *v
+	op, seal, err := c.ReserveGenesis(ctx, v)
+	check(t, err)
+	if !lowerHex(op, 32) || seal == nil || v.OperationID() != "" {
+		t.Fatal("invalid reservation")
+	}
+	copied := seal
+	*v = Verified{}
+	r := new(recording)
+	sealed, err := seal(ctx, sourceBinding, r.encrypt)
+	check(t, err)
+	opened, err := c.Open(ctx, sourceBinding, sealed.Parts, r.decrypt)
+	check(t, err)
+	if sealed.OperationID() != op || opened.operation != op || opened.span != snapshot.span ||
+		!bytes.Equal(snapshot.raw, opened.raw) {
+		t.Fatal("reservation did not bind the operation and full export")
+	}
+	if got, err := copied(ctx, newBinding, r.encrypt); got != nil || err != ErrInvalid {
+		t.Fatal("reservation reused")
+	}
+	next, fail, err := c.ReserveGenesis(ctx, &snapshot)
+	check(t, err)
+	if op == next {
+		t.Fatal("operation reused")
+	}
+	if got, err := fail(ctx, sourceBinding, nil); got != nil || err != ErrCapability {
+		t.Fatal("absent provider")
+	}
+	if got, err := fail(ctx, sourceBinding, r.encrypt); got != nil || err != ErrInvalid {
+		t.Fatal("failed attempt retried")
+	}
+	incremental, err := c.Export(ctx, f.root, base, f.advance(t))
+	check(t, err)
+	damaged, received := snapshot, snapshot
+	damaged.span.Digest = strings.Repeat("0", 64)
+	received.cipherBytes = 1
+	for _, bad := range []*Verified{nil, {}, incremental, &damaged, &received} {
+		if id, fn, err := c.ReserveGenesis(ctx, bad); id != "" || fn != nil || err != ErrInvalid {
+			t.Fatal("reserved for a non-export or invalid range")
+		}
+	}
+	stopped, cancel := context.WithCancel(ctx)
+	cancel()
+	if id, fn, err := c.ReserveGenesis(stopped, &snapshot); id != "" || fn != nil || err != ErrCanceled {
+		t.Fatal("reservation ignored cancellation")
+	}
+	c.Limits.PackageBytes = snapshot.span.Length
+	if id, fn, err := c.ReserveGenesis(ctx, &snapshot); id != "" || fn != nil || err != ErrLimit {
+		t.Fatal("reservation ignored budget")
+	}
+	clean(t, c)
+}
