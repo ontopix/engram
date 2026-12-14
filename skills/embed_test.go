@@ -72,3 +72,37 @@ func TestSkillArtifactAndManifestRejectMalformedMetadata(t *testing.T) {
 		t.Fatal("duplicate manifest field accepted")
 	}
 }
+
+// Compare the shared safety steps, allowing each workflow to describe its
+// own draft and structural companions. Each installed skill stands alone.
+func TestCommonWriteBoundary(t *testing.T) {
+	var reference []string
+	for _, name := range []string{"write", "maintain", "evolve", "design", "routine"} {
+		b, err := fs.ReadFile(FS(), "engram-"+name+"/SKILL.md")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, body, ok := strings.Cut(string(b), "## Respect the managed-write boundary\n")
+		if !ok {
+			t.Fatalf("engram-%s lacks the managed-write reminder", name)
+		}
+		boundary, _, _ := strings.Cut(body, "\n## ")
+		for _, required := range []string{"accepted state", "working draft", "entire index", "initial candidate", "final candidate", "recovery", "confirmed publication"} {
+			if !strings.Contains(strings.Join(strings.Fields(boundary), " "), required) {
+				t.Errorf("engram-%s lacks %q", name, required)
+			}
+		}
+		for index, pair := range [][2]string{{"\n2. ", "\n3. "}, {"\n5. ", "\n7. "}} {
+			_, start, found := strings.Cut(boundary, pair[0])
+			step, _, end := strings.Cut(start, pair[1])
+			if !found || !end {
+				t.Fatalf("engram-%s lacks a common step at %q", name, pair[0])
+			}
+			if name == "write" {
+				reference = append(reference, step)
+			} else if step != reference[index] {
+				t.Errorf("engram-%s diverges from engram-write at %q", name, pair[0])
+			}
+		}
+	}
+}

@@ -19,10 +19,13 @@ engram-routine; repairing drift and curating content follow engram-maintain.
 1. Confirm that the task authorizes a persistent write and local commit and that
    the target is a managed store rather than an exported snapshot. For a new
    store, confirm that creating it at the chosen location is authorized.
-2. Start from the accepted state. Inspect existing staged and unstaged edits,
-   coordinate one automated editor for the worktree, and stop when unrelated
-   edits cannot be separated safely. Perform network synchronization only when
-   separately authorized and only while the worktree and index are clean.
+2. Start from accepted state as the sole automated worktree editor. Inspect
+   staged, unstaged and untracked work. Stop if unrelated edits cannot be
+   separated safely. Before acceptance, check the entire index against the
+   authorized paths and changes, including shared map prose. Synchronize only
+   with separate authority and a clean worktree and index. Check the destination
+   and all pending commits before allowing publication, including automatic
+   publication after acceptance.
 3. Implement the approved design below in one bounded working draft per
    operation.
 4. Regenerate affected catalogs, include structural companions such as a new
@@ -36,8 +39,10 @@ engram-routine; repairing drift and curating content follow engram-maintain.
    after it advances preserves the accepted commit and requires recovery, not
    another attempt to record the same operation. Inspect acceptance and recovery
    evidence; if the outcome is unknown, surface it without assuming either
-   success or safe retry. Preserve unrelated draft bytes. A local commit never
-   implies push.
+   success or safe retry. Preserve unrelated draft bytes. Report local
+   acceptance separately from confirmed publication. For an uncertain
+   publication, reconcile the intended result against the authorized remote
+   branch, accounting for replay, before retrying or acting on it.
 7. Routine work does not require a historical audit or runtime diagnostic pass.
    Inspect the exact changed-path set to keep the operation bounded. Use a
    staged candidate check only when early feedback is useful; the managed
@@ -105,8 +110,10 @@ engram-routine; repairing drift and curating content follow engram-maintain.
      design.
    - Place each family at the deepest directory covering every intended use.
      Published schema files cannot move or disappear, and one logical name
-     cannot appear in both an ancestor and a descendant scope, so a later change
-     of scope means a new family under another name.
+     cannot appear in both an ancestor and a descendant scope. Check inherited
+     families and compare resolved policies at both ends of a proposed move.
+     Identify inbound links in protected records that would prevent a rewrite.
+     A later change of scope means a new family under another name.
    - Choose stable names. A record's path is its identity, and a directory that
      holds a schema scope can no longer be renamed or removed.
    - Keep mutable state out of descriptions under core P8.

@@ -28,7 +28,10 @@ obligations; if it differs from the core, follow the core.
    installation can supply them.
 4. Recognize a snapshot by .engram/root.yaml. Treat the accepted state of a
    managed store as persistent memory; treat a portable snapshot without that
-   managed boundary as read-only.
+   managed boundary as read-only. Keep each attachment's scope, permissions
+   and selected revision separate. For a shared view, identify the authorized
+   destination, branch, verified revision and observation time. A local
+   acceptance alone establishes only the state in that store.
 5. After the trust decision, enter through the root README and apply the core P2
    map-and-pinned co-reading rule. Scan mechanically when useful, but load only
    relevant content into model context.
