@@ -122,13 +122,14 @@ func compareCheckouts(t *testing.T, a, b string) {
 }
 
 type fixture struct {
-	cfg           Config
-	publisher     *Reader
-	admin, writer ed25519.PrivateKey
-	member        Material
-	origin        string
-	export        *bundle.Verified
-	expires       int64
+	cfg            Config
+	publisher      *Reader
+	admin, writer  ed25519.PrivateKey
+	member, author Material
+	custodian      []byte
+	origin         string
+	export         *bundle.Verified
+	expires        int64
 }
 
 func fixtureFor(t *testing.T, inner, outer string) *fixture {
@@ -153,10 +154,17 @@ func fixtureFor(t *testing.T, inner, outer string) *fixture {
 	cfg := Config{Binding: binding, Root: pub, Bare: bare, Identity: pin, AgeDir: os.Getenv("ENGRAM_TEST_AGE_DIR"), PointHelper: os.Getenv("ENGRAM_ED25519_LAB_HELPER"), PointPin: [32]byte(digest), Scratch: private(t)}
 	r, err := Open(ctx, cfg)
 	must(t, err)
-	key, recipient, err := r.age.Generate(ctx)
+	// Separate synthetic owners. The custodian has no normal reader grant.
+	makeMember := func(role access.Role) Material {
+		key, recipient, err := r.age.Generate(ctx)
+		must(t, err)
+		t.Cleanup(func() { clear(key) })
+		return Material{Identity: key, Retired: []access.Retirement{}, Grant: evidence.Grant{Recipient: hash([]byte(recipient)), Access: string(role)}}
+	}
+	member, author := makeMember(access.Reader), makeMember(access.Writer)
+	custodian, _, err := r.age.Generate(ctx)
 	must(t, err)
-	t.Cleanup(func() { clear(key) })
-	member := Material{Identity: key, Retired: []access.Retirement{}, Grant: evidence.Grant{Recipient: hash([]byte(recipient)), Access: "reader"}}
+	t.Cleanup(func() { clear(custodian) })
 	dir, tip := makeSource(t, inner)
 	handle, err := os.Open(dir)
 	must(t, err)
@@ -165,7 +173,7 @@ func fixtureFor(t *testing.T, inner, outer string) *fixture {
 	checkClean(t, dir, tip.String())
 	exported, err := r.data.Export(ctx, dir, gitraw.OID{}, tip)
 	must(t, err)
-	return &fixture{cfg: cfg, publisher: r, admin: admin, writer: writer, member: member, origin: dir, export: exported, expires: time.Now().Unix() + 600}
+	return &fixture{cfg: cfg, publisher: r, admin: admin, writer: writer, member: member, author: author, custodian: custodian, origin: dir, export: exported, expires: time.Now().Unix() + 600}
 }
 
 // Creation and invitation use different external anchor slots.

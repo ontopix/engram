@@ -209,9 +209,10 @@ type clearance struct {
 	expires                                    int64
 }
 
-func (r *Reader) approve(t *testing.T, writer ed25519.PrivateKey, readerKey []byte, expires int64) (*access.Approval, *access.Ring, string, clearance) {
+func (f *fixture) approve(t *testing.T) (*access.Approval, *access.Ring, string, clearance) {
 	t.Helper()
 	ctx := t.Context()
+	r, writer, expires := f.publisher, f.writer, f.expires
 	codec, err := r.profile.Codec(r.age)
 	must(t, err)
 	members := make([]access.Member, 0, 3)
@@ -227,14 +228,15 @@ func (r *Reader) approve(t *testing.T, writer ed25519.PrivateKey, readerKey []by
 	review := access.Review{Parent: parent, FullHistoryApproved: true}
 	for _, role := range []access.Role{access.Writer, access.Reader, access.Recovery} {
 		var secret []byte
-		var pub string
-		if role == access.Reader {
-			secret = readerKey
-			pub, err = r.age.Recipient(ctx, secret)
-		} else {
-			secret, pub, err = r.age.Generate(ctx)
-			defer clear(secret)
+		switch role {
+		case access.Reader:
+			secret = f.member.Identity
+		case access.Writer:
+			secret = f.author.Identity
+		case access.Recovery:
+			secret = f.custodian
 		}
+		pub, err := r.age.Recipient(ctx, secret)
 		must(t, err)
 		m := access.Member{Recipient: pub, Role: role}
 		if role == access.Writer {

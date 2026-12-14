@@ -102,7 +102,7 @@ func (f *fixture) publishUntil(t *testing.T, fault string) publication {
 	t.Helper()
 	ctx := t.Context()
 	r := f.publisher
-	approval, ring, epoch, proofs := r.approve(t, f.writer, f.member.Identity, f.expires)
+	approval, ring, epoch, proofs := f.approve(t)
 	defer ring.Destroy()
 	tip := f.export.Range().Tip.String()
 	scope := f.scope(proofs)

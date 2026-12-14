@@ -100,6 +100,8 @@ func TestE4RoundTrip(t *testing.T) {
 			f.publisher, f.export = nil, nil
 			clear(f.admin)
 			clear(f.writer)
+			clear(f.author.Identity)
+			clear(f.custodian)
 			cfg := f.cfg
 			cfg.Scratch = private(t)
 			reader, err := Open(ctx, cfg)

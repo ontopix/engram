@@ -34,7 +34,7 @@ func TestSyntheticAuthorityAndPins(t *testing.T) {
 	if other, err := Open(ctx, bad); other != nil || !errors.Is(err, ErrTrust) {
 		t.Fatal("changed provider accepted")
 	}
-	approval, ring, _, _ := f.publisher.approve(t, f.writer, f.member.Identity, f.expires)
+	approval, ring, _, _ := f.approve(t)
 	defer ring.Destroy()
 	if len(approval.Recipients()) != 3 {
 		t.Fatal("unexpected recipient inventory")
