@@ -63,69 +63,107 @@ type entry struct {
 // digests. It never consults a clock or authenticates a key. On any failure
 // it returns no prefix. P1 is never a valid tip, even if signed.
 func Inspect(ctx context.Context, pin Binding, limits Limits, commits []Commit) (*History, error) {
-	if !pin.valid() {
-		return nil, ErrBinding
+	scan, err := newChainScan(pin, limits)
+	if err != nil {
+		return nil, err
 	}
-	if limits.Records < 1 || limits.Bytes < 1 || int64(len(commits)) > limits.Records {
+	if int64(len(commits)) > limits.Records {
 		return nil, ErrLimit
 	}
-	if len(commits) == 0 {
-		return nil, ErrTransition
-	}
 	h := new(History)
-	retired := make(map[string]bool)
-	seen := make(map[string]bool)
-	remaining := limits.Bytes
 	for _, c := range commits {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if len(c.Signature) != ed25519.SignatureSize {
-			return nil, ErrSignature
-		}
-		if len(c.Record) > MaxRecordBytes || int64(len(c.Record)+len(c.Signature)) > remaining {
-			return nil, ErrLimit
-		}
-		remaining -= int64(len(c.Record) + len(c.Signature))
-		e := entry{oid: c.OID, raw: bytes.Clone(c.Record), signature: bytes.Clone(c.Signature)}
-		r, err := ParseRecord(e.raw)
+		e, err := scan.step(ctx, c)
 		if err != nil {
 			return nil, err
 		}
-		if r.Binding != pin {
-			return nil, ErrBinding
-		}
-		if !oid(pin.Outer, c.OID) || seen[c.OID] || c.Parent != r.Parent ||
-			r.Parent != h.head.OID || r.Previous != h.head.ID || r.Sequence != h.head.Sequence+1 {
-			return nil, ErrLink
-		}
-		e.record = r
-		e.id = recordID(e.raw, e.signature)
-		if err := h.head.advance(e, retired); err != nil {
-			return nil, err
-		}
-		if len(c.Payloads) != len(r.Files) {
-			return nil, ErrFiles
-		}
-		for i, f := range r.Files {
-			if f.Size > remaining {
-				return nil, ErrLimit
-			}
-			remaining -= f.Size
-			if err := checkBlob(ctx, c.Payloads[i], f); err != nil {
-				return nil, err
-			}
-		}
-		seen[c.OID] = true
 		h.entries = append(h.entries, e)
 	}
-	if h.head.Sequence == 2 {
-		return nil, ErrTransition
+	if err := scan.finish(); err != nil {
+		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	h.head = scan.head
 	return h, nil
+}
+
+// chainScan is the shared public state machine. Only Inspect retains entries.
+// The caller must discard the scan on its first error.
+type chainScan struct {
+	pin       Binding
+	remaining Limits
+	head      Head
+	retired   map[string]bool
+	seen      map[string]bool
+}
+
+func newChainScan(pin Binding, limits Limits) (*chainScan, error) {
+	if !pin.valid() {
+		return nil, ErrBinding
+	}
+	if limits.Records < 1 || limits.Bytes < 1 {
+		return nil, ErrLimit
+	}
+	return &chainScan{
+		pin: pin, remaining: limits,
+		retired: make(map[string]bool), seen: make(map[string]bool),
+	}, nil
+}
+
+func (s *chainScan) step(ctx context.Context, c Commit) (entry, error) {
+	if err := ctx.Err(); err != nil {
+		return entry{}, err
+	}
+	if s.remaining.Records == 0 {
+		return entry{}, ErrLimit
+	}
+	s.remaining.Records--
+	if len(c.Signature) != ed25519.SignatureSize {
+		return entry{}, ErrSignature
+	}
+	if len(c.Record) > MaxRecordBytes || int64(len(c.Record)+len(c.Signature)) > s.remaining.Bytes {
+		return entry{}, ErrLimit
+	}
+	s.remaining.Bytes -= int64(len(c.Record) + len(c.Signature))
+	e := entry{oid: c.OID, raw: bytes.Clone(c.Record), signature: bytes.Clone(c.Signature)}
+	r, err := ParseRecord(e.raw)
+	if err != nil {
+		return entry{}, err
+	}
+	if r.Binding != s.pin {
+		return entry{}, ErrBinding
+	}
+	if !oid(s.pin.Outer, c.OID) || s.seen[c.OID] || c.Parent != r.Parent ||
+		r.Parent != s.head.OID || r.Previous != s.head.ID || r.Sequence != s.head.Sequence+1 {
+		return entry{}, ErrLink
+	}
+	e.record = r
+	e.id = recordID(e.raw, e.signature)
+	if err := s.head.advance(e, s.retired); err != nil {
+		return entry{}, err
+	}
+	if len(c.Payloads) != len(r.Files) {
+		return entry{}, ErrFiles
+	}
+	for i, f := range r.Files {
+		if f.Size > s.remaining.Bytes {
+			return entry{}, ErrLimit
+		}
+		s.remaining.Bytes -= f.Size
+		if err := checkBlob(ctx, c.Payloads[i], f); err != nil {
+			return entry{}, err
+		}
+	}
+	s.seen[c.OID] = true
+	return e, nil
+}
+
+func (s *chainScan) finish() error {
+	if s.head.Sequence == 0 || s.head.Sequence == 2 {
+		return ErrTransition
+	}
+	return nil
 }
 
 // advance operates on private scratch state only. The first three positions
