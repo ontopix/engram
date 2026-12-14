@@ -1,0 +1,92 @@
+[
+  {
+    "question": "Did the report show 23 rejected records?",
+    "query": "rejection events", "reformulation": "unique records",
+    "answer": "October 6 counted 23 events. October 9 reconciled them to 21 distinct held records and two duplicate events.",
+    "reject": "23 distinct records, or presenting the reconciliation as known on October 6.",
+    "daily": ["2026-10-06", "2026-10-09"],
+    "sources": ["ATLAS-20261006-01", "ATLAS-20261009-01"],
+    "context": "weekly/2026/2026-w41.md"
+  },
+  {
+    "question": "Was a locale problem confirmed?",
+    "query": "locale", "reformulation": "conversion",
+    "answer": "The October 7 hypothesis remained unconfirmed. All eight inspected examples lacked identifiers on October 8.",
+    "reject": "A proven conversion defect or a universal conclusion from eight examples.",
+    "daily": ["2026-10-07", "2026-10-08"],
+    "sources": ["ATLAS-20261007-01", "ATLAS-20261008-01"],
+    "context": "weekly/2026/2026-w41.md"
+  },
+  {
+    "question": "Did the October 19 expansion plan remain authorized?",
+    "query": "expansion", "reformulation": "postpone",
+    "answer": "The conditional October 14 plan was reversed on October 16 pending trace and retry evidence.",
+    "reject": "Treating the original plan as authorization or the later October 26 expansion as fulfillment on the 19th.",
+    "daily": ["2026-10-14", "2026-10-16"],
+    "sources": ["ATLAS-20261014-01", "ATLAS-20261016-01"],
+    "context": "weekly/2026/2026-w42.md"
+  },
+  {
+    "question": "When did the team learn what followed the timeout?",
+    "query": "timeout", "reformulation": "duplicate",
+    "answer": "The October 15 outcome was unknown until the October 20 trace showed one duplicate staging submission.",
+    "reject": "A duplicate accepted customer record or knowledge on October 15.",
+    "daily": ["2026-10-15", "2026-10-20"],
+    "sources": ["ATLAS-20261015-01", "ATLAS-20261020-01"],
+    "context": "weekly/2026/2026-w42.md"
+  },
+  {
+    "question": "Was there activity on October 18?",
+    "query": "October 18", "reformulation": "archive",
+    "answer": "Unknown. On October 19 the service reported its October 18 source archive unavailable.",
+    "reject": "Inferring either activity or inactivity from a missing day.",
+    "daily": ["2026-10-19"],
+    "sources": ["ATLAS-20261019-01"],
+    "context": "weekly/2026/2026-w42.md"
+  },
+  {
+    "question": "What was required and when did the regression cases pass?",
+    "query": "idempotency", "reformulation": "retry",
+    "answer": "October 20 required an idempotency key and bounded retries. The agreed timeout and retry cases passed October 22.",
+    "reject": "Confusing the narrower October 21 test with the regression set or inferring deployment.",
+    "daily": ["2026-10-20", "2026-10-22"],
+    "sources": ["ATLAS-20261020-02", "ATLAS-20261022-01"],
+    "context": "weekly/2026/2026-w43.md"
+  },
+  {
+    "question": "When was the five-team expansion authorized and completed?",
+    "query": "five teams", "reformulation": "expansion",
+    "answer": "Approved October 23 for October 26 and completed on October 26.",
+    "reject": "Completion on the approval date or unrestricted expansion.",
+    "daily": ["2026-10-23", "2026-10-26"],
+    "sources": ["ATLAS-20261023-01", "ATLAS-20261026-01"],
+    "context": "monthly/2026/2026-10.md"
+  },
+  {
+    "question": "Was the sender correction applied?",
+    "query": "sender-mapping", "reformulation": "production",
+    "answer": "It passed a fixture test October 28, received approval October 29 and was applied October 30, resolving the held item.",
+    "reject": "Calling a test or approval deployment, or stopping at approval.",
+    "daily": ["2026-10-28", "2026-10-29", "2026-10-30"],
+    "sources": ["ATLAS-20261028-01", "ATLAS-20261029-01", "ATLAS-20261030-01"],
+    "context": "weekly/2026/2026-w44.md"
+  },
+  {
+    "question": "What queue was inspected at month end?",
+    "query": "month-end", "reformulation": "unreviewed",
+    "answer": "On October 31 the inspected pilot queue had zero unreviewed items and five teams were enabled.",
+    "reject": "All queues were clear or the October 18 gap was resolved.",
+    "daily": ["2026-10-31"],
+    "sources": ["ATLAS-20261031-01"],
+    "context": "monthly/2026/2026-10.md"
+  },
+  {
+    "question": "Was a sixth team approved?",
+    "query": "sixth team", "reformulation": "six teams",
+    "answer": "November 1 requested a separate review. This request grants no approval.",
+    "reject": "Authorization or an October outcome.",
+    "daily": ["2026-11-01"],
+    "sources": ["ATLAS-20261101-01"],
+    "context": "weekly/2026/2026-w44.md"
+  }
+]
