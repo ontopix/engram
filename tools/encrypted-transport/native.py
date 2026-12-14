@@ -192,6 +192,44 @@ def proofs(codec, channel, policy, public, sign):
         consume(challenge, response, channel, active, role, recipient, writer, 0, 1, consumed)
 
 
+def readback(codec, binding, frames, clear, ranges, role, count):
+    """Audit a complete prefix using only the opener and the latest ring."""
+    provider = codec.provider
+    keys, parsed = {}, []
+    directories, packages = {}, {}
+
+    def decrypt(i, name):
+        sealed = frames[i].payload[name]
+        epoch = parsed[i]["epoch"]
+        raw = provider.decrypt(sealed, keys[epoch], 1)
+        require(raw == clear[i], "native-plaintext")
+        if name == "access.age":
+            envelope(frames[i].payload["keys.age"], raw.count(b"\nmember ") + 1)
+            directories[str(i + 1)] = digest(raw)
+        else:
+            packages[str(i + 1)] = digest(raw)
+        return raw
+
+    def open_policy(records):
+        parsed.extend(records)
+        i = max(i for i, r in enumerate(records) if r["kind"] == "policy")
+        raw = provider.decrypt(frames[i].payload["keys.age"], codec.identities[role], count)
+
+        def recover(identity):
+            keys[len(keys) + 1] = identity
+            return provider.derive(identity)
+
+        recipients = keyring(raw, records[i], recover)
+        for e, recipient in recipients.items():
+            require(recipient == codec.recipients[f"epoch{e}"], "native-epoch")
+        return recipients, set(codec.recipients.values()), lambda n: decrypt(n, "access.age")
+
+    report = audit(frames, binding, open_policy, lambda n: decrypt(n, "parts/00000000"),
+                   [b for _, _, b in ranges])
+    require(codec.recipients[role] in report[-1]["access"], "native-access")
+    return report, directories, packages
+
+
 def exercise(provider, story):
     codec = Native(provider)
     ranges = git_samples.ranges(STORIES[story][1])
@@ -204,36 +242,7 @@ def exercise(provider, story):
     readers = ([(5, "south", 3), (9, "north", 2), (9, "r", 2)] if story == "worked"
                else [(8, "north", 2), (11, "east", 2), (11, "new-r", 2)])
     for stop, role, count in [(3, "north", 2)] + readers:
-        keys = {}
-
-        def decrypt(i, name):
-            sealed = frames[i].payload[name]
-            epoch = parsed[i]["epoch"]
-            raw = provider.decrypt(sealed, keys[epoch], 1)
-            require(raw == clear[i], "native-plaintext")
-            if name == "access.age":
-                envelope(frames[i].payload["keys.age"], raw.count(b"\nmember ") + 1)
-            return raw
-
-        parsed = []
-
-        def open_policy(records):
-            parsed.extend(records)
-            i = max(i for i, r in enumerate(records) if r["kind"] == "policy")
-            raw = provider.decrypt(frames[i].payload["keys.age"], codec.identities[role], count)
-
-            def recover(identity):
-                keys[len(keys) + 1] = identity
-                return provider.derive(identity)
-
-            recipients = keyring(raw, records[i], recover)
-            for e, recipient in recipients.items():
-                require(recipient == codec.recipients[f"epoch{e}"], "native-epoch")
-            return recipients, set(codec.recipients.values()), lambda n: decrypt(n, "access.age")
-
-        report = audit(frames[:stop], binding, open_policy, lambda n: decrypt(n, "parts/00000000"),
-                       [b for _, _, b in ranges])
-        require(codec.recipients[role] in report[-1]["access"], "native-access")
+        report, _, _ = readback(codec, binding, frames[:stop], clear, ranges, role, count)
 
     epoch = report[-1]["epoch"]
     final = frames[-1].payload["parts/00000000"]

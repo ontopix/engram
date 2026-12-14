@@ -19,7 +19,8 @@ def repository(fmt):
     with tempfile.TemporaryDirectory(prefix="draft2-") as home:
         env = dict(PATH="/usr/bin:/bin", HOME=home, TMPDIR=home, LC_ALL="C", TZ="UTC",
                    GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
-                   GIT_ALLOW_PROTOCOL="", GIT_TERMINAL_PROMPT="0", GIT_NO_REPLACE_OBJECTS="1")
+                   GIT_ALLOW_PROTOCOL="", GIT_TERMINAL_PROMPT="0", GIT_NO_REPLACE_OBJECTS="1",
+                   GIT_NO_LAZY_FETCH="1")
 
         def git(*args, data=b""):
             try:
@@ -60,16 +61,19 @@ def frame(git, record, signature, payload, parent):
     return Frame(record, signature, payload, raw, oid, digest(record + signature))
 
 
-def ranges(fmt):
+def ranges(fmt, tree_at=None):
     """I0..I5, I5..I6 and I6..I7. Compare every reachable ID and raw byte."""
     results = []
     with repository(fmt) as source, repository(fmt) as sink:
         previous = None
         base = None
         for i in range(8):
-            body = f"# Synthetic revision {i}\n".encode()
-            entry = b"100644 blob " + blob(source, body) + b"\tmemory.md\n"
-            tree = source("mktree", data=entry)
+            if tree_at is None:
+                body = f"# Synthetic revision {i}\n".encode()
+                entry = b"100644 blob " + blob(source, body) + b"\tmemory.md\n"
+                tree = source("mktree", data=entry)
+            else:
+                tree = tree_at(source, i)
             parents = b"parent " + previous if previous else b""
             person = b"Example <inner@example.invalid> 946684800 +0000\n"
             raw = (b"tree " + tree + parents + b"author " + person +

@@ -144,6 +144,30 @@ environment and a ten-second timeout. Diagnostics and output on failure
 are discarded. Only synthetic ciphertext enters the temporary outer Git
 repository. No private identity or decrypted ring is written to a file.
 
+### One native story for another reader
+
+The reader starts `python3 -B native_cross.py --story worked --age "$verified_dir/age" --keygen "$verified_dir/age-keygen"`
+from this directory. Use `handover` for the other history. Pass the write
+end of a dedicated anonymous pipe as descriptor 3. Close the parent's copy
+of the write end after launch. Read exactly 77 ASCII bytes and EOF from
+that pipe, with no trailing LF. Keep the identity in memory only. The child
+closes this pipe before writing the JSON object to stdout. Drain stdout
+before waiting for exit and discard both outputs on failure. Never log
+either stream. The reader needs no other identity.
+
+The generator pins the six regular Git blobs in `HEAD:examples/minimal`.
+Each inner commit adds a different editorial suffix to the original
+`topics/why-files.md` body. The other five files remain byte-identical.
+Keys and ciphertexts are fresh for each run. The single JSON story omits
+`synthetic_plaintext` and adds the final writer's public `opener` and two
+digest maps keyed by one-based sequence strings. `directory_sha256` hashes
+the decrypted directories. `data_sha256` hashes the complete decrypted
+packages including their header, separator and bundle.
+
+Run `python3 -B test_native_cross.py --age "$verified_dir/age" --keygen "$verified_dir/age-keygen"`
+to exercise both stories through a Python subprocess and independently
+reopen them from the two streams. This test never prints either stream.
+
 ## Interpretation and outstanding E0 gates
 
 - **Ed25519 coverage.** The encoding tests and pure signature tests are
