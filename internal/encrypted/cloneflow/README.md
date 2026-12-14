@@ -1,7 +1,7 @@
-# Complete encrypted clone experiment
+# Encrypted clone, publication and shared read experiments
 
 This is the macOS ARM64 laboratory for the [E4 encrypted clone and
-subsequent E5/E6 experiments](../../../docs/proposals/encrypted-transport-implementation-plan.md#e4--prove-a-complete-encrypted-clone).
+subsequent E5 through E7 experiments](../../../docs/proposals/encrypted-transport-implementation-plan.md#e4--prove-a-complete-encrypted-clone).
 Only the opt-in build includes this package. The test harness provides
 the local authorities, private peers, source and installation controller. All keys
 and repositories are generated for one run. There is no CLI or network
@@ -21,7 +21,8 @@ export ENGRAM_TEST_NATIVE_CROSS=1
 export ENGRAM_TEST_AGE_DIR="${verified_dir:?verified age directory required}"
 export ENGRAM_ED25519_LAB_HELPER="${helper:?reviewed checker required}"
 export ENGRAM_ED25519_LAB_SHA256="${approved_sha256:?independent pin required}"
-go test -p 1 -timeout 30m -count=1 -tags=ed25519lab -race -v ./internal/encrypted/cloneflow
+go test -p 1 -timeout 90m -count=1 -tags=ed25519lab -race -v ./internal/encrypted/cloneflow
+go test -p 1 -count=1 -tags=ed25519lab -race ./internal/encrypted/bindinggate ./internal/encrypted/decisionhold ./internal/encrypted/sharedview
 go vet -tags=ed25519lab ./internal/encrypted/...
 ```
 
@@ -111,6 +112,13 @@ first consumes a fresh comparison under the freeze. Only a second
 journal update can record the decision after the protected clock check.
 The host rechecks the active policy and pause on each publication.
 
+The [supersession experiment](supersede_test.go) rejects two successive
+policy transfers for the same prospective epoch. The controller accounts
+for possible disclosure in both cases. It verifies an authenticated
+terminal result and a later independent comparison before abandoning
+each release. The activation uses a third epoch key. The test probes
+the new directory and first data record with both discarded keys.
+
 ## E5 restricted custody
 
 The [custody experiment](custody_test.go) clears the ordinary identities,
@@ -120,17 +128,20 @@ custodian alone cannot approve a replacement. The successor preserves the
 old epoch for history and uses a new epoch for future changes. Both
 controllers persist the exact instruction and [receipt](../receipts/).
 A lost response can be recovered after expiry without restoring the signing
-keys. The test verifies one audit and one recorded acceptance. The channel
-remains frozen. This handover uses in-memory A2/P2 records without publishing
-them or completing an administrative journal transition.
+keys. The isolated test uses in-memory A2/P2 records. The separate
+[activation test](custody_activation_test.go) sends both updates to the
+local bare repository, records exposure and checks the incoming
+custodian's receipt against the administration journal. After expiry
+the receipt proves historical completion only. The channel remains
+frozen and the last working backup stays available.
 
 ## E6 ordinary data and uncertain delivery
 
-The local adapter in [increment.go](increment.go) accepts explicit
-ordinary increments with continuity checks. The host serializes the whole
-operation and owns the checkout, permission and decision inventory. The
-adapter rejects automatic and guarded requests. The test uses an isolated
-writer branch, an authenticated private invitation and a separate reader.
+The local adapter in [increment.go](increment.go) uses continuity checks.
+The host serializes the whole operation and owns the checkout, permission
+and decision inventory. The test uses an isolated writer branch, an
+authenticated private invitation and a separate reader. Independent
+freshness requests remain disabled in this adapter.
 
 1. [The data journal](../datajournal/) checks local authority and pending
    attempts before any observation. A writer must first establish its
@@ -169,15 +180,48 @@ writer branch, an authenticated private invitation and a separate reader.
    distinct from the latest observation. The bridge returns local
    integration evidence to the host without changing the observation.
 
+## E7 shared reads and protected publication
+
+The [installed reader](shared_reader_test.go) has D2 locally when the
+writer publishes D3. Its [offline view](../sharedview/) reads only the
+verified D2 bundle and reports its commit and tree IDs. The host supplies
+the transport callback only to an explicit refresh. That call checks
+the [installation permission](../bindinggate/) and the exact local route,
+then verifies and records D3. The older view can no longer release bytes.
+Status distinguishes D3 observed from D2 installed. Export needs its own
+approval for the exact physical destination and can never overwrite it.
+Once exported, plaintext remains in the recipient's custody.
+
+The [second writer](increment_successor_test.go) opts in before accepting
+one local change. The synthetic host verifies the direct child and each
+attempt binds the checkout, route, grant and accepted tip. A missing
+provider stops the post-commit operation before acquisition. The accepted
+commit remains local. A later host invocation checks all permissions again.
+This exercise covers direct publication under a standing permission.
+It does not install a background process or enable automatic replay.
+
+The [decision journal](../decisionhold/) uses a private image directory
+and a separate external slot per branch. The writer reserves protection
+before accepting new work and binds the actual child under the same lock.
+For already accepted work the journal records the range and request
+before observing the remote. A policy change alone invalidates the base.
+The publisher stops before export and signing. The range and its descendants
+remain blocked for ordinary publication. Recovery can release a decision
+only after verified inclusion or a separate authorized review.
+
 ## Evidence and limits
 
 | Test | Scope |
 | --- | --- |
+| `TestCustodyRecoveryActivation` | Recover the exact lost receipt and retain a freeze after expiry even with a valid historical confirmation. |
+| `TestSupersedeInterruptedPolicyRun` | Close two rejected releases with separate proofs, recover a lost authorization reply and check discarded keys against the new data. |
+| `TestGuardedIncrementLostAcknowledgment` | Reserve before acceptance, bind the child, refuse ordinary publication, lose the reply, then release the decision once against verified inclusion. |
+| `TestGuardedIncrementPolicyOnlyChange` | A new A/P pair preserves the inner tip. The old decision fails before export and still blocks an ordinary descendant. |
 | `TestMembershipAdmissionAndRemoval` | Read the original history, revoke access, rotate the epoch and publish a new increment. Verify the old key fails on the new ciphertext and the new key works. |
 | `TestMembershipDispatchRefusals` | Expiry at both gates, withdrawn authority and a rejected transfer preserve the pause and prior evidence. |
 | `TestMembershipHistoricalReadback` | Verify inclusion after the authorization deadline without authorizing another transfer or resuming writers. |
-| `TestEncryptedIncrementLostAcknowledgment` | One accepted D2, lost reply, journal reopen, refusal to retry, one confirmed inclusion, equality, D3, D2 below D3 and a guarded local fast-forward on the reader. |
-| `TestEncryptedIncrementUnknownBelowIndependentSuccessor` | A second enrolled writer reconstructs D2 from scratch and publishes D3 while the original writer still has an unresolved D2. The first writer verifies D2 directly through D3 without a resend. |
+| `TestEncryptedIncrementLostAcknowledgment` | Reopen and confirm D2 once after losing the reply. Read D2 offline, refresh to D3, export with explicit permission, revoke refresh and fast-forward locally. |
+| `TestEncryptedIncrementUnknownBelowIndependentSuccessor` | A second enrolled writer reconstructs D2, opts in and publishes D3 after a provider failure. The first writer verifies D2 directly through D3 without a resend. |
 | `TestEncryptedIncrementRevokedBeforeTransfer` | Pending A2 stops ordinary preflight. Missing acquisition evidence stops handoff. A durable administrative freeze stops the transfer before CAS and cannot be lifted using the unchanged parent. |
 | `TestEncryptedIncrementDeliveryClockRegression` | A later journal sample below the private envelope release time stops the transfer and preserves the higher floor. |
 | `TestEncryptedIncrementDeliveryExpiry` | A trusted sample at the exclusive deadline denies delivery. A restart ten seconds behind cannot erase that deadline or the possible exposure. |
@@ -203,5 +247,5 @@ The [native lab signature profile](../labsign/) is narrower than draft.2.
 The experiment inherits the provider and bundle limits, including a 64 MiB
 data ceiling and a 96 MiB outer history budget. It does not qualify other
 platforms, external endpoints, long-lived key management or real data.
-End-to-end disaster recovery, automatic synchronization and migration
+End-to-end disaster recovery, general synchronization with retries and migration
 remain separate work in the [implementation plan](../../../docs/proposals/encrypted-transport-implementation-plan.md).
