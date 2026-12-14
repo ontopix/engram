@@ -32,8 +32,8 @@ import (
 	"github.com/ontopix/engram/internal/pullflow"
 )
 
-// One disposable source, one exclusive writer and no outstanding guarded
-// decisions. The writer holds the fixture's directory lock throughout.
+// One disposable source and one exclusive writer. The writer holds the
+// fixture's directory lock throughout. Decisions have a separate journal.
 type incrementHost struct {
 	f              *fixture
 	root           os.FileInfo
@@ -62,7 +62,7 @@ func (h *incrementHost) CheckObservation(ctx context.Context, p datajournal.Pin,
 func (h *incrementHost) CheckDecision(ctx context.Context, p datajournal.Pin, req datajournal.Request) error {
 	f := h.f
 	if p != h.pin || req != h.request || !h.readAllowed || p.Binding != f.cfg.Binding ||
-		req.Mode != datajournal.Ordinary || req.Authority.Automatic || time.Now().Unix() >= req.Authority.Expires ||
+		req.Mode != datajournal.Ordinary && req.Mode != datajournal.Guarded || req.Authority.Automatic || time.Now().Unix() >= req.Authority.Expires ||
 		req.Authority.Member != f.author.Grant.Recipient || req.Authority.Writer != hash(f.writer.Public().(ed25519.PublicKey)) {
 		return ErrTrust
 	}
@@ -146,10 +146,21 @@ func (s *lostDataReply) CompareAndSwap(ctx context.Context, u outergit.Update, p
 
 func (h *incrementHost) authorize(t *testing.T, w *incrementalWriter, parent evidence.Checkpoint, tip gitraw.OID) (datajournal.Request, func(context.Context, evidence.Checkpoint) (*bundle.Verified, error)) {
 	t.Helper()
+	return h.authorizeDecision(t, w, parent, tip, datajournal.Decision{})
+}
+
+func (h *incrementHost) authorizeDecision(t *testing.T, w *incrementalWriter, parent evidence.Checkpoint, tip gitraw.OID, d datajournal.Decision) (datajournal.Request, func(context.Context, evidence.Checkpoint) (*bundle.Verified, error)) {
+	t.Helper()
 	f := h.f
 	req := datajournal.Request{Mode: datajournal.Ordinary, Attempt: nonce(), Tip: tip.String(),
 		Authority: datajournal.Authority{Grant: hash([]byte(nonce())), Limits: hash([]byte("one local synthetic D")), Member: f.author.Grant.Recipient,
 			Writer: hash(f.writer.Public().(ed25519.PublicKey)), Expires: f.expires - 65, Freshness: datajournal.Continuity, MaxAttempts: 1}}
+	if d.ID != "" {
+		if d.Base != parent {
+			t.Fatal("decision differs from the authorized base")
+		}
+		req.Mode, req.Decision = datajournal.Guarded, d
+	}
 	h.request = req
 	signed := false
 	w.sign = func(ctx context.Context, kind string, raw []byte) ([]byte, error) {
@@ -274,10 +285,14 @@ func exerciseIncrement(t *testing.T, inner, outer, fault string) {
 	publisher, err := datapublish.Open(ctx, datapublish.Config{Binding: f.cfg.Binding, Root: f.cfg.Root, PointHelper: f.cfg.PointHelper,
 		PointPin: f.cfg.PointPin, AgeDir: f.cfg.AgeDir, Bundle: r.data, Limits: limits(), Now: privateTime})
 	must(t, err)
-	w := incrementalWriter{reader: r, acquisition: acquisition, log: log, member: f.author, writer: writerKey, publisher: publisher}
+	w := incrementalWriter{reader: r, acquisition: acquisition, decisions: newDecisionJournal(t, host, log, acquisition), member: f.author, writer: writerKey, publisher: publisher}
 	tx, err := localbare.Open(ctx, r.bare, r.dst, r.identity)
 	must(t, err)
 	lost := &lostDataReply{Transport: tx, log: log}
+	if fault == "guarded" || fault == "guarded-policy" {
+		exerciseGuarded(t, &w, host, lost, published, fault)
+		return
+	}
 	const marker = "Private E6 change after genesis"
 	tip := incrementSource(t, f, marker)
 	req, export := host.authorize(t, &w, initial, tip)
@@ -335,8 +350,8 @@ func exerciseIncrement(t *testing.T, inner, outer, fault string) {
 			t.Fatal("withdrawal missed the final gate")
 		}
 		must(t, r.CheckHead(ctx, initial))
-		w.log = openLog()
-		recovered, e := w.log.Read(ctx)
+		w.decisions.Data = openLog()
+		recovered, e := w.decisions.Data.Read(ctx)
 		must(t, e)
 		if recovered.Last().Phase != datajournal.Unknown || recovered.Last().Dispatch.At == 0 {
 			t.Fatal("lost prior exposure marker")
@@ -344,10 +359,10 @@ func exerciseIncrement(t *testing.T, inner, outer, fault string) {
 		if _, e := w.reconcile(ctx, recovered.Generation, req.Attempt); !errors.Is(e, datajournal.ErrUnknown) {
 			t.Fatal("unchanged parent established non-delivery")
 		}
-		checkUnsettledFreeze(t, host, w.log)
-		latest, e := w.log.Read(ctx)
+		checkUnsettledFreeze(t, host, w.decisions.Data)
+		latest, e := w.decisions.Data.Read(ctx)
 		must(t, e)
-		if _, e = w.log.Prepare(ctx, latest.Generation, req, func(context.Context, datajournal.Pin, datajournal.Request) (datajournal.Proposal, error) {
+		if _, e = w.decisions.Protected().Prepare(ctx, latest.Generation, req, func(context.Context, datajournal.Pin, datajournal.Request) (datajournal.Proposal, error) {
 			t.Fatal("withdrawn operation retried")
 			return datajournal.Proposal{}, ErrTrust
 		}); !errors.Is(e, datajournal.ErrBlocked) {
@@ -367,8 +382,8 @@ func exerciseIncrement(t *testing.T, inner, outer, fault string) {
 	// candidate and response are all gone. A new attempt cannot even observe.
 	draft = nil
 	w.sign = nil
-	w.log = openLog()
-	current, err := w.log.Read(ctx)
+	w.decisions.Data = openLog()
+	current, err := w.decisions.Data.Read(ctx)
 	must(t, err)
 	pending := current.Last()
 	if pending.Phase != datajournal.Unknown || pending.Proposal != proposal || pending.Dispatch.At == 0 {
@@ -376,7 +391,7 @@ func exerciseIncrement(t *testing.T, inner, outer, fault string) {
 	}
 	before, err := acquisition.Read(ctx)
 	must(t, err)
-	_, err = w.log.Prepare(ctx, current.Generation, req, func(context.Context, datajournal.Pin, datajournal.Request) (datajournal.Proposal, error) {
+	_, err = w.decisions.Protected().Prepare(ctx, current.Generation, req, func(context.Context, datajournal.Pin, datajournal.Request) (datajournal.Proposal, error) {
 		t.Fatal("unresolved request caused a second observation")
 		return datajournal.Proposal{}, ErrTrust
 	})
@@ -384,7 +399,7 @@ func exerciseIncrement(t *testing.T, inner, outer, fault string) {
 		t.Fatal("uncertain dispatch allowed a new attempt")
 	}
 	host.readAllowed = false
-	current, err = w.log.Read(ctx)
+	current, err = w.decisions.Data.Read(ctx)
 	must(t, err)
 	if _, err = w.reconcile(ctx, current.Generation, req.Attempt); !errors.Is(err, datajournal.ErrBlocked) {
 		t.Fatal("observed without reconciliation permission")
@@ -395,12 +410,12 @@ func exerciseIncrement(t *testing.T, inner, outer, fault string) {
 		t.Fatal("denied reconciliation advanced acquisition")
 	}
 	host.readAllowed = true
-	current, err = w.log.Read(ctx)
+	current, err = w.decisions.Data.Read(ctx)
 	must(t, err)
-	reconciler := incrementalWriter{reader: r, acquisition: acquisition, log: openLog(), member: f.author}
+	reconciler := incrementalWriter{reader: r, acquisition: acquisition, decisions: w.decisions, member: f.author}
 	if fault == "later" {
 		later := publishFromSecondWriter(t, f, published, proposal.Child.Head, host.administration)
-		still, e := reconciler.log.Read(ctx)
+		still, e := reconciler.decisions.Data.Read(ctx)
 		must(t, e)
 		if still.Last().Phase != datajournal.Unknown || still.Generation != current.Generation {
 			t.Fatal("another writer resolved local uncertainty")
@@ -428,7 +443,7 @@ func exerciseIncrement(t *testing.T, inner, outer, fault string) {
 	}
 	// A new local request at equality still re-audits the policy. There
 	// must be no second operation, signature or conditional update.
-	current, err = w.log.Read(ctx)
+	current, err = w.decisions.Data.Read(ctx)
 	must(t, err)
 	equalReq, equalExport := host.authorize(t, &w, last.Receipt.Head, tip)
 	equal, d, err := w.prepare(ctx, current.Generation, equalReq, equalExport)
@@ -485,7 +500,7 @@ func exerciseIncrement(t *testing.T, inner, outer, fault string) {
 	if !sent.ExactReadback || counter.calls != 1 || sent.Expected != proposal.Child.Head.Commit {
 		t.Fatal("unexpected D3 update")
 	}
-	current, err = w.log.Read(ctx)
+	current, err = w.decisions.Data.Read(ctx)
 	must(t, err)
 	resolved, err := reconciler.reconcile(ctx, current.Generation, req3.Attempt)
 	must(t, err)

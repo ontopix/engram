@@ -97,7 +97,7 @@ func publishRestored(t *testing.T, cfg Config, keys additionalWriter, minimum ev
 	publisher, err := datapublish.Open(ctx, datapublish.Config{Binding: cfg.Binding, Root: cfg.Root, PointHelper: cfg.PointHelper,
 		PointPin: cfg.PointPin, AgeDir: cfg.AgeDir, Bundle: reader.data, Limits: limits(), Now: host.Now})
 	must(t, err)
-	writer := incrementalWriter{reader: reader, acquisition: j, log: log, member: b.author,
+	writer := incrementalWriter{reader: reader, acquisition: j, decisions: newDecisionJournal(t, host, log, j), member: b.author,
 		writer: b.writer.Public().(ed25519.PublicKey), publisher: publisher}
 	req, export := host.authorize(t, &writer, got.Checkpoint, tip)
 	state, draft, err := writer.prepare(ctx, state.Generation, req, export)

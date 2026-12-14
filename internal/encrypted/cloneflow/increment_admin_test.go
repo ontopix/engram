@@ -60,7 +60,10 @@ func incrementAdministration(t *testing.T, f *fixture, p publication) adminjourn
 func (h *incrementHost) checkAdministration(ctx context.Context) error {
 	s, err := h.administration.Read(ctx)
 	at := time.Now().Unix()
-	expected := adminjournal.Member{Recipient: h.request.Authority.Member, Writer: h.request.Authority.Writer}
+	if len(h.f.writer) != ed25519.PrivateKeySize {
+		return ErrTrust
+	}
+	expected := adminjournal.Member{Recipient: h.f.author.Grant.Recipient, Writer: hash(h.f.writer.Public().(ed25519.PublicKey))}
 	if err != nil || s.Frozen() || s.TimeFloor > at || s.Active.Expires <= at || !slices.Contains(s.Active.Members, expected) ||
 		s.Floor.Binding != h.pin.Binding || h.administration.Branch != h.pin.Branch || !slices.Equal(s.Retired, h.f.author.Retired) {
 		return ErrTrust
@@ -133,7 +136,7 @@ func checkUnsettledFreeze(t *testing.T, h *incrementHost, log datajournal.Journa
 func checkPendingDataPreflight(t *testing.T, w incrementalWriter, p publication, s datajournal.State, req datajournal.Request) {
 	t.Helper()
 	ctx := t.Context()
-	h := w.log.Host.(*incrementHost)
+	h := w.decisions.Data.Host.(*incrementHost)
 	f := h.f
 	j, _, _ := inviteIncrement(t, f, w.reader, p.release.Result, p.receipt, f.origin, h.pin.Branch, f.author)
 	state, e := j.Read(ctx)

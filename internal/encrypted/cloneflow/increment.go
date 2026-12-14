@@ -13,6 +13,7 @@ import (
 	"github.com/ontopix/engram/internal/encrypted/clonejournal"
 	"github.com/ontopix/engram/internal/encrypted/datajournal"
 	"github.com/ontopix/engram/internal/encrypted/datapublish"
+	"github.com/ontopix/engram/internal/encrypted/decisionhold"
 	"github.com/ontopix/engram/internal/encrypted/evidence"
 	"github.com/ontopix/engram/internal/encrypted/outergit"
 	"github.com/ontopix/engram/internal/encrypted/wire"
@@ -20,11 +21,11 @@ import (
 
 // One synthetic writer under the host's shared operation lock. A new
 // instance can reconcile a lost acknowledgment without a signing capability.
-// Only ordinary, explicit, continuity-level D requests use this adapter.
+// Every explicit continuity-level publication consults the decision journal.
 type incrementalWriter struct {
 	reader      *Reader
 	acquisition clonejournal.Journal
-	log         datajournal.Journal
+	decisions   decisionhold.Journal
 	member      Material
 	writer      ed25519.PublicKey
 	publisher   *datapublish.Publisher
@@ -38,10 +39,10 @@ type preparedIncrement struct {
 }
 
 func (w *incrementalWriter) bound() bool {
-	if w == nil || w.reader == nil || w.log.Host == nil {
+	if w == nil || w.reader == nil || w.decisions.Data.Host == nil || w.decisions.Images == nil || w.decisions.Anchor == nil || w.decisions.Inspect == nil {
 		return false
 	}
-	a, d := w.acquisition.Pin, w.log.Pin
+	a, d := w.acquisition.Pin, w.decisions.Data.Pin
 	return a.Binding == w.reader.binding && a.Binding == d.Binding && a.Branch == d.Branch &&
 		a.Checkout == d.Checkout && !a.Creation && a.Grant == w.member.Grant && a.Grant.Access == "writer"
 }
@@ -58,7 +59,7 @@ func (w *incrementalWriter) eligible(ctx context.Context, parent *Result) error 
 		s.Installation.Attempt != "" && s.Installation.CompletedAt == 0 || parent != nil && !exactObservation(s, *parent) {
 		return ErrTrust
 	}
-	at, e := w.log.Host.Now(ctx)
+	at, e := w.decisions.Data.Host.Now(ctx)
 	if e != nil || at < s.TimeFloor || at >= s.Observed.PolicyExpires {
 		return ErrTrust
 	}
@@ -114,7 +115,7 @@ func exactObservation(s clonejournal.State, r Result) bool {
 func (w *incrementalWriter) prepare(ctx context.Context, g uint64, r datajournal.Request,
 	export func(context.Context, evidence.Checkpoint) (*bundle.Verified, error)) (datajournal.State, *preparedIncrement, error) {
 	if !w.bound() || w.publisher == nil || len(w.writer) != ed25519.PublicKeySize || w.sign == nil || export == nil ||
-		r.Mode != datajournal.Ordinary || r.Authority.Automatic || r.Authority.Freshness != datajournal.Continuity ||
+		r.Mode != datajournal.Ordinary && r.Mode != datajournal.Guarded || r.Authority.Automatic || r.Authority.Freshness != datajournal.Continuity ||
 		r.Authority.Member != w.member.Grant.Recipient || r.Authority.Writer != hash(w.writer) {
 		return datajournal.State{}, nil, ErrTrust
 	}
@@ -122,14 +123,19 @@ func (w *incrementalWriter) prepare(ctx context.Context, g uint64, r datajournal
 		return datajournal.State{}, nil, err
 	}
 	var draft *preparedIncrement
-	state, err := w.log.Prepare(ctx, g, r, func(ctx context.Context, pin datajournal.Pin, req datajournal.Request) (datajournal.Proposal, error) {
+	build := func(ctx context.Context, pin datajournal.Pin, req datajournal.Request) (datajournal.Proposal, error) {
 		var zero datajournal.Proposal
-		if pin != w.log.Pin || req != r || w.eligible(ctx, nil) != nil {
+		if pin != w.decisions.Data.Pin || req != r || w.eligible(ctx, nil) != nil {
 			return zero, ErrTrust
 		}
 		parent, trail, e := w.observe(ctx)
 		if e != nil {
 			return zero, e
+		}
+		// Even a policy-only change invalidates a guarded base. Stop
+		// before touching the local export, epoch key or signer.
+		if req.Mode == datajournal.Guarded && req.Decision.Base != parent.Checkpoint {
+			return zero, datajournal.ErrBase
 		}
 		v := datajournal.View{Head: parent.Checkpoint, PolicyExpires: parent.Expires, Member: w.member.Grant.Recipient,
 			Writer: trail.activeWriter, EpochKey: trail.epochKey, Audit: parent.Digest}
@@ -167,7 +173,18 @@ func (w *incrementalWriter) prepare(ctx context.Context, g uint64, r datajournal
 		}
 		draft = &preparedIncrement{parent: parent, handle: h, proposal: proposal}
 		return proposal, nil
-	})
+	}
+	var state datajournal.State
+	var err error
+	if r.Mode == datajournal.Guarded {
+		s, e := w.decisions.Read(ctx)
+		if e != nil {
+			return datajournal.State{}, nil, e
+		}
+		state, err = w.decisions.Prepare(ctx, s.Generation, g, r, build)
+	} else {
+		state, err = w.decisions.Protected().Prepare(ctx, g, r, build)
+	}
 	if err != nil {
 		return datajournal.State{}, nil, err
 	}
@@ -233,8 +250,8 @@ func (w *incrementalWriter) reconcile(ctx context.Context, g uint64, attempt str
 	if !w.bound() {
 		return datajournal.State{}, ErrTrust
 	}
-	return w.log.Reconcile(ctx, g, attempt, func(ctx context.Context, pin datajournal.Pin, i datajournal.Intent, d datajournal.Dispatch) (datajournal.Receipt, error) {
-		if pin != w.log.Pin || i.Attempt != attempt || d.At == 0 {
+	return w.decisions.Protected().Reconcile(ctx, g, attempt, func(ctx context.Context, pin datajournal.Pin, i datajournal.Intent, d datajournal.Dispatch) (datajournal.Receipt, error) {
+		if pin != w.decisions.Data.Pin || i.Attempt != attempt || d.At == 0 {
 			return datajournal.Receipt{}, ErrTrust
 		}
 		got, trail, err := w.observe(ctx)
@@ -278,18 +295,20 @@ func (owner *incrementalWriter) handoff(ctx context.Context, s datajournal.State
 		return zero, ErrTrust
 	}
 	w := *owner
-	clock := &transferClock{Host: w.log.Host, high: s.TimeFloor}
-	w.log.Host = clock
+	clock := &transferClock{Host: w.decisions.Data.Host, high: s.TimeFloor}
+	w.decisions.Data.Host = clock
+	log := w.decisions.Protected()
 	a := s.Last()
 	if !w.bound() || d == nil || d.handle == nil || tx == nil || a.Phase != datajournal.Prepared ||
-		a.Mode != datajournal.Ordinary || a.Authority.Freshness != datajournal.Continuity || a.Authority.Automatic ||
+		a.Mode != datajournal.Ordinary && (a.Mode != datajournal.Guarded || a.Decision.Base != a.View.Head) ||
+		a.Authority.Freshness != datajournal.Continuity || a.Authority.Automatic ||
 		a.Proposal != d.proposal || a.View.Head != d.parent.Checkpoint || a.View.Audit != d.parent.Digest ||
 		a.Authority.Member != w.member.Grant.Recipient || a.Authority.Writer != hash(w.writer) {
 		return zero, ErrTrust
 	}
 	refuse := func(reason error) (outergit.Evidence, error) {
 		if clock.high > s.TimeFloor {
-			if e := w.log.RetainTime(ctx, a.Intent, clock.high); e != nil {
+			if e := log.RetainTime(ctx, a.Intent, clock.high); e != nil {
 				return zero, e
 			}
 		}
@@ -307,10 +326,10 @@ func (owner *incrementalWriter) handoff(ctx context.Context, s datajournal.State
 		}
 		gate := func(ctx context.Context, pin datajournal.Pin, i datajournal.Intent) (datajournal.Proposal, string, datajournal.Comparison, error) {
 			var noProof datajournal.Comparison
-			if i != a.Intent || pin != w.log.Pin {
+			if i != a.Intent || pin != log.Pin {
 				return datajournal.Proposal{}, "", noProof, ErrTrust
 			}
-			at, e := w.log.Host.Now(ctx)
+			at, e := log.Host.Now(ctx)
 			if e != nil || at < s.TimeFloor || w.reader.Recheck(ctx, d.parent, w.member, at) != nil || w.eligible(ctx, &d.parent) != nil {
 				return datajournal.Proposal{}, "", noProof, ErrChanged
 			}
@@ -318,7 +337,7 @@ func (owner *incrementalWriter) handoff(ctx context.Context, s datajournal.State
 			return proposal, handle, noProof, e
 		}
 		var e error
-		recorded, e = w.log.Dispatch(ctx, s.Generation, a.Attempt, u, gate)
+		recorded, e = log.Dispatch(ctx, s.Generation, a.Attempt, u, gate)
 		if e != nil {
 			return none, e
 		}
@@ -336,7 +355,7 @@ func (owner *incrementalWriter) handoff(ctx context.Context, s datajournal.State
 	if err != nil {
 		return refuse(err)
 	}
-	recorded, err = w.log.ProtectTime(ctx, recorded.Generation, a.Attempt, clock.high)
+	recorded, err = log.ProtectTime(ctx, recorded.Generation, a.Attempt, clock.high)
 	if err != nil {
 		return zero, err
 	}
@@ -349,7 +368,7 @@ func (owner *incrementalWriter) handoff(ctx context.Context, s datajournal.State
 		}
 		floor := wire.RestrictiveFloor{OID: parent.Commit, ID: parent.Record, Sequence: parent.Sequence,
 			PolicyID: parent.Policy, Revision: parent.Revision, Epoch: parent.Epoch}
-		at, e := w.log.Host.Now(ctx)
+		at, e := log.Host.Now(ctx)
 		if e != nil {
 			return ErrTrust
 		}
@@ -385,16 +404,16 @@ func (owner *incrementalWriter) handoff(ctx context.Context, s datajournal.State
 		if e != nil || !exactObservation(obs, d.parent) {
 			return ErrChanged
 		}
-		current, e := w.log.Read(ctx)
+		current, e := log.Read(ctx)
 		if e != nil || current.Generation != recorded.Generation || current.Last() != recorded.Last() {
 			return ErrChanged
 		}
-		if w.log.Host.CheckDecision(ctx, w.log.Pin, a.Request) != nil {
+		if log.Host.CheckDecision(ctx, log.Pin, a.Request) != nil {
 			return ErrTrust
 		}
 		// The host holds the operation lock across all participating journals.
 		protected = true
-		checked, e := w.log.ProtectTime(ctx, recorded.Generation, a.Attempt, max(clock.high, obs.TimeFloor))
+		checked, e := log.ProtectTime(ctx, recorded.Generation, a.Attempt, max(clock.high, obs.TimeFloor))
 		if e != nil {
 			return ErrTrust
 		}
@@ -404,7 +423,7 @@ func (owner *incrementalWriter) handoff(ctx context.Context, s datajournal.State
 	// Preserve a sample taken before a staging failure or during read-back.
 	// An uncertain transfer stays Unknown even if no CAS was possible.
 	if clock.high > recorded.TimeFloor && (!protected || report.Dispatch == outergit.TransferPossible) {
-		if _, e := w.log.ProtectTime(ctx, recorded.Generation, a.Attempt, clock.high); e != nil {
+		if _, e := log.ProtectTime(ctx, recorded.Generation, a.Attempt, clock.high); e != nil {
 			if report.Dispatch == outergit.TransferPossible {
 				return report, outergit.ErrUncertain
 			}
