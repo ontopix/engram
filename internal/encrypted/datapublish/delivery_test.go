@@ -161,3 +161,22 @@ func TestPrivateEvidenceAndEmptyCapabilities(t *testing.T) {
 		t.Fatal("zero handoff usable")
 	}
 }
+
+func TestDeliveryClockCrossesHostBoundary(t *testing.T) {
+	now := int64(100)
+	h := handoff(t, &now)
+	var samples []int64
+	env, err := h.DeliverChecked(t.Context(), func(ctx context.Context, i Intent) (Exposure, error) {
+		now = 120
+		return Exposure{Intent: i, At: 100}, nil
+	}, func(at int64) error { samples = append(samples, at); return nil })
+	if err != nil || empty(env) || len(samples) != 2 || samples[0] != 100 || samples[1] != 120 {
+		t.Fatal("delivery did not propagate both clock samples")
+	}
+	h = handoff(t, &now)
+	called := false
+	env, err = h.DeliverChecked(t.Context(), func(context.Context, Intent) (Exposure, error) { called = true; return Exposure{}, nil }, func(int64) error { return ErrTime })
+	if called || err != ErrTime || !empty(env) {
+		t.Fatal("rejected clock reached authorization")
+	}
+}

@@ -68,6 +68,14 @@ func (p *Prepared) Metadata() Intent {
 // permits only the exact child under the host's final send gate. Preserve
 // any possible exposure on later failure, cancellation or lost response.
 func (p *Prepared) Deliver(ctx context.Context, authorize Authorize) (outergit.Envelope, error) {
+	return p.DeliverChecked(ctx, authorize, func(int64) error { return nil })
+}
+
+// DeliverChecked binds the private clock to the host's monotonic timeline.
+// Report each sample at the boundary, before and after the authorization
+// callback. The host must preserve the greatest observed value even when
+// the following step fails. The callback grants no delivery authority.
+func (p *Prepared) DeliverChecked(ctx context.Context, authorize Authorize, observe func(int64) error) (outergit.Envelope, error) {
 	var zero outergit.Envelope
 	if p == nil || p.state == nil {
 		return zero, ErrCapability
@@ -77,7 +85,7 @@ func (p *Prepared) Deliver(ctx context.Context, authorize Authorize) (outergit.E
 		return zero, ErrSpent
 	}
 	defer func() { d.envelope = zero }()
-	if authorize == nil {
+	if authorize == nil || observe == nil {
 		return zero, ErrCapability
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -86,9 +94,15 @@ func (p *Prepared) Deliver(ctx context.Context, authorize Authorize) (outergit.E
 		return zero, err
 	}
 	start := d.clock.floor
+	if observe(start) != nil {
+		return zero, ErrTime
+	}
 	exposure, err := authorize(ctx, d.intent)
 	if clockErr := d.clock.check(ctx); clockErr != nil {
 		return zero, clockErr
+	}
+	if observe(d.clock.floor) != nil {
+		return zero, ErrTime
 	}
 	if err != nil || exposure.Intent != d.intent || exposure.At < start || exposure.At > d.clock.floor {
 		return zero, ErrDenied

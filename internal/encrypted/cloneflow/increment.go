@@ -245,12 +245,41 @@ func (w *incrementalWriter) reconcile(ctx context.Context, g uint64, attempt str
 	})
 }
 
+// A single high-water mark covers the acquisition gate, journal calls,
+// private envelope release and transport verification. The enclosing
+// operation is serialized. The adapter cannot transfer by observing time.
+type transferClock struct {
+	datajournal.Host
+	high int64
+}
+
+func (c *transferClock) observe(at int64) error {
+	if at <= 0 || at < c.high {
+		return datajournal.ErrTime
+	}
+	c.high = at
+	return nil
+}
+func (c *transferClock) Now(ctx context.Context) (int64, error) {
+	at, e := c.Host.Now(ctx)
+	if e != nil {
+		return 0, e
+	}
+	return at, c.observe(at)
+}
+
 // handoff marks exposure before the encrypted envelope leaves the private
 // preparer. Staging and read-back have no journal authority. The final
 // transport gate must match the just-persisted attempt, even if a failure
 // occurred before the compare-and-swap. Never enter this path for recovery.
-func (w *incrementalWriter) handoff(ctx context.Context, s datajournal.State, d *preparedIncrement, tx outergit.Transport, handle string) (outergit.Evidence, error) {
-	var zero outergit.Evidence
+func (owner *incrementalWriter) handoff(ctx context.Context, s datajournal.State, d *preparedIncrement, tx outergit.Transport, handle string) (outergit.Evidence, error) {
+	zero := outergit.Evidence{Dispatch: outergit.BeforeHandoff}
+	if !owner.bound() {
+		return zero, ErrTrust
+	}
+	w := *owner
+	clock := &transferClock{Host: w.log.Host, high: s.TimeFloor}
+	w.log.Host = clock
 	a := s.Last()
 	if !w.bound() || d == nil || d.handle == nil || tx == nil || a.Phase != datajournal.Prepared ||
 		a.Mode != datajournal.Ordinary || a.Authority.Freshness != datajournal.Continuity || a.Authority.Automatic ||
@@ -263,7 +292,7 @@ func (w *incrementalWriter) handoff(ctx context.Context, s datajournal.State, d 
 	}
 	u := outergit.Update{Binding: w.reader.dst, Kind: outergit.Data, Expected: a.View.Head.Commit, Tip: a.Child.Head.Commit}
 	var recorded datajournal.State
-	env, err := d.handle.Deliver(ctx, func(ctx context.Context, intent datapublish.Intent) (datapublish.Exposure, error) {
+	env, err := d.handle.DeliverChecked(ctx, func(ctx context.Context, intent datapublish.Intent) (datapublish.Exposure, error) {
 		var none datapublish.Exposure
 		if intent != d.handle.Metadata() || w.eligible(ctx, &d.parent) != nil {
 			return none, ErrTrust
@@ -293,13 +322,21 @@ func (w *incrementalWriter) handoff(ctx context.Context, s datajournal.State, d 
 			return none, ErrChanged
 		}
 		return datapublish.Exposure{Intent: intent, At: last.Dispatch.At}, nil
-	})
+	}, clock.observe)
+	// Seal the private delivery sample before starting transport. Persist
+	// it first even if the next host reading is lower or delivery failed.
+	if recorded.Generation != 0 {
+		checked, e := w.log.ProtectTime(ctx, recorded.Generation, a.Attempt, clock.high)
+		if e != nil {
+			return zero, e
+		}
+		recorded = checked
+	}
 	if err != nil {
 		return zero, err
 	}
-	// Pure verification cannot mutate durable state. Retain the maximum
-	// across checks and seal it before CAS, even if a later sample regresses.
-	highest := recorded.TimeFloor
+	// Pure verification cannot mutate durable state. Preserve its samples
+	// in the same clock, including when a later verification fails.
 	verify := func(ctx context.Context, b outergit.Binding, line []outergit.Entry) error {
 		parent := a.View.Head
 		if b != u.Binding || int64(len(line)) < parent.Sequence || int64(len(line)) > parent.Sequence+1 {
@@ -308,10 +345,9 @@ func (w *incrementalWriter) handoff(ctx context.Context, s datajournal.State, d 
 		floor := wire.RestrictiveFloor{OID: parent.Commit, ID: parent.Record, Sequence: parent.Sequence,
 			PolicyID: parent.Policy, Revision: parent.Revision, Epoch: parent.Epoch}
 		at, e := w.log.Host.Now(ctx)
-		if e != nil || at < highest {
+		if e != nil {
 			return ErrTrust
 		}
-		highest = at
 		checked, e := w.reader.audit(ctx, line, floor, w.member, at)
 		if e != nil || checked.floor != parent || checked.trail == nil ||
 			checked.trail.activeWriter != a.View.Writer || checked.trail.epochKey != a.View.EpochKey ||
@@ -353,18 +389,17 @@ func (w *incrementalWriter) handoff(ctx context.Context, s datajournal.State, d 
 		}
 		// The host holds the operation lock across all participating journals.
 		protected = true
-		checked, e := w.log.ProtectTime(ctx, recorded.Generation, a.Attempt, max(highest, obs.TimeFloor))
+		checked, e := w.log.ProtectTime(ctx, recorded.Generation, a.Attempt, max(clock.high, obs.TimeFloor))
 		if e != nil {
 			return ErrTrust
 		}
 		recorded = checked
-		highest = checked.TimeFloor
 		return ctx.Err()
 	}, env)
 	// Preserve a sample taken before a staging failure or during read-back.
 	// An uncertain transfer stays Unknown even if no CAS was possible.
-	if highest > recorded.TimeFloor && (!protected || report.Dispatch == outergit.TransferPossible) {
-		if _, e := w.log.ProtectTime(ctx, recorded.Generation, a.Attempt, highest); e != nil {
+	if clock.high > recorded.TimeFloor && (!protected || report.Dispatch == outergit.TransferPossible) {
+		if _, e := w.log.ProtectTime(ctx, recorded.Generation, a.Attempt, clock.high); e != nil {
 			if report.Dispatch == outergit.TransferPossible {
 				return report, outergit.ErrUncertain
 			}

@@ -196,6 +196,10 @@ func TestEncryptedIncrementClockRegression(t *testing.T) {
 	exerciseIncrement(t, "sha1", "sha1", "clock")
 }
 
+func TestEncryptedIncrementDeliveryClockRegression(t *testing.T) {
+	exerciseIncrement(t, "sha1", "sha256", "delivery-clock")
+}
+
 type stageClock struct {
 	outergit.Transport
 	host *incrementHost
@@ -243,8 +247,25 @@ func exerciseIncrement(t *testing.T, inner, outer, fault string) {
 	state, err := log.Create(ctx)
 	must(t, err)
 	writerKey := f.writer.Public().(ed25519.PublicKey)
+	// Only the preparer's last private sample jumps ahead. The very
+	// next call to the host clock sees a lower value above both journals.
+	privateTime := host.Now
+	if fault == "delivery-clock" {
+		privateTime = func(ctx context.Context) (int64, error) {
+			curr, e := log.Read(ctx)
+			if e != nil {
+				return 0, e
+			}
+			if curr.Last().Phase == datajournal.Unknown && host.peak == 0 {
+				host.peak = time.Now().Unix() + 60
+				host.clock = host.peak - 10
+				return host.peak, nil
+			}
+			return host.Now(ctx)
+		}
+	}
 	publisher, err := datapublish.Open(ctx, datapublish.Config{Binding: f.cfg.Binding, Root: f.cfg.Root, PointHelper: f.cfg.PointHelper,
-		PointPin: f.cfg.PointPin, AgeDir: f.cfg.AgeDir, Bundle: r.data, Limits: limits(), Now: host.Now})
+		PointPin: f.cfg.PointPin, AgeDir: f.cfg.AgeDir, Bundle: r.data, Limits: limits(), Now: privateTime})
 	must(t, err)
 	w := incrementalWriter{reader: r, acquisition: acquisition, log: log, member: f.author, writer: writerKey, publisher: publisher}
 	tx, err := localbare.Open(ctx, r.bare, r.dst, r.identity)
@@ -262,9 +283,15 @@ func exerciseIncrement(t *testing.T, inner, outer, fault string) {
 		t.Fatal("missing prepared data intent")
 	}
 	proposal := draft.proposal
-	if fault == "clock" {
-		report, e := w.handoff(ctx, state, draft, stageClock{Transport: lost, host: host}, hash([]byte(nonce())))
-		if !errors.Is(e, outergit.ErrBlocked) || report.Dispatch != outergit.BeforeHandoff || lost.calls != 0 || host.peak == 0 || host.clock >= host.peak {
+	if fault == "clock" || fault == "delivery-clock" {
+		var wrapped outergit.Transport = stageClock{Transport: lost, host: host}
+		var expected error = outergit.ErrBlocked
+		if fault == "delivery-clock" {
+			wrapped = lost
+			expected = datajournal.ErrTime
+		}
+		report, e := w.handoff(ctx, state, draft, wrapped, hash([]byte(nonce())))
+		if !errors.Is(e, expected) || report.Dispatch != outergit.BeforeHandoff || lost.calls != 0 || host.peak == 0 || host.clock >= host.peak {
 			t.Fatalf("clock regression permitted dispatch: %v", e)
 		}
 		retained, e := openLog().Read(ctx)
