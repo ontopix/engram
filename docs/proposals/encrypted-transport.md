@@ -99,9 +99,17 @@ backups and any external tools that can read the checkout remain host concerns.
 Visible information includes repository and account names, the outer branch,
 network endpoints, push times and actors, sizes, frequency, number and kind
 of records, opaque channel ID, policy and epoch changes, signatures and
-recipient count. Use neutral repository and branch names. Authorized readers
+recipient count. A public signing key associated with an identifiable
+request can link that writer to public signatures. Use a private request
+channel to avoid advertising that association. Use neutral repository and
+branch names. Authorized readers
 also see the historical membership directory. Data sent to a model, local
 search indexes, screenshots, logs, swap and backups are outside this profile.
+
+An exact-parent update serializes competing children only within a view
+where the service honors the condition. A signed chain alone proves neither
+exclusive publication across views nor atomic delivery of P1/D1. Keep the
+observed ref update and transfer receipts separately.
 
 The service can withhold or delete objects and block publication. A valid
 signature proves approval by a key. The truth of a note, the identity of
@@ -166,8 +174,8 @@ Compare canonical public key bytes, including across nonadjacent revisions.
 
 The controller checks these rules before approval. A verifier repeats them
 during the historical audit. Keep a protected retirement log for abandoned
-deliveries whose keys may have escaped outside the accepted chain. Generate
-fresh replacements if that log cannot be established. Public comparisons
+deliveries whose keys may have escaped outside the accepted chain. If the log
+is lost, apply §7.1 before admitting replacements. Public comparisons
 cannot establish independent random generation, which is a key-provider
 obligation.
 
@@ -209,6 +217,36 @@ of local state. A repository move requires independent operator verification
 and fresh destination grants. Changing the signing root requires a new
 channel and explicit re-enrollment in this draft.
 
+### 3.4 Private controller evidence
+
+The following exchanges take place outside Git. Their authenticated
+contract is independent of the public record encoding. Use a protected
+local registry or a mutually authenticated confidential exchange between
+operator-approved peers. Verify the issuer against a separately provisioned
+role binding. An encryption key by itself cannot authenticate the issuer.
+
+Every exchange covers a version and purpose, issuer and intended verifier,
+fresh 256-bit request nonce, channel, root fingerprint, destination binding,
+operation ID, exact subject checkpoint or creation binding, issue time
+and expiry. Authenticate the entire immutable message, including the
+purpose-specific fields below. Retain the exact authenticated request bytes
+and bind each response to their SHA-256 digest. Reject unknown versions,
+ambiguous encodings, wrong purpose, stale requests and nonce reuse with
+different bytes. Adapters must agree on one unambiguous representation and
+authentication scheme before exchange. Failure to agree blocks the operation.
+
+| Purpose | Issuer and required additional evidence |
+| --- | --- |
+| Invitation | Administrator after verification. Bind the approved recipient, role and minimum checkpoint under §3.3. |
+| Independent comparison | Separately trusted observer answering a fresh challenge. Bind its retained floor, exact observed head, ancestry result, time and operation under §7.1. |
+| Verification instruction | Administrator of the target channel. Bind the specific phase, designated verifier and expected result under §6.3 or §9.1. |
+| Verification receipt | Named verifier. Bind the instruction digest, outcome, actual checkpoint and audit result. A repeated delivery carries the same recorded result. |
+| Transfer closure | Responsible operator and independently authenticated evidence for all outstanding transfers under §7.3. |
+| Migration order | Authorized source owner and target administrator. Bind both channels, the recovery mandate and ordered manifest under §9.1. |
+
+Receipts can document past results after expiration. They confer no new
+authority and cannot extend an instruction or a policy.
+
 ## 4. Outer wire format
 
 ### 4.1 Primitive encodings
@@ -220,8 +258,13 @@ other. Cryptographic primitives come from existing formats.
   Object IDs use lowercase hex of the declared Git format, 40 for `sha1` or
   64 for `sha256`. The inner and outer formats are independent.
 - Signatures use pure [Ed25519, RFC 8032 §5.1](https://www.rfc-editor.org/rfc/rfc8032#section-5.1),
-  32-byte public keys and 64-byte signatures. Reject invalid or noncanonical
-  encodings and small-order public keys. Public signing keys in text are
+  32-byte public keys and 64-byte signatures. Use the uncofactored equality
+  `[S]B = R + [k]A` from [§5.1.7](https://www.rfc-editor.org/rfc/rfc8032#section-5.1.7).
+  Require `0 <= S < L`, valid canonical curve encodings of A and R, and
+  reject small-order public keys. Check public keys independently at trust
+  admission, even if they have signed nothing yet. A provider unable to
+  establish these properties returns a capability failure.
+  Public signing keys in text are
   lowercase hex. Their fingerprints are `H(raw public key)`.
 - Encrypted files use binary age v1 with the native hybrid
   `mlkem768x25519` recipient type for environments, recovery and epochs.
@@ -230,7 +273,9 @@ other. Cryptographic primitives come from existing formats.
   claim. No armor, password, SSH, plugin or mixed modes. Recipient strings
   use canonical lowercase age encoding, secret identities the canonical
   uppercase encoding. An encryption fingerprint is `H(ASCII(recipient))`.
-  Reject unexpected stanza types and counts. Check the entire authenticated
+  Independently check every raw stanza, its canonical framing, type and
+  total count. A successful decryption or a summary that omits unknown
+  stanzas is insufficient. Check the entire authenticated
   stream, including its final chunk, before using any plaintext.
 - All profile text below is ASCII with one space between tokens, one LF
   after each line including the last, no blank lines unless specified,
@@ -495,7 +540,16 @@ ring even though its key was absent from earlier rings.
 A verifier cannot skip a policy or data record because a later tree looks
 valid. A missing key, missing history, unknown profile, invalid signature,
 expired current policy, indeterminate audit or changed destination blocks
-live use. Discard untrusted staged results. A failed refresh never becomes
+live use. Discard untrusted staged results. Separately persist restrictive
+evidence as soon as the pinned administrator signature, binding, links to
+the retained floor and structural checks establish a new A or policy.
+Keep that hold even if a later record, ring, writer signature or inner audit
+fails. Evidence with an unverified intervening data segment can only stop
+use pending investigation. Never promote it to a verified checkpoint,
+inner tip, permission or successful observation. Reject unauthenticated
+input without using it to replace a trusted floor.
+
+A failed refresh never becomes
 a successful answer from cache. A local maintenance read of previously
 accepted bytes remains possible, clearly identified as local.
 
@@ -574,16 +628,25 @@ Keep the exposure record across crashes, rejection and abandonment.
 - If P is present, complete verification or revoke by a new A and P.
 - If the established branch still ends at A and release is abandoned, the
   administrator may supersede it with a new A after independent review.
-  Require a different target and a new P rotating the last accepted epoch
-  even if the last accepted membership did not change. Exclude abandoned
-  recipients, retire any possibly released fresh keys and generate an
-  independent replacement. Until P verifies, no data may follow either A.
+  Apply the transfer closure test in §7.3 first. Compare against **every**
+  target in the pending run of A records. Reject any repeat, including
+  nonadjacent reuse. Each successor invalidates all earlier targets. The
+  final P advances exactly one epoch from the last accepted policy even
+  if the membership stays unchanged. Until P verifies, data stays frozen.
+  Exclude abandoned applicants and retire every possibly released new
+  key by its role, canonical public fingerprint and proposed epoch number.
+  Multiple candidates for the same future epoch can have different keys.
+  Generate an independent replacement distinct from all of them. Preserve
+  the accepted historical keys needed to read the old data.
 - If genesis stalls at A1, abandon that destination and its keys. Start
   with a fresh channel, endpoint and fresh material after resolving the
   outcome. If an initial ring and data could have escaped, account for the
   historical disclosure even without an accepted initial tip.
 
-Never resume under a key potentially disclosed to an excluded recipient.
+The public chain proves target uniqueness and the accepted epoch change.
+The controller's protected record supplies evidence of abandoned keys
+absent from Git. Lost evidence invokes §7.1. Never resume under a key
+potentially disclosed to an excluded recipient.
 Rotation protects future data only. If old writers cannot be quiesced or
 competing views cannot be reconciled, keep publication blocked (§7.1).
 
@@ -685,7 +748,27 @@ the policy has expired or all existing recipients will be replaced.
 
 For a new channel the creating administrator uses the same restricted
 verification mechanism against the reviewed initial inner tip and the
-expected P1/D1 pair. There is no old policy to renew.
+expected P1/D1 pair. There is no old policy to renew. A migration requires
+another, independently scoped instruction for the final state (§9.1).
+
+#### Lost verification response
+
+Reserve the instruction ID and digest durably before verification. Commit
+its consumption and the authenticated receipt together before sending the
+response. A duplicate request for those exact bytes retrieves the same
+receipt, including after both controllers restart. It cannot run another
+handover or create a new authorization. The recipient of the receipt
+persists its acceptance once and rejects conflicting results for the same
+instruction. A reserved instruction without a recoverable result remains
+unresolved. Independently reconcile it, invalidate the old instruction and
+obtain explicit authority for any replacement with a fresh nonce.
+
+If the new policy expires before reconciliation completes, keep the
+receipt as historical evidence only. Resolve dispatch and exposure first,
+then use the restricted audit and renewal procedure with the holder of
+the new ring. Require a new verified, unexpired policy before resuming.
+If verification is impossible, retain the freeze, exposure and last
+recoverable copy. The presence of P cannot complete a handover by itself.
 
 #### Loss of authority or decryption material
 
@@ -754,11 +837,27 @@ can be undetectable on a host without an external anchor. Such platforms
 must disclose the limitation and make disabling live use and automatic
 grants the first step of their restore procedure.
 
-Re-establish trust through independent comparison, reconcile exposure and
-in-flight operations, verify all missing history and install the new
-protected state before granting fresh permissions. A historical backup
-alone cannot authorize this. If evidence of a pending release is missing,
-assume possible exposure and recover under §6.1 or stay blocked.
+Restoring trust has two independent requirements.
+
+1. Authenticate the remote line against a separately retained checkpoint
+   and verify all missing history. Invalidate restored permission grants.
+2. Recover the local obligations for this binding from a protected journal
+   outside the restored failure domain, or independently reconcile each
+   obligation using authenticated receipts. Cover in-flight releases and
+   exposure, retired keys, consumed proofs, guard reservations and held
+   ranges, freezes, denials, revoked grants and pending handovers. Require
+   continuity through the latest generation. An external counter or digest
+   alone can reveal missing state but cannot reconstruct those obligations.
+
+Equal remote tips cannot discharge either a lost local intent or a guard.
+If completeness cannot be proved, preserve the applicable block. Consider
+unaccounted releases possibly exposed, invalidate outstanding challenges
+and permissions, and quarantine uncertain local work from publication and
+replay. If the affected range cannot be bounded, hold the entire binding.
+A new checkout cannot clear a hold by copying that work. Only after explicit
+reconciliation and durable installation of the recovered state can the host
+authorize affected operations again. A platform without automatic rollback
+detection offers a controlled administrative restore only.
 
 Record a newer, correctly linked, administrator-signed policy even when
 the environment cannot open its ring. This is a separate denial marker.
@@ -821,7 +920,7 @@ Refuse transfer if the controller cannot persist and verify every field.
 | Identity | Local attempt ID, channel, pinned binding, candidate IDs, expected parent checkpoint or explicit genesis absence, local branch and audited inner range |
 | Authority | Mode (ordinary, guarded, authorization, release, recovery or migration), original permission and limits, required freshness check, expiry and relevant keys |
 | Preconditions | Exact guarded base or explicit absence, policy ID and epoch, expected head and signed target, operation ID for data, migration step if applicable |
-| Disposition | Dispatch phase, exposure by recipient and epoch, inclusion evidence, independent confirmations required and still outstanding |
+| Disposition | Dispatch phase, exposure by recipient, epoch number and key fingerprint, inclusion evidence, independent confirmations required and still outstanding |
 
 Mode and preconditions are immutable. Distinguish progress of the ref update
 from possible delivery of sensitive bytes. Write the exposure marker before
@@ -844,6 +943,25 @@ If the outcome cannot be established, remain blocked. Never automatically
 resend a guarded decision, authorization or release. A new administrative
 attempt requires explicit review under §6.1.
 
+#### Transfer closure before supersession
+
+Require a private reconciliation receipt for each unresolved attempt.
+Bind the attempt, A and intended P IDs, transfer handles, operator, time,
+original scope, independent comparison result and dispositions of all
+writers. Fence all dispatchers and retries for that attempt. Require durable
+evidence of no handoff, or authenticated terminal results accounting for
+every handoff plus an independently confirmed authoritative line after
+the last terminal result. Where terminal results are unavailable, an
+independently verified barrier that prevents **every** outstanding update
+from subsequently taking effect is required. Local process exit, elapsed
+time or two observers still seeing A do not establish that barrier.
+
+A confirmed P follows the inclusion path. Only an explicit administrator
+decision against the reconciled, still-pending A may start supersession
+under §6.1. Closure never clears exposure. With no trustworthy closure
+evidence keep this channel frozen. Recovery to a separate destination
+requires the independent procedure under §9.1.
+
 Recovery may inspect local state without networking. A remote observation
 requires separate permission. Never repeat local acceptance or external
 routine effects.
@@ -854,10 +972,23 @@ A protected decision uses a verified inner read at one precise outer
 checkpoint. Its opaque precondition binds the profile, approved destination,
 channel, administrator root, outer and inner formats and tips, record and
 policy IDs, revision, epoch and required freshness level. It carries no
-authority. Record the guard against the exact local range before the first
-network operation, including when a process exits before dispatch. An
-authorization or a policy-only change invalidates this precondition even
-if the Markdown is identical.
+authority. In a protected workflow, durably reserve the binding, branch,
+accepted base and decision ID **before** local acceptance can expose a
+candidate to ordinary or automatic publication. Under the operation lock,
+bind the held range to the actual accepted tip before releasing the lock.
+A crash between reservation and binding holds the whole uncertain range.
+Keep this local step network-silent. A later one-shot guard over existing
+work cannot protect a transfer that has already started. Reject that use
+until earlier intents are reconciled. A new A or policy invalidates the
+decision even when the Markdown is identical.
+
+Check holds before computing or applying any [divergent replay](../spec/annex-git.md#72-divergent-replay),
+including pull, sync, continuation and automatic paths. Refuse an operation
+that would reconstruct, drop, skip as already satisfied or otherwise
+transform held commits. A replay can change identity and ancestry. Do not
+try to rediscover protection by comparing new commit IDs. Reconcile the
+old intent first and require a new explicit decision before authorizing
+a transformation. Preserve the hold through recovery or abort.
 
 Compare the binding before network access and the exact observed base before
 publication and at the conditional update. A mismatch stops the decision
@@ -931,12 +1062,39 @@ complete protected backup. Check that the chain is recoverable before
 retiring any copy. Do not rely on reconstructing the same pack by running
 a new compression pass.
 
+#### Source authority
+
+Normal migration needs the source owner's explicit authority, a legitimate
+decryption holder and a separately pinned destination administrator.
+When the source policy is expired or its signing authority is lost or
+suspect, use an independently established recovery mandate from the source
+owner outside the affected administration and restore domains. Verify the
+mandate and last trusted checkpoint independently. Neither repository write
+access, the new administrator nor possession of a ring can authorize that
+exception alone. Without credible ownership evidence or decryption access,
+stop with the source preserved.
+
+The mandate permits only a restricted audit of the selected source prefix
+and sealed transfer of its verified ranges to the named new channel.
+It can waive current source expiry for that purpose. Keep all historical
+checks. It permits no general plaintext export, source update or revival
+of previous permissions. Account for uncertain later work and any release
+exposure separately. No outstanding transfer can be carried into the new
+destination. The old channel stays frozen even if its own closure cannot
+be established. The destination uses fresh, independent authority.
+
+#### Ordered transfer and cutover
+
 1. Freeze writers and select an independently verified final source
    checkpoint. On compromise, use the last independently trusted lineage
    and account for any excluded work. Require the complete audited chain
    and a means of opening every data record. Record a private ordered
    manifest of the source checkpoint, inner format, bases, tips, exact
-   bundle lengths and digests, ending at the agreed inner tip.
+   bundle lengths and digests, ending at the agreed inner tip. Include
+   a monotonically numbered entry per original record of data, its source
+   record ID, the total range count and both channel bindings. Validate
+   adjacency and authenticate the exact ordered manifest bytes under §3.4.
+   Retain their digest on both sides.
 2. Preflight replacement under a new administrator, channel, destination
    and independent keys. Take D1's **original full bundle** and every
    subsequent **original incremental bundle** in order. Preserve only the
@@ -947,17 +1105,25 @@ a new compression pass.
    Check actual output lengths, service budgets and all object closures
    before cutover. No previously exposed epoch key enters the new ring.
 3. Establish A1 then P1/D1 on the empty destination with a minimal trusted
-   migration roster. Append the remaining data records individually under
+   migration roster. Verify that pair with an initial-only instruction
+   binding the first range and its tip. Its receipt permits continuation
+   of this migration only. Append the remaining data records under
    the new policy using exact-parent updates and durable per-range intents.
    Keep the source frozen and authoritative. Keep the destination isolated,
    with ordinary invitations, writes and automatic grants disabled. On a
    lost response verify the last included range under §7.3 before resuming.
-4. An independent authorized verifier reconstructs the new channel from
-   scratch. Compare every range and digest with the protected manifest,
-   every reachable inner object, the final inner tip and the complete audit.
-   Only then switch authority, issue invitations pinned at or above the
-   **final** checkpoint, and retire the old endpoint. Partial prefixes never
-   qualify for cutover. On failure keep both copies and the freeze.
+4. Issue a distinct final verification instruction with a new nonce binding
+   the source checkpoint, complete manifest digest and count, expected
+   destination checkpoint and final inner tip. Require a final receipt
+   with the same scope even for a single range. An independent authorized
+   verifier reconstructs the destination from scratch. Compare every range
+   and digest with the protected manifest, every reachable inner object,
+   the final inner tip and the complete audit.
+   Only after durable confirmation of the complete result and a fresh
+   independent comparison may operators switch authority, issue invitations
+   pinned at or above the **final** checkpoint, and retire the old endpoint.
+   Partial prefixes never qualify for cutover. On failure keep both copies
+   and the freeze.
 
 Use this route before member, epoch or control-file limits could prevent a
 required rotation. If no valid rotation fits, keep writes frozen and move

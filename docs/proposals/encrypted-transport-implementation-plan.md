@@ -227,6 +227,20 @@ precedes any live key generation or use of a real memory.
   derivation, strict parsing, anonymous recipients, randomness, noninteractive
   behavior and key delivery on each target. Confirm the chosen verifier
   enforces the Ed25519 encoding and public-key checks in the proposal.
+  Test [standalone key admission and uncofactored verification](encrypted-transport.md#41-primitive-encodings)
+  separately on each supported toolchain. [The Go API](https://pkg.go.dev/crypto/ed25519#Verify)
+  documents signature verification. Require distinct evidence for keys
+  without signatures, including invalid points and small-order keys.
+  Inspect every raw age stanza with explicit size limits. Summary output
+  may omit stanzas, as documented for [age-inspect](https://github.com/FiloSottile/age/releases/tag/v1.4.0).
+  Record exact binary and specification revisions, provenance, provider
+  capability failures and evidence for each target. Do not silently add
+  a module or implement a substitute cryptographic primitive.
+- Exercise the [private evidence contract](encrypted-transport.md#34-private-controller-evidence)
+  between independent peers. Fix each adapter's authenticated representation
+  and role bindings. Reject changes to purpose, verifier, operation, scope,
+  manifest or deadline, and test exact receipt redelivery. These host
+  exchanges add no files or fields to the public wire format.
 - Review the [draft 2 gates](#11-security-review-gates) against the full
   adversarial scenarios. Reject draft 1 and mixed transcripts. Require
   agreed exposure, supersession, restore, handover and output rules before
@@ -336,7 +350,10 @@ Implement the [two-phase administrative workflow](encrypted-transport.md#61-requ
 for all changes. A journal distinguishes approval, possible disclosure and
 verified activation. Pause writers and account for in-flight transfers.
 Persist the hold when P fails, even after a definitive ref rejection.
-Exercise abandonment with a superseding A, new key material and verified
+Require a transfer closure record before abandoning a release. Exercise
+several successive authorizations against the same accepted epoch. Track
+every discarded target and every potentially delivered key fingerprint,
+including multiple keys for the same proposed epoch. Verify the replacement
 rotation before publication resumes. An interrupted creation uses a new
 destination after reconciliation. No historical bundles change on a grant.
 
@@ -348,10 +365,18 @@ authorize normal reads, publication or export. Use a single-purpose
 instruction for the incoming verifier. Receive its authenticated confirmation
 of the exact new checkpoint before issuing invitations. Preserve the final
 working backup and freeze on an ambiguous or unverifiable handover.
+Atomically consume the instruction and persist the authenticated receipt.
+Recover a lost response by returning that receipt. If the policy has since
+expired, verify historical completion and require restricted renewal before
+resuming.
 
 Rehearse restoring every controller file, including the clock evidence, to
 a mutually consistent earlier version. Reconcile all outstanding intents,
-exposures, protected decisions and denied revisions before enabling grants.
+exposures, retired keys, consumed proofs, protected decisions and denied
+revisions against independent local evidence before issuing fresh grants.
+Include restoration with identical remote heads but different obligations.
+Retain the restrictive evidence for a valid administrative prefix even
+when a later inner audit fails. Never install a partially verified tip.
 Exercise two independently authenticated views of the same ancestor.
 Incomparable views suspend automated operation.
 
@@ -360,7 +385,9 @@ Incomparable views suspend automated operation.
 Thread the typed observation through push, pull and bounded synchronization.
 Do not pass an outer commit ID to the inner comparison, fast-forward or
 replay functions. Reuse disjoint replay, retained conflicts, continuation
-and abort. Re-evaluate the active policy at every attempt, including the
+and abort only when the protected-range check allows it. Refuse replay
+that would transform a held range, including the already-satisfied case.
+Re-evaluate the active policy at every attempt, including the
 equal-inner-tip path. Refuse pending recovery and active replay before
 any unauthorized network step.
 
@@ -382,8 +409,10 @@ A cached observation answers only a historical question. A freshness
 shortcut cannot authorize a publication or substitute for refresh.
 Invalidate guarded bases on any policy-only change, destination change,
 branch replacement or missing evidence. Keep guarded publication isolated
-from automatic grants and retries. Persist the guard against the local
-range before networking. Test later ordinary pushes, including descendants
+from automatic grants and retries. Reserve the guard before making any
+protected acceptance eligible for publication, then record its exact range
+under the same lock. Test crashes on both sides of the ref update.
+Test later ordinary pushes, including descendants
 and post-commit synchronization, until explicit review or verified inclusion
 releases the hold. Test redaction of progress, errors and logs separately
 from deliberately requested private conflict details and exports.
@@ -422,28 +451,28 @@ failures after a process restart.
 | --- | --- | --- |
 | A | Generate keys for two environments and the custodian. Check inherited provider inputs, errors and each public, private and secret output class. | Keys and roles are independent. Secret material never reaches repositories, logs, receipts, agents or unrelated processes. |
 | B | Submit an unapproved public key, alter the directory or ring, substitute the writer key, replay a proof or replace the root. | Each attempt fails. A subsequent honest write uses only the last approved epoch, or stops on an invalid branch. |
-| C | Approve B after several epochs. Change writer roles and try reusing retired, historical and recovery keys across roles. | One A then one matching P per completed change. B verifies the entire history. Historical collisions fail both before signing and during validation. |
+| C | Admit B after several epochs. Try a reader signature, then promote, demote and replace the writer key. Attempt cross-role and retired key reuse. | One A then one matching P per change. B verifies history. Only current writers publish. Historical collisions fail before signing and during validation. |
 | D | Round-trip full and incremental bundles with both inner object formats, another branch, ignored files, stale local objects, attachments and deleted paths. | Exact accepted IDs and bytes. Nothing outside the authorized range travels. |
 | E | Truncate a stream, reorder parts, change an authenticated field, duplicate a member, exceed a limit, add a hidden object or omit a prerequisite. | Reject before acceptance. No partial export, prompt, hook execution or fallback. |
 | F | Inspect outer trees and all sent objects, including rejected transfers. Check path, body, binary, schema, author, message and inner ID markers. | Only permitted ciphertext and metadata. No proposed ring, directory or data in an A transfer. No private markers in ordinary diagnostics or public artifacts. |
-| G | Race two conditional updates, replace a destination, inject ambient Git settings, delete the branch or start against an occupied repository. | At most one child wins. No forced update, implicit recreation, redirection or plaintext fallback. |
+| G | Race two updates, replace a destination, inject ambient Git settings, delete the branch or start against an occupied repository. | At most one child wins in a view honoring the expected parent. No force, implicit recreation, redirection or fallback. Compare divergent views under S. |
 | H | Clone from a clean home with the approved invitation. Repeat with missing, mismatched and repository-supplied trust. | Only independent trust plus an authorized private identity yields a readable, fully audited clone. |
-| I | Supply a correctly signed encrypted lineage with an invalid intermediate transition and a valid final snapshot. | Reject the lineage without rerunning historical hooks or installing a partial checkout. |
+| I | Follow valid administrative changes with a signed, invalid intermediate transition and a valid final snapshot. | Preserve authenticated restrictions. Reject the lineage without accepting a tip, installing a checkout or rerunning hooks. |
 | J | Remove B during publication in both acceptance orders. Interrupt during the writer pause, rotate recovery and replace a lost key. | B cannot read new data under the next epoch. Distinguish exposure of prior in-flight bytes. Never resume until rotation verifies. Recovery alone cannot authorize a member. |
 | K | Serve stale policy, equal-height fork, higher fork, expired history or old backup. Lose the last usable key. | Enforce checkpoint and denial state. Block unsupported freshness claims. Require independent recovery or report unrecoverable history. |
 | L | Two writers race on disjoint notes and on the same path. Retain, resolve, continue and abort a replay. | Bounded attempts. Exact conflict behavior and preservation of local changes. No publication during active replay or recovery. |
 | M | Lose the response before and after acceptance, including during policy changes. Crash after dispatch and before persisting a receipt. | Reconcile the exact attempt once. No duplicate data or policy operation. Unknown stays unknown. |
 | N | Change only membership while inner tips match. Move the policy during an attempt. | Re-evaluate authorization and the outer base. A revoked writer cannot publish using a quick path. |
-| O | Combine guarded publication, lost reply, restart and policy change. Try ordinary sync of the same range and a descendant. Also mix plaintext and encrypted bases. | Preserve original authority and exact guard across recovery. No fallback, changed-base replay, automatic resubmission or duplicate effect. |
+| O | Delete the branch, publish ordinary data or change policy under a guard. Lose a response and restart. Try descendant sync, divergent replay, already-satisfied changes and mixed-mode bases. | Hold the original range before acceptance. No automatic retry, transformed range, downgraded guard or duplicate effect. |
 | P | Run offline and refreshed reads, local acceptance, explicit export and opt-in sync with provider failures. Compare private conflict and recovery views with progress and diagnostic logs. | No hidden network request or rollback of accepted work. Sensitive paths and messages occur only in authorized private results. |
 | Q | Recreate or move a checkout, alter an alias, drop state, reuse grants in a linked worktree, use old clients or omit age. | No inherited authority. Document the host boundary for direct Git or stripped clones. Existing plaintext workflows still pass. |
 | R | Migrate an existing synthetic history, simulate a failed cutover, then restore from a clean environment. | One authoritative destination at all times. No automatic dual publication. Exact audited history survives. |
 | S | Run two writers plus a reader, then repeat across two machines on an authorized test service. Separately model valid divergent views with a common ancestor. | Participants converge on an honest service. A fourth, unapproved identity cannot recover data. The separate comparison detects forks and stops automation. |
 | T | Repeat with many epochs, a large attachment, large history, cancellation and exhausted resources. | Bounded failure, no partial acceptance and measured costs by phase. No historical data republished on admission. |
-| U | Lose the ref race before A, then separately after P may have left custody. Drop the reply, restart and abandon the grant. | A alone releases nothing. Possible disclosure survives rejection and restart. Resolve inclusion or supersede with fresh keys. Block ordinary writes through verified rotation if the recipient is excluded. |
-| V | Restore the whole controller, clock, permissions, denials, guards and receipts together to an older consistent version. | External state detects rollback or the documented restore workflow blocks live use for independent revalidation. A stale local backup cannot unlock live operations by itself. |
-| W | Expire the policy, lose ordinary identities, replace the sole remaining custodian and interrupt read-back. | Audit only with independent evidence, decryption custody and administrator approval for the change. The incoming verifier confirms the exact new checkpoint without an ordinary invitation or the system remains frozen with its backup. |
-| X | Grow past a 1 GiB full re-export, approach epoch exhaustion and replace the root. Interrupt between ranges and test an unavailable range. | Reissue the exact verified bundles under fresh keys. Only the complete independently verified history can become authoritative. Resume without duplicates or stop with both copies protected. |
+| U | Interrupt A and P separately. Attempt several supersessions with a repeated earlier target and different candidate keys for one epoch. | Require transfer closure and independent comparison. Keep possible exposure, retire all abandoned fingerprints and hold data until a fresh rotation verifies. |
+| V | Restore a coherent older controller with an identical remote tip but missing exposure, consumed proofs, withdrawn grants, denials and a held range. | Require outside evidence of local obligations. Invalidate old grants and block unreconciled work, including replay. Matching remote observations alone cannot release it. |
+| W | Lose ordinary identities, replace the sole custodian, consume the instruction, lose the acknowledgment and restart both peers. Let the new policy expire. | Recover the exact authenticated receipt once without repeating handover. Require restricted renewal before live use or remain frozen with the backup. |
+| X | Replace an expired channel above 1 GiB with lost source administration. Interrupt between ranges. Test a missing bundle and substituted final instruction. | Verify independent migration authority, separate initial and final receipts and all original ranges. No prefix can activate the target. Stop on missing evidence. |
 
 For F, inspect **decompressed** Git objects and the outbound pack inventory,
 including unreachable objects retained by the disposable receiver. Test the
@@ -526,6 +555,9 @@ Maintain a protected inventory of the original full package and incremental
 ranges with their bases, tips, lengths and digests. Audit the source against
 an independently selected checkpoint, including when its old signing root
 is suspect. Never trust a replacement root supplied by that channel.
+When expiry coincides with unavailable or suspect source administration,
+prove independent owner authority for the exact audited prefix and target.
+Keep ordinary access disabled. Missing authorization blocks migration.
 
 Re-encrypt the same verified bundle bytes in fresh envelopes and preflight
 the real sizes and service limits. Rehearse with a combined full export
@@ -537,7 +569,11 @@ verified source and backup stay protected throughout.
 Use this path before an epoch or control limit prevents another rotation.
 If already at the limit, freeze and prohibit reuse of retired keys. Keep the
 new destination isolated until a separate verifier proves equality of the
-entire inner lineage. Only then complete steps 5 and 6 of §6.2.
+entire inner lineage. Require distinct instructions and durable receipts
+for initial P1/D1 and final verification, including when both tips coincide.
+Bind the latter to the entire authenticated range manifest, count, source
+checkpoint, expected destination and final inner tip. Only then complete
+steps 5 and 6 of §6.2.
 
 ## 7. Release evidence
 
