@@ -165,6 +165,9 @@ func (p *Puller) transition(ctx context.Context, request transitionRequest) (mut
 	if err != nil {
 		return nil, typed(ErrorRepository, "capture accepted synchronization input", err)
 	}
+	if request.allowDraft && p != nil && p.abortDraft != nil && !treeimage.Equal(beforeImage, p.abortDraft) {
+		return nil, typed(ErrorConflict, "verify automatic abort draft", ErrDraftChanged)
+	}
 	afterImage, err := treeimage.FromSnapshot(request.snapshot.Tree, request.modes)
 	if err != nil {
 		return nil, typed(ErrorRepository, "capture target synchronization image", err)

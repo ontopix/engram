@@ -18,7 +18,9 @@ func RegisterReference(app *cli.App) {
 		registerInitializationFailure(app, err)
 		registerAcceptanceFailure(app, err)
 		registerPullFailure(app, err)
+		registerClonesyncFailure(app, err)
 		RegisterDoctor(app)
+		RegisterOperationLease(app)
 		return
 	}
 	RegisterReferenceAt(app, filepath.Join(root, "engram", "hook-trust-v1.json"))
@@ -31,12 +33,13 @@ func RegisterReferenceAt(app *cli.App, registryPath string) {
 	RegisterInitializationAt(app, registryPath)
 	RegisterAcceptanceAt(app, registryPath)
 	RegisterPullAt(app, registryPath)
+	RegisterClonesyncAt(app, registryPath)
 	recovery, err := newReferenceRecovery(registryPath)
 	if err != nil {
-		RegisterDoctor(app)
-		return
+		recovery = nil
 	}
-	RegisterDoctorWithRecovery(app, recovery)
+	RegisterDoctorWith(app, recovery, NewSyncGrantInspector(registryPath))
+	RegisterOperationLease(app)
 }
 
 func registerReferenceBase(app *cli.App) {

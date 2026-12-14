@@ -37,6 +37,25 @@ type StatusResult struct {
 	Staged        []changeset.Change `json:"staged"`
 	Unstaged      []changeset.Change `json:"unstaged"`
 	Replay        *ReplayState       `json:"replay"`
+	// Upstream is how the accepted branch stood against its configured
+	// upstream when that upstream was last observed, or nil when the branch
+	// has no upstream. It is filled by the synchronization layer.
+	Upstream *UpstreamState `json:"upstream"`
+}
+
+// UpstreamState reports the last recorded observation of the accepted
+// branch's upstream. Status never contacts the remote: every field describes
+// the moment in ObservedAt. Ahead and Behind are nil when the branch was never
+// observed, was observed absent, or the observed commit is not available
+// locally.
+type UpstreamState struct {
+	Remote       string  `json:"remote"`
+	RemoteRef    string  `json:"remote_ref"`
+	ObservedTip  *string `json:"observed_tip"`
+	ObservedAt   *string `json:"observed_at"`
+	IntegratedAt *string `json:"integrated_at"`
+	Ahead        *int    `json:"ahead"`
+	Behind       *int    `json:"behind"`
 }
 
 // Status compares accepted -> index and index -> working without consulting

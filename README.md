@@ -205,12 +205,14 @@ The CLI groups commands by the job they perform:
 | Work on the current draft | `add`, `fmt`, `new`, `mv`, `schema` |
 | Accept and undo changes | `commit`, `revert` |
 | Manage hooks and trust | `hooks` |
-| Synchronize repositories | `pull`, `push` |
+| Synchronize repositories | `pull`, `push`, `sync` |
 | Diagnose and inspect runtime | `doctor`, `version` |
 
-`clone`, declarative `setup`, `pull`, and `push` are the only built-in commands
-that initiate repository network access. Setup does so only to acquire a
-configured store which is not already materialized locally. Human-readable
+`clone`, declarative `setup`, `pull`, `push`, and `sync` are the only built-in
+commands that initiate repository network access, plus `commit` when
+synchronization was requested with `--sync` or granted for that clone with
+`engram config sync grant`. Setup does so only to acquire a configured store
+which is not already materialized locally. Human-readable
 output and the machine-readable JSON v1 envelope are both defined by the
 non-normative [CLI contract](docs/cli/README.md).
 
@@ -254,8 +256,8 @@ engram setup
 `--harness claude-code` overrides the configured harness for one invocation.
 Existing exact clones have their current accepted state validated and are
 reused without fetching; add `--check-history` to require a complete lineage
-audit. Explicit `engram pull` and `engram push` retain synchronization
-authority. Removing a declaration detaches its store but never deletes the
+audit. Explicit `engram pull`, `engram push`, and `engram sync`, or a per-clone
+`engram config sync grant`, retain synchronization authority. Removing a declaration detaches its store but never deletes the
 local clone.
 
 The imperative flow remains available when no `engram.yaml` exists:

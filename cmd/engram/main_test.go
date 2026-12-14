@@ -116,7 +116,7 @@ func TestExecutableRealCommandSurface(t *testing.T) {
 	runFixtureGit(t, environment, "-C", store, "config", "core.fsmonitor", helper)
 	run("status", "ok", 0,
 		[]string{"--store", store, "status", "--format", "json"},
-		"accepted", "candidate_base", "mode", "replay", "staged", "unstaged")
+		"accepted", "candidate_base", "mode", "replay", "staged", "unstaged", "upstream")
 	if _, err := os.Lstat(sentinel); !os.IsNotExist(err) {
 		t.Fatalf("local status executed repository-controlled core.fsmonitor: %v", err)
 	}
@@ -183,7 +183,7 @@ func TestExecutableRealCommandSurface(t *testing.T) {
 		[]string{"--store", store, "add", "--all", "--format", "json"}, "changed", "staged")
 	run("commit", "ok", 0,
 		[]string{"--store", store, "commit", "-m", "Publish person schema revision", "--format", "json"},
-		"changes", "commit", "created", "dry_run", "validation")
+		"changes", "commit", "created", "dry_run", "sync", "validation")
 	run("new", "ok", 0,
 		[]string{"--store", store, "new", "note@v1", "black-box.md", "--description", "Compiled-binary command coverage.", "--title", "Black-box", "--format", "json"},
 		"catalogs", "changed", "dry_run", "record")
@@ -201,7 +201,7 @@ func TestExecutableRealCommandSurface(t *testing.T) {
 		[]string{"--store", store, "check", "--staged", "--format", "json"}, "findings", "status", "target")
 	run("commit", "ok", 0,
 		[]string{"--store", store, "commit", "-m", "Exercise compiled command surface", "--format", "json"},
-		"changes", "commit", "created", "dry_run", "validation")
+		"changes", "commit", "created", "dry_run", "sync", "validation")
 	run("revert", "ok", 0,
 		[]string{"--store", store, "revert", "HEAD", "--dry-run", "--format", "json"},
 		"changes", "commit", "conflicts", "created", "dry_run", "reverted", "validation")
@@ -223,6 +223,18 @@ func TestExecutableRealCommandSurface(t *testing.T) {
 	run("pull", "ok", 0,
 		[]string{"--store", clone, "pull", "--format", "json"},
 		"after", "audits", "before", "candidate_validation", "changes", "conflicts", "fetched", "remote", "remote_ref", "replayed", "state", "validation")
+	run("sync", "ok", 0,
+		[]string{"--store", clone, "sync", "--format", "json"},
+		"after", "attempts", "before", "fetched", "published", "remote", "remote_after", "remote_before", "remote_ref", "replayed", "state", "stop", "validation")
+	run("config.sync.grant", "ok", 0,
+		[]string{"--store", clone, "config", "sync", "grant", "--format", "json"},
+		"changed", "grant")
+	run("config.sync.show", "ok", 0,
+		[]string{"--store", clone, "config", "sync", "show", "--format", "json"},
+		"detail", "grant", "status")
+	run("config.sync.revoke", "ok", 0,
+		[]string{"--store", clone, "config", "sync", "revoke", "--format", "json"},
+		"changed", "grant")
 
 	// One actual handler failure complements the protocol-level 0/1/2/3
 	// outcome cases above and proves a typed command error survives the binary.

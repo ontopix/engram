@@ -16,7 +16,22 @@ import (
 	"github.com/ontopix/engram/internal/replay"
 )
 
-func (p *Puller) Pull(ctx context.Context, store *managedread.Store, remote, branch string) (*Result, error) {
+func (p *Puller) Pull(ctx context.Context, store *managedread.Store, remote, branch string) (out *Result, resultErr error) {
+	var observedTip, selectedURL string
+	defer func() {
+		if out == nil {
+			return
+		}
+		out.RemoteTip, out.URL = observedTip, selectedURL
+		if out.Cause == CauseNone {
+			switch out.State {
+			case Conflict:
+				out.Cause = CauseContent
+			case Rejected:
+				out.Cause = CauseCandidate
+			}
+		}
+	}()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -61,6 +76,7 @@ func (p *Puller) Pull(ctx context.Context, store *managedread.Store, remote, bra
 	if err != nil {
 		return nil, err
 	}
+	selectedURL = selection.URL
 	credential, err := p.credential(selection.URL)
 	if err != nil {
 		return nil, err
@@ -78,7 +94,7 @@ func (p *Puller) Pull(ctx context.Context, store *managedread.Store, remote, bra
 		Conflicts: []string{}, Validation: cloneValidation(local.Validation), Audits: cloneAudits(local.Audits),
 	}
 	if local.Validation.Status != checker.StatusComplete || local.Validation.HasErrors() {
-		baseResult.State = Rejected
+		baseResult.State, baseResult.Cause = Rejected, CauseLocalLineage
 		return baseResult, nil
 	}
 	if err := requireCompleteLocal(local); err != nil {
@@ -92,6 +108,7 @@ func (p *Puller) Pull(ctx context.Context, store *managedread.Store, remote, bra
 	if err != nil {
 		return nil, err
 	}
+	observedTip = remoteTip.String()
 	if err := p.checkpoint(PhaseFetched); err != nil {
 		return nil, typed(ErrorIO, "fetch incoming lineage", err)
 	}
@@ -105,7 +122,7 @@ func (p *Puller) Pull(ctx context.Context, store *managedread.Store, remote, bra
 	baseResult.Validation = cloneValidation(incoming.Validation)
 	baseResult.Audits = cloneAudits(incoming.Audits)
 	if incoming.Validation.Status != checker.StatusComplete || incoming.Validation.HasErrors() {
-		baseResult.State = Rejected
+		baseResult.State, baseResult.Cause = Rejected, CauseIncomingLineage
 		return baseResult, nil
 	}
 	if err := requireCompleteIncoming(incoming); err != nil {
@@ -124,7 +141,7 @@ func (p *Puller) Pull(ctx context.Context, store *managedread.Store, remote, bra
 		return p.fastForward(ctx, repository, local, incoming, baseResult)
 	}
 	if common == 0 {
-		baseResult.State = Conflict
+		baseResult.State, baseResult.Cause = Conflict, CauseUnrelated
 		return baseResult, nil
 	}
 	return p.startReplay(ctx, repository, local, incoming, common, baseResult)
@@ -215,6 +232,13 @@ func (p *Puller) Abort(ctx context.Context, store *managedread.Store) (result *R
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.abortLocked(ctx, store, nil)
+}
+
+// abortLocked aborts the active replay. A non-nil expectation makes the abort
+// conditional: it proceeds only while the replay state, plan, and staged
+// resolution draft are exactly those the expectation captured.
+func (p *Puller) abortLocked(ctx context.Context, store *managedread.Store, expectation *ReplayReport) (result *Result, resultErr error) {
 	var operationMutation *Mutation
 	defer func() {
 		if resultErr != nil && operationMutation != nil {
@@ -262,6 +286,16 @@ func (p *Puller) Abort(ctx context.Context, store *managedread.Store) (result *R
 	}
 	if state.Original.Ref == nil || state.Original.Commit == nil || state.Private.Ref == nil || state.Private.Commit == nil {
 		return nil, typed(ErrorOperational, "abort pull", errors.New("replay Git states are incomplete"))
+	}
+	if expectation != nil {
+		if repaired || !expectation.matchesReplay(state, plan) {
+			return nil, typed(ErrorConflict, "abort pull", ErrReplayChanged)
+		}
+		if err := expectation.verifyDraft(ctx, store); err != nil {
+			return nil, err
+		}
+		p.abortDraft = expectation.draft
+		defer func() { p.abortDraft = nil }()
 	}
 	return p.beginReplayTerminal(ctx, repository, state, plan, replayAborting)
 }

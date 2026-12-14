@@ -37,6 +37,40 @@ type PushResult struct {
 	Changed        *bool                      `json:"changed"`
 	Validation     checker.Result             `json:"validation"`
 	Audits         []managedread.HistoryAudit `json:"audits"`
+
+	// Cause says why a rejected push published nothing. It is not part of the
+	// push protocol result; synchronization adapters use it to decide whether
+	// observing and integrating again can help.
+	Cause RejectCause `json:"-"`
+	// URL is the exact selected publication location; it is not part of the
+	// protocol result.
+	URL string `json:"-"`
+}
+
+// RejectCause is the closed reason a push was rejected.
+type RejectCause string
+
+const (
+	RejectNone RejectCause = ""
+	// RejectLocalLineage: the local accepted lineage failed its audit.
+	RejectLocalLineage RejectCause = "local-lineage"
+	// RejectRemoteDiverged: the observed remote tip is outside the audited
+	// local lineage, so publication would not be a fast-forward.
+	RejectRemoteDiverged RejectCause = "remote-diverged"
+	// RejectRemotePolicy: the remote refused the conditional update.
+	RejectRemotePolicy RejectCause = "remote-policy"
+	// RejectRemoteAbsent: the remote branch is absent and the pusher
+	// requires it to exist.
+	RejectRemoteAbsent RejectCause = "remote-absent"
+)
+
+// Observation is one exact observation of a selected remote branch.
+type Observation struct {
+	Remote    string
+	RemoteRef string
+	URL       string
+	// Tip is nil when the branch was observed absent.
+	Tip *string
 }
 
 // ErrorKind is a stable failure class for command adapters. A rejected local

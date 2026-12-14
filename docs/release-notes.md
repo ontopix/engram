@@ -1,16 +1,49 @@
-# engram 1.0.0-rc.10 release notes
+# engram 1.0.0-rc.11 release notes
 
-This prerelease hardens pull, push, clone, and divergent replay. The store
-format and the command surface are unchanged from rc.9.
+This prerelease adds clone synchronization: `engram sync`, opt-in
+synchronization after `commit`, and one operation lock per clone. The store
+format is unchanged, and the command surface only grows.
 
-It carries the rc.9 skills for routines and the rc.8 routine directories. A
-routine is now a directory with a skill-shaped declaration and support files,
-a breaking draft-format change for stores that declare routines: a
-declaration in the earlier single-file form stays in the store but is no
-longer a routine until it is converted, which is done in place. A store that
-has never declared a routine needs no change. It also carries the rc.7 named
-routine state, the rc.6 HTTPS credential and bounded `doctor`, and the rc.5
-skill and packages, none of which was published as a separate release.
+It carries the rc.10 synchronization hardening, the rc.9 skills for routines,
+and the rc.8 routine directories. A routine is now a directory with a
+skill-shaped declaration and support files, a breaking draft-format change for
+stores that declare routines: a declaration in the earlier single-file form
+stays in the store but is no longer a routine until it is converted, which is
+done in place. A store that has never declared a routine needs no change. It
+also carries the rc.7 named routine state, the rc.6 HTTPS credential and
+bounded `doctor`, and the rc.5 skill and packages, none of which was published
+as a separate release.
+
+## Clone synchronization
+
+- `engram sync` pulls and pushes in one step and retries while another clone
+  publishes at the same time. It never forces, never rewrites, and never
+  recreates a deleted branch. See [CLI §10.3](cli/README.md#103-sync).
+- A conflict stops before publication and restores the clone, reporting the
+  paths, records, both commits, and the commands to continue. Exit status `1`
+  is a conflict or rejection, `2` a network, lock, or retry failure, and `3`
+  an unknown push outcome; JSON clients branch on `state`, `stop.cause`, and
+  the new optional `error.reason`.
+- `engram config sync grant` makes every commit in one clone synchronize. The
+  grant lives in user configuration, outside every repository, so a store
+  can never enable synchronization for whoever clones it.
+- Commands that change a clone wait for each other for up to 30 seconds,
+  then fail with `lock-busy`.
+- `status` reports `upstream` ahead and behind counts, `pull --if-stale`
+  skips the network after a recent integration, and `doctor` reports the
+  grant and the lock.
+
+The design and its security implications are in
+[proposal 0035](proposals/0035-clone-synchronization.md).
+
+### Behaviour changes
+
+- Every `commit` JSON result has a `sync` member and every `status` result an
+  `upstream` member; both are null unless they apply. Clients that reject
+  unknown members must accept them.
+- `add`, `fmt`, `new`, `mv`, `schema copy`, `commit`, `revert`, `pull`, `push`, and
+  `doctor --recover` now wait for another engram process changing the same
+  clone instead of failing on a lower-level lock.
 
 ## Synchronization hardening
 

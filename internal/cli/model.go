@@ -15,6 +15,9 @@ const (
 	CommandConfigAttachmentRemove CommandName = "config.attachment.remove"
 	CommandConfigHarness          CommandName = "config.harness"
 	CommandConfigShow             CommandName = "config.show"
+	CommandConfigSyncGrant        CommandName = "config.sync.grant"
+	CommandConfigSyncRevoke       CommandName = "config.sync.revoke"
+	CommandConfigSyncShow         CommandName = "config.sync.show"
 	CommandStatus                 CommandName = "status"
 	CommandDiff                   CommandName = "diff"
 	CommandLog                    CommandName = "log"
@@ -36,6 +39,7 @@ const (
 	CommandDoctor                 CommandName = "doctor"
 	CommandPull                   CommandName = "pull"
 	CommandPush                   CommandName = "push"
+	CommandSync                   CommandName = "sync"
 	CommandVersion                CommandName = "version"
 )
 
@@ -128,10 +132,11 @@ func DefaultModel() *Model {
 	dryRun := flag("dry-run", "--dry-run")
 	message := value("message", "MESSAGE", "-m")
 	state := enumValue("state", "STATE", []string{"accepted", "working", "staged"}, "--state")
+	maxAttempts := value("max-attempts", "N", "--max-attempts")
 
 	return &Model{
 		CommandGroups: []CommandGroupSpec{
-			{Name: "config", Summary: "Inspect and edit declarative project setup"},
+			{Name: "config", Summary: "Inspect and edit project setup and synchronization grants"},
 			{Name: "schema", Summary: "Inspect and copy schemas"},
 			{Name: "hooks", Summary: "Inspect and manage preparation-hook trust"},
 		},
@@ -141,7 +146,7 @@ func DefaultModel() *Model {
 			{Title: "Work on the current draft", Commands: []string{"add", "fmt", "new", "mv", "schema"}},
 			{Title: "Accept and undo changes", Commands: []string{"commit", "revert"}},
 			{Title: "Manage hooks and trust", Commands: []string{"hooks"}},
-			{Title: "Synchronize repositories", Commands: []string{"pull", "push"}},
+			{Title: "Synchronize repositories", Commands: []string{"pull", "push", "sync"}},
 			{Title: "Diagnose and inspect runtime", Commands: []string{"doctor", "version"}},
 		},
 		Globals: []OptionSpec{
@@ -162,6 +167,9 @@ func DefaultModel() *Model {
 			{Name: CommandConfigAttachmentRemove, Path: []string{"config", "attachment", "remove"}, Usage: "engram config attachment remove NAME [--project PATH]", Summary: "Remove a declared memory repository", Positionals: positionals(1, 1, "NAME"), Options: []OptionSpec{value("project", "PATH", "--project")}, Store: StoreForbidden},
 			{Name: CommandConfigHarness, Path: []string{"config", "harness"}, Usage: "engram config harness HARNESS [--project PATH]", Summary: "Set the default project harness", Positionals: positionals(1, 1, "HARNESS"), Options: []OptionSpec{value("project", "PATH", "--project")}, Store: StoreForbidden},
 			{Name: CommandConfigShow, Path: []string{"config", "show"}, Usage: "engram config show [--project PATH]", Summary: "Show declarative project setup", Positionals: positionals(0, 0), Options: []OptionSpec{value("project", "PATH", "--project")}, Store: StoreForbidden},
+			{Name: CommandConfigSyncGrant, Path: []string{"config", "sync", "grant"}, Usage: "engram config sync grant [REMOTE [BRANCH]] [--max-attempts N]", Summary: "Authorize synchronization after every commit of this clone", Positionals: positionals(0, 2, "REMOTE", "BRANCH"), Options: []OptionSpec{maxAttempts}, Store: StoreAllowed, Validate: validateSyncAttempts},
+			{Name: CommandConfigSyncRevoke, Path: []string{"config", "sync", "revoke"}, Usage: "engram config sync revoke", Summary: "Remove this clone's synchronization grant", Positionals: positionals(0, 0), Store: StoreAllowed},
+			{Name: CommandConfigSyncShow, Path: []string{"config", "sync", "show"}, Usage: "engram config sync show", Summary: "Show this clone's synchronization grant", Positionals: positionals(0, 0), Store: StoreAllowed},
 			{Name: CommandStatus, Path: []string{"status"}, Usage: "engram status", Summary: "Show working draft and initial candidate status", Positionals: positionals(0, 0), Store: StoreAllowed},
 			{Name: CommandDiff, Path: []string{"diff"}, Usage: "engram diff [REV-A [REV-B]] [--staged|--cached] [--stat|--name-only]\nengram diff --since REV [--stat|--name-only]", Summary: "Show changes between store states", Positionals: positionals(0, 2, "REV-A", "REV-B"), Options: []OptionSpec{flag("staged", "--staged", "--cached"), value("since", "REV", "--since"), flag("stat", "--stat"), flag("name-only", "--name-only")}, Store: StoreAllowed, Validate: validateDiff},
 			{Name: CommandLog, Path: []string{"log"}, Usage: "engram log [-n COUNT] [--oneline]", Summary: "Show accepted store history", Positionals: positionals(0, 0), Options: []OptionSpec{value("count", "COUNT", "-n"), flag("oneline", "--oneline")}, Store: StoreAllowed, Validate: validateLog},
@@ -175,14 +183,15 @@ func DefaultModel() *Model {
 			{Name: CommandSchemaList, Path: []string{"schema", "list"}, Usage: "engram schema list [--at PATH]", Summary: "List schemas visible at a content path", Positionals: positionals(0, 0), Options: []OptionSpec{value("at", "PATH", "--at")}, Store: StoreAllowed},
 			{Name: CommandSchemaShow, Path: []string{"schema", "show"}, Usage: "engram schema show TYPE_REF [--at PATH]", Summary: "Show one resolved local schema", Positionals: positionals(1, 1, "TYPE_REF"), Options: []OptionSpec{value("at", "PATH", "--at")}, Store: StoreAllowed},
 			{Name: CommandSchemaCopy, Path: []string{"schema", "copy"}, Usage: "engram schema copy TYPE_REF [--to SCOPE] [--dry-run]", Summary: "Copy one bundled schema into a store", Positionals: positionals(1, 1, "TYPE_REF"), Options: []OptionSpec{value("to", "SCOPE", "--to"), dryRun}, Store: StoreAllowed},
-			{Name: CommandCommit, Path: []string{"commit"}, Usage: "engram commit -m MESSAGE [--dry-run]\nengram commit --dry-run", Summary: "Prepare, validate, and accept the initial candidate", Positionals: positionals(0, 0), Options: []OptionSpec{message, dryRun}, Store: StoreAllowed, Validate: validateCommit},
+			{Name: CommandCommit, Path: []string{"commit"}, Usage: "engram commit -m MESSAGE [--sync|--no-sync]\nengram commit --dry-run [-m MESSAGE]", Summary: "Prepare, validate, and accept the initial candidate", Positionals: positionals(0, 0), Options: []OptionSpec{message, dryRun, flag("sync", "--sync"), flag("no-sync", "--no-sync")}, Store: StoreAllowed, Validate: validateCommit},
 			{Name: CommandRevert, Path: []string{"revert"}, Usage: "engram revert COMMIT [-m MESSAGE] [--dry-run]", Summary: "Revert an accepted commit through a new transaction", Positionals: positionals(1, 1, "COMMIT"), Options: []OptionSpec{message, dryRun}, Store: StoreAllowed, Validate: validateOptionalMessage},
 			{Name: CommandHooksList, Path: []string{"hooks", "list"}, Usage: "engram hooks list [--state accepted|working|staged]", Summary: "List hooks and their local trust state", Positionals: positionals(0, 0), Options: []OptionSpec{state}, Store: StoreAllowed},
 			{Name: CommandHooksTrust, Path: []string{"hooks", "trust"}, Usage: "engram hooks trust [--state accepted|working|staged]", Summary: "Trust one complete selected hook set", Positionals: positionals(0, 0), Options: []OptionSpec{state}, Store: StoreAllowed},
 			{Name: CommandHooksRevoke, Path: []string{"hooks", "revoke"}, Usage: "engram hooks revoke [HOOK...]", Summary: "Revoke hook trust grants", Positionals: positionals(0, -1, "HOOK"), Store: StoreAllowed},
 			{Name: CommandDoctor, Path: []string{"doctor"}, Usage: "engram doctor [PATH] [--check-history] [--recover] [--format text|json]", Summary: "Diagnose integration and recovery state", Positionals: positionals(0, 1, "PATH"), Options: []OptionSpec{flag("check-history", "--check-history"), flag("recover", "--recover")}, Store: StoreConditional, Validate: validateDoctor},
-			{Name: CommandPull, Path: []string{"pull"}, Usage: "engram pull [REMOTE [BRANCH]]\nengram pull --continue\nengram pull --abort", Summary: "Synchronize accepted history from a remote", Positionals: positionals(0, 2, "REMOTE", "BRANCH"), Options: []OptionSpec{flag("continue", "--continue"), flag("abort", "--abort")}, Store: StoreAllowed, Validate: validatePull},
+			{Name: CommandPull, Path: []string{"pull"}, Usage: "engram pull [REMOTE [BRANCH]] [--if-stale DURATION]\nengram pull --continue\nengram pull --abort", Summary: "Synchronize accepted history from a remote", Positionals: positionals(0, 2, "REMOTE", "BRANCH"), Options: []OptionSpec{flag("continue", "--continue"), flag("abort", "--abort"), value("if-stale", "DURATION", "--if-stale")}, Store: StoreAllowed, Validate: validatePull},
 			{Name: CommandPush, Path: []string{"push"}, Usage: "engram push [REMOTE [BRANCH]]", Summary: "Publish accepted history to a remote", Positionals: positionals(0, 2, "REMOTE", "BRANCH"), Store: StoreAllowed},
+			{Name: CommandSync, Path: []string{"sync"}, Usage: "engram sync [REMOTE [BRANCH]] [--max-attempts N] [--keep-replay] [--lock-timeout DURATION]", Summary: "Integrate remote history and publish local history", Positionals: positionals(0, 2, "REMOTE", "BRANCH"), Options: []OptionSpec{maxAttempts, flag("keep-replay", "--keep-replay"), value("lock-timeout", "DURATION", "--lock-timeout")}, Store: StoreAllowed, Validate: validateSync},
 			{Name: CommandVersion, Path: []string{"version"}, Usage: "engram version [--format text|json]", Summary: "Show CLI and specification compatibility", Positionals: positionals(0, 0), Store: StoreForbidden},
 		},
 	}

@@ -27,7 +27,7 @@ func TestCommitCommandAcceptsCandidateAndReportsClosedResult(t *testing.T) {
 	envelope := runAcceptanceJSON(t, root, "commit", "-m", "Accept update", "--format", "json")
 	assertEnvelope(t, envelope, "commit", cli.OutcomeOK, 0)
 	result := decodeObject(t, envelope.Result)
-	assertExactKeys(t, result, "dry_run", "created", "commit", "changes", "validation")
+	assertExactKeys(t, result, "dry_run", "created", "commit", "changes", "validation", "sync")
 	if result["dry_run"] != false || result["created"] != true || result["commit"] == nil {
 		t.Fatalf("commit result = %#v", result)
 	}
@@ -65,7 +65,7 @@ func TestCommitDryRunNeedsNoGuardMessageOrMutation(t *testing.T) {
 	envelope := runAcceptanceJSON(t, root, "commit", "--dry-run", "--format", "json")
 	assertEnvelope(t, envelope, "commit", cli.OutcomeOK, 0)
 	result := decodeObject(t, envelope.Result)
-	assertExactKeys(t, result, "dry_run", "created", "commit", "changes", "validation")
+	assertExactKeys(t, result, "dry_run", "created", "commit", "changes", "validation", "sync")
 	if result["dry_run"] != true || result["created"] != false || result["commit"] != nil || result["validation"] == nil {
 		t.Fatalf("dry-run = %#v", result)
 	}
@@ -219,7 +219,7 @@ func TestCommitIndeterminateValidationUsesStatusThreeAndCommandShape(t *testing.
 	}
 	assertEnvelope(t, envelope, "commit", cli.OutcomeIndeterminate, 3)
 	result := decodeObject(t, envelope.Result)
-	assertExactKeys(t, result, "dry_run", "created", "commit", "changes", "validation")
+	assertExactKeys(t, result, "dry_run", "created", "commit", "changes", "validation", "sync")
 	if result["validation"].(map[string]any)["findings"] == nil {
 		t.Fatalf("validation findings = %#v", result["validation"])
 	}

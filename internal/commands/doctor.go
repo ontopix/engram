@@ -29,6 +29,11 @@ func RegisterDoctor(app *cli.App) {
 // and synchronization engines. Doctor invokes recovery only after recognizing
 // CLI state and proving every participating owner dead.
 func RegisterDoctorWithRecovery(app *cli.App, recovery doctor.RecoveryAdapter) {
+	RegisterDoctorWith(app, recovery, nil)
+}
+
+// RegisterDoctorWith also reports the clone's synchronization grant.
+func RegisterDoctorWith(app *cli.App, recovery doctor.RecoveryAdapter, grants doctor.SyncGrantInspector) {
 	if app == nil {
 		return
 	}
@@ -36,11 +41,11 @@ func RegisterDoctorWithRecovery(app *cli.App, recovery doctor.RecoveryAdapter) {
 		app.Handlers = make(map[cli.CommandName]cli.Handler)
 	}
 	app.Handlers[cli.CommandDoctor] = cli.HandlerFunc(func(ctx context.Context, invocation *cli.Invocation) cli.Result {
-		return runDoctor(ctx, invocation, recovery)
+		return runDoctor(ctx, invocation, recovery, grants)
 	})
 }
 
-func runDoctor(ctx context.Context, invocation *cli.Invocation, recovery doctor.RecoveryAdapter) cli.Result {
+func runDoctor(ctx context.Context, invocation *cli.Invocation, recovery doctor.RecoveryAdapter, grants doctor.SyncGrantInspector) cli.Result {
 	if invocation == nil || len(invocation.Arguments) > 1 {
 		return commandError(cli.ErrorInternal, "doctor invocation has invalid arguments")
 	}
@@ -61,6 +66,7 @@ func runDoctor(ctx context.Context, invocation *cli.Invocation, recovery doctor.
 		Recover:      invocation.Options.Has("recover"),
 		CheckHistory: invocation.Options.Has("check-history"),
 		Recovery:     recovery,
+		SyncGrants:   grants,
 	})
 	if err != nil {
 		return doctorFailure(err, "inspect managed integration")

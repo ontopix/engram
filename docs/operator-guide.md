@@ -132,8 +132,9 @@ require a complete root-to-tip audit. A command-line
 without editing it.
 
 Repeating setup verifies and reuses an exact existing clone without fetching.
-Use `engram pull` explicitly inside a selected store when synchronization is
-authorized. Removing a declaration removes only its `MEMORY.md` attachment;
+Use `engram pull` or `engram sync` explicitly inside a selected store when
+synchronization is authorized, or grant the clone automatic synchronization
+as described under [Synchronization](#synchronization). Removing a declaration removes only its `MEMORY.md` attachment;
 the ignored repository remains available for inspection or later reuse.
 
 Use `engram config attachment remove NAME` to remove a declaration. This
@@ -266,9 +267,10 @@ needs a new authorization before the next run.
 
 ## Synchronization
 
-Only `clone`, `pull`, and `push` initiate repository network access. Pull
-fetches one configured remote branch into private workflow state and either
-fast-forwards or replays local linear changesets through managed acceptance.
+Only `clone`, `pull`, `push`, and `sync` initiate repository network access,
+plus `commit` when synchronization was requested or granted. Pull fetches one
+configured remote branch into private workflow state and either fast-forwards
+or replays local linear changesets through managed acceptance.
 
 ```sh
 engram pull
@@ -280,6 +282,50 @@ engram push
 
 Push performs a conditional fast-forward update. A rejected or indeterminate
 publication is never force-retried automatically; inspect the remote afresh.
+
+### Keeping clones in sync
+
+When several agents share one store through one remote, each from its own
+clone, `engram sync` does pull and push in one step and repeats them while
+another clone is publishing at the same time:
+
+```sh
+engram sync                      # integrate the remote, then publish
+engram sync --max-attempts 5     # allow more attempts on a busy remote
+engram commit -m "..." --sync    # commit, then synchronize once
+```
+
+To make every commit in one clone synchronize, grant it once:
+
+```sh
+engram config sync grant         # the branch's upstream; or: grant REMOTE BRANCH
+engram config sync show          # check that the grant still applies
+engram commit -m "..."           # synchronizes; --no-sync skips it once
+engram config sync revoke
+```
+
+The grant is stored in your user configuration directory, beside hook trust,
+never in the store or its Git configuration, so cloning a store never enables
+synchronization. It applies to one checkout and one exact remote URL and
+branch. If the remote is reconfigured, synchronization stops with
+`destination-changed` until you grant it again. A remote with a separate
+`pushurl` cannot be granted.
+
+Synchronization never forces and never guesses. When both sides changed the
+same record, it stops before publishing, restores the clone exactly as it was,
+and reports the paths, both commits, and the commands to continue. Exit status
+is `1` for a conflict or rejection, `2` for a network, lock, or retry failure,
+and `3` when a push outcome is unknown; with `--format json`, branch on
+`result.state`, `result.stop.cause`, and `error.reason`. Run
+`engram sync --keep-replay` to resolve a conflict at once with `engram add` and
+`engram pull --continue` instead.
+
+Engram commands that change a clone wait for each other through one lock per
+clone, for up to 30 seconds. A busy clone fails with `error.reason`
+`lock-busy`, naming the process that holds it; `engram doctor` reports the
+holder and the grant. Agents that mostly read can run
+`engram pull --if-stale 15m` at the start of a session to pull only when the
+clone was not integrated recently.
 
 ### HTTPS with a token
 
@@ -296,7 +342,11 @@ ENGRAM_HTTPS_TOKEN_ENV=MEMORY_TOKEN engram clone https://github.com/owner/memory
 cd ~/memory
 ENGRAM_HTTPS_TOKEN_ENV=MEMORY_TOKEN engram pull
 ENGRAM_HTTPS_TOKEN_ENV=MEMORY_TOKEN engram push
+ENGRAM_HTTPS_TOKEN_ENV=MEMORY_TOKEN engram sync
 ```
+
+A synchronization grant does not include the token: `commit` synchronizes
+over HTTPS only when the token variable is also set for that invocation.
 
 `ENGRAM_HTTPS_USERNAME` overrides the default username `x-access-token`. The
 token is offered only to the remote's exact host, never follows a redirect,

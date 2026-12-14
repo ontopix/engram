@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -374,6 +375,12 @@ func validateCommit(invocation *Invocation) *ProtocolError {
 	if !hasMessage && !invocation.Options.Has("dry-run") {
 		return usageError("commit requires -m MESSAGE unless --dry-run is used")
 	}
+	if invocation.Options.Has("sync") && invocation.Options.Has("no-sync") {
+		return usageError("--sync and --no-sync are mutually exclusive")
+	}
+	if invocation.Options.Has("dry-run") && (invocation.Options.Has("sync") || invocation.Options.Has("no-sync")) {
+		return usageError("--dry-run never synchronizes and cannot be combined with --sync or --no-sync")
+	}
 	if hasMessage {
 		return validateMessage(message)
 	}
@@ -410,6 +417,63 @@ func validatePull(invocation *Invocation) *ProtocolError {
 	}
 	if (continueReplay || abortReplay) && len(invocation.Arguments) != 0 {
 		return usageError("replay control cannot be combined with REMOTE or BRANCH")
+	}
+	if value, ok := invocation.Options.One("if-stale"); ok {
+		if continueReplay || abortReplay {
+			return usageError("--if-stale cannot be combined with replay control")
+		}
+		if _, err := ParseDurationOption("--if-stale", value, MaxStaleness); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// MaxStaleness bounds pull --if-stale.
+const MaxStaleness = 7 * 24 * time.Hour
+
+// MaxLockTimeout bounds sync --lock-timeout.
+const MaxLockTimeout = 10 * time.Minute
+
+// MaxSyncAttempts bounds --max-attempts.
+const MaxSyncAttempts = 10
+
+// ParseDurationOption parses a non-negative Go duration such as 30s or 5m,
+// at most maximum.
+func ParseDurationOption(name, value string, maximum time.Duration) (time.Duration, *ProtocolError) {
+	parsed, err := time.ParseDuration(value)
+	if err != nil || parsed < 0 || parsed > maximum {
+		return 0, usageError("%s takes a duration such as 30s or 5m, at most %s", name, maximum)
+	}
+	return parsed, nil
+}
+
+// ParseAttempts parses --max-attempts.
+func ParseAttempts(value string) (int, *ProtocolError) {
+	parsed, err := strconv.Atoi(value)
+	if err != nil || parsed < 1 || parsed > MaxSyncAttempts || strconv.Itoa(parsed) != value {
+		return 0, usageError("--max-attempts takes an integer from 1 to %d", MaxSyncAttempts)
+	}
+	return parsed, nil
+}
+
+func validateSyncAttempts(invocation *Invocation) *ProtocolError {
+	if value, ok := invocation.Options.One("max-attempts"); ok {
+		if _, err := ParseAttempts(value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateSync(invocation *Invocation) *ProtocolError {
+	if err := validateSyncAttempts(invocation); err != nil {
+		return err
+	}
+	if value, ok := invocation.Options.One("lock-timeout"); ok {
+		if _, err := ParseDurationOption("--lock-timeout", value, MaxLockTimeout); err != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -53,6 +53,9 @@ const (
 type ProtocolError struct {
 	Kind    ErrorKind `json:"kind"`
 	Message string    `json:"message"`
+	// Reason optionally refines Kind with a closed, command-specific value.
+	// It is omitted when a command defines none for the failure.
+	Reason string `json:"reason,omitempty"`
 }
 
 // MutationResult is the closed result carried by an error after an operation

@@ -115,6 +115,9 @@ type Options struct {
 	Recover      bool
 	CheckHistory bool
 	Recovery     RecoveryAdapter
+	// SyncGrants reports the clone's synchronization grant; nil leaves the
+	// grant uninspected.
+	SyncGrants SyncGrantInspector
 }
 
 type ErrorKind string
@@ -214,6 +217,8 @@ var requiredNames = [...]string{
 	"acquisition.state",
 	"recovery.state",
 	"replay.state",
+	"sync.grant",
+	"sync.lock",
 	"presentation.sparse",
 	"presentation.transforms",
 	"presentation.roundtrip",

@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
+	"github.com/ontopix/engram/internal/changeset"
 	"github.com/ontopix/engram/internal/checker"
 	"github.com/ontopix/engram/internal/cli"
 	"github.com/ontopix/engram/internal/hookexec"
@@ -14,6 +16,7 @@ import (
 	"github.com/ontopix/engram/internal/managedread"
 	"github.com/ontopix/engram/internal/managedwrite"
 	"github.com/ontopix/engram/internal/pullflow"
+	"github.com/ontopix/engram/internal/syncstate"
 )
 
 // RegisterPull installs pull and synchronization-aware guards. It is safe to
@@ -182,7 +185,23 @@ func runPull(ctx context.Context, invocation *cli.Invocation, puller *pullflow.P
 		if len(invocation.Arguments) == 2 {
 			branch = invocation.Arguments[1]
 		}
+		if value, ok := invocation.Options.One("if-stale"); ok {
+			maximum, protocolErr := cli.ParseDurationOption("--if-stale", value, cli.MaxStaleness)
+			if protocolErr != nil {
+				return cli.Result{Outcome: cli.OutcomeError, Error: protocolErr}
+			}
+			fresh, err := freshPull(ctx, store, remote, branch, maximum)
+			if err != nil {
+				return pullFailure(err)
+			}
+			if fresh != nil {
+				return pullOutcome(fresh)
+			}
+		}
 		result, err = puller.Pull(ctx, store, remote, branch)
+		if err == nil && result != nil {
+			recordPullObservation(store, result)
+		}
 	}
 	if err != nil {
 		return pullFailure(err)
@@ -190,13 +209,17 @@ func runPull(ctx context.Context, invocation *cli.Invocation, puller *pullflow.P
 	if result == nil {
 		return commandError(cli.ErrorInternal, "pull returned no result")
 	}
+	return pullOutcome(result)
+}
+
+func pullOutcome(result *pullflow.Result) cli.Result {
 	if result.Validation.Status == checker.StatusIndeterminate || result.CandidateValidation != nil && result.CandidateValidation.Status == checker.StatusIndeterminate {
 		return cli.Result{Outcome: cli.OutcomeIndeterminate, Value: result}
 	}
 	switch result.State {
 	case pullflow.Conflict, pullflow.Rejected:
 		return cli.Result{Outcome: cli.OutcomeIssues, Value: result}
-	case pullflow.UpToDate, pullflow.FastForwarded, pullflow.Replayed, pullflow.Aborted:
+	case pullflow.UpToDate, pullflow.FastForwarded, pullflow.Replayed, pullflow.Aborted, pullflow.Fresh:
 		return cli.Result{Outcome: cli.OutcomeOK, Value: result}
 	default:
 		return commandError(cli.ErrorInternal, fmt.Sprintf("pull returned unknown state %q", result.State))
@@ -247,4 +270,73 @@ func pullFailure(err error) cli.Result {
 		result.Value = protocol
 	}
 	return result
+}
+
+// freshPull returns a complete fresh result when the current branch already
+// contains the remote tip this clone integrated within maximum, and nil when
+// an ordinary pull must run. It never contacts the remote. An active replay,
+// pending recovery, or a draft that is not clean always falls through to the
+// ordinary pull, which reports it. The integration record is shared by every
+// worktree of the repository, so freshness also requires the integrated tip
+// in this branch's own audited accepted lineage.
+func freshPull(ctx context.Context, store *managedread.Store, remote, branch string, maximum time.Duration) (*pullflow.Result, error) {
+	name, remoteRef, url, err := pullflow.Destination(ctx, store, remote, branch)
+	if err != nil {
+		return nil, err
+	}
+	repository := store.Repository()
+	if pullflow.RequireIdle(repository) != nil || repository.Head == nil {
+		return nil, nil
+	}
+	observation, err := syncstate.Load(repository.CommonGitDir, syncstate.Key{URL: url, RemoteRef: remoteRef})
+	if err != nil || observation == nil || observation.IntegratedAt == nil || observation.IntegratedTip == nil {
+		return nil, nil
+	}
+	integratedAt, err := time.Parse(time.RFC3339Nano, *observation.IntegratedAt)
+	if err != nil || time.Since(integratedAt) > maximum || time.Since(integratedAt) < 0 {
+		return nil, nil
+	}
+	status, err := store.Status(ctx)
+	if err != nil || len(status.Staged) != 0 || len(status.Unstaged) != 0 {
+		return nil, nil
+	}
+	audit, err := store.AuditAccepted(ctx)
+	if err != nil || audit.Raw == nil || audit.Validation.Status != checker.StatusComplete || audit.Validation.HasErrors() {
+		return nil, nil
+	}
+	if !lineageContains(audit, *observation.IntegratedTip) {
+		return nil, nil
+	}
+	state := managedread.GitState{Ref: cloneStringForCommand(&repository.HeadRef), Commit: cloneStringForCommand(&audit.Tip)}
+	return &pullflow.Result{
+		State: pullflow.Fresh, Remote: name, RemoteRef: remoteRef, Before: state, After: state,
+		Conflicts: []string{}, Changes: []changeset.Change{}, Validation: audit.Validation, Audits: audit.Audits,
+	}, nil
+}
+
+// lineageContains reports whether commit is in the audited linear accepted
+// lineage, which is exactly the set of commits the tip contains.
+func lineageContains(audit *managedread.AcceptedAudit, commit string) bool {
+	for _, audited := range audit.Raw.Commits {
+		if audited.ID.String() == commit {
+			return true
+		}
+	}
+	return false
+}
+
+// recordPullObservation keeps the advisory observation that status and
+// pull --if-stale read. A completed integration records the remote tip as
+// integrated; any other outcome records only what was observed.
+func recordPullObservation(store *managedread.Store, result *pullflow.Result) {
+	if result.URL == "" || result.RemoteTip == "" {
+		return
+	}
+	repository := store.Repository()
+	tip := result.RemoteTip
+	integrated := result.State == pullflow.UpToDate || result.State == pullflow.FastForwarded || result.State == pullflow.Replayed
+	_ = syncstate.Record(repository.CommonGitDir, syncstate.Update{
+		Key:    syncstate.Key{URL: result.URL, RemoteRef: result.RemoteRef},
+		Remote: result.Remote, Branch: repository.HeadRef, Tip: &tip, Integrated: integrated,
+	})
 }

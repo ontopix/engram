@@ -90,6 +90,8 @@ type commitCommandResult struct {
 	Commit     *string            `json:"commit"`
 	Changes    []changeset.Change `json:"changes"`
 	Validation *checker.Result    `json:"validation"`
+	// Sync reports synchronization after this commit, or nil when none ran.
+	Sync *commitSyncResult `json:"sync"`
 }
 
 type revertCommandResult struct {

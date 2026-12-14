@@ -63,7 +63,7 @@ func Inspect(ctx context.Context, target string, options Options) (Result, error
 	if options.CheckHistory {
 		scope = ValidationHistory
 	}
-	first, err := inspectOnce(ctx, absolute, options.Recover, scope)
+	first, err := inspectOnce(ctx, absolute, options.Recover, scope, options.SyncGrants)
 	if err != nil {
 		return Result{}, err
 	}
@@ -116,7 +116,7 @@ func Inspect(ctx context.Context, target string, options Options) (Result, error
 	if err := ctx.Err(); err != nil {
 		return Result{}, failMutation(FailureCancelled, "recheck recovered target", err, adapterMutation)
 	}
-	after, err := inspectOnce(ctx, absolute, true, scope)
+	after, err := inspectOnce(ctx, absolute, true, scope, options.SyncGrants)
 	if err != nil {
 		// A successful acquisition/init cleanup is allowed to leave no store.
 		lifecycleCleanup := request.Binding.Controller == RecoveryInitialization || request.Binding.Controller == RecoveryAcquisition
@@ -151,7 +151,7 @@ func recoveryFailure(operation string, err error, mutation Mutation, fallback Er
 	return failMutation(kind, operation, err, mutation)
 }
 
-func inspectOnce(ctx context.Context, target string, requested bool, scope ValidationScope) (inspection, error) {
+func inspectOnce(ctx context.Context, target string, requested bool, scope ValidationScope, grants SyncGrantInspector) (inspection, error) {
 	current := inspection{
 		target: target,
 		scope:  scope,
@@ -202,6 +202,7 @@ func inspectOnce(ctx context.Context, target string, requested bool, scope Valid
 	lifecycle := inspectLifecycleStates(&current)
 	recovery := inspectRecoveryState(ctx, &current)
 	inspectReplayState(&current)
+	inspectSync(ctx, &current, grants)
 	inspectPresentation(ctx, &current)
 	inspectCacheExclusion(&current)
 	appendHeuristics(&current)
