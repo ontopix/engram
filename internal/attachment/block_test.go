@@ -28,6 +28,10 @@ func TestAttachDetachPreserveSurroundingBytes(t *testing.T) {
 	if err := os.WriteFile(memoryFile, []byte("before\n\nafter\n"), 0o640); err != nil {
 		t.Fatal(err)
 	}
+	// Set the initial mode explicitly even when the caller uses umask 077.
+	if err := os.Chmod(memoryFile, 0o640); err != nil {
+		t.Fatal(err)
+	}
 
 	attached, err := Attach(project, memoryFile, second)
 	if err != nil || !attached.Changed {

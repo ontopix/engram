@@ -49,6 +49,10 @@ func TestConfigCommandsPreserveUnrelatedComments(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(project, ConfigFileName), original, 0o640); err != nil {
 		t.Fatal(err)
 	}
+	// Set the initial mode explicitly even when the caller uses umask 077.
+	if err := os.Chmod(filepath.Join(project, ConfigFileName), 0o640); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := AddConfigAttachment(project, "project", "git@github.com:ontopix/project.git"); err != nil {
 		t.Fatal(err)
 	}
