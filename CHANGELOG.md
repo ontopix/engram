@@ -2,6 +2,11 @@
 
 ## Unreleased — 2026-12-15
 
+- Scoped encryption now reuses a sealed verification checkpoint, checks
+  history with bounded snapshot memory and sends incremental directory
+  changes. Earlier full snapshots remain readable. Upgrade all readers
+  before using the incremental format.
+
 - The experimental `1.0.0-rc.13` CLI adds [scoped encryption](docs/scoped-encryption.md)
   for synthetic trials. It supports environment identities, backups,
   signed publications, full clones, subtree exports and explicit sync.

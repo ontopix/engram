@@ -37,11 +37,14 @@ travels together. A change to `notes/one.md` does not create an individual
 1. The root keys receive a Git bundle covering the entire accepted
    history on first publication and a verified increment on each advance.
    The bundle contains the original objects, paths, authors and messages.
-2. Each additional scope receives a separate encrypted snapshot of its
-   own regular files. Deeper scopes with additional keys have their own
-   snapshots. Keys inherited from above also open those snapshots. A
-   subtree export joins the authorized pieces and removes the requested
-   directory prefix. It contains no Git database.
+2. Each additional scope starts with a separate encrypted snapshot of
+   its own regular files. Further publications include only new and
+   changed files and the paths of deletions, bound to the exact previous
+   snapshot. A change outside the scope sends a small encrypted reference
+   with no file bytes. A new ancestor scope also gets a complete starting
+   view of each descendant it can now read. A subtree export combines the
+   historical pieces and strips the directory prefix. It contains no Git
+   database.
 3. Each box gets a fresh hybrid age data identity. Its private key and the
    earlier data keys for the same continuous scope are wrapped together
    for the effective public keys. An admission therefore can unlock old
@@ -181,6 +184,31 @@ uses new data keys. A removed key retains access to any earlier publication
 for which it received material. An old agent may have an in-flight packet
 for the earlier set. Coordinate writers before removing a key.
 
+## Incremental verification and upgrades
+
+Upgrade every participant before publishing increments to a shared
+directory. This experimental reader still accepts earlier full directory
+snapshots. Older builds cannot reconstruct the new encrypted changes or
+read homes containing the new checkpoint. Preserve a verified offline
+copy and each environment's own home during an upgrade.
+
+On a first clone, Engram validates every inner commit. It keeps adjacent
+snapshots for transition checks and stores each reachable Git object once
+in the verified inventory. The private home stores a sealed checkpoint
+with the signed publication, validation rules, operation IDs, inventory
+digest and commitments to the authorized key histories. Observing a new
+remote commit alone never advances this proof.
+
+For subsequent operations, the controller still authenticates the outer
+chain, current membership and key history. It reads and hashes the local
+objects again. With an exact match it can skip opening the old data
+packages and check just the new transitions, including the boundary with
+the previous snapshot. A missing proof, changed rules or an incompatible
+inventory requires a cold verification. Inconsistent local bytes block
+integration or publication. A historical export can require an earlier
+starting point. Ordinary local commits can validate history without
+access to an unlock key.
+
 ## Recovery and limits
 
 - `encrypted public` writes the same public bytes again. `encrypted backup`
@@ -216,14 +244,18 @@ for the earlier set. Coordinate writers before removing a key.
   outer objects and 96 MiB of framed content. There are at most 256 scopes
   per publication, 256 identities per effective set, 2 MiB per encrypted
   keyring and 64 MiB per data box.
-- The inner audit allows 16 MiB per object and 128 MiB of expanded
-  history, including repeated reads of unchanged attachments across
-  commits. An unchanged 5 MiB attachment alone costs 130 MiB across 26
-  snapshots. Even a small increment can therefore exceed the limit.
-  Additional directory scopes also send their full projected files with
-  each publication. Measure both costs on an isolated copy before a trial.
-  Test a fresh clone and one more publication with the projected workload.
-  A successful initial push alone does not establish capacity for ongoing use.
+- Inner limits include 16 MiB per object, 128 MiB for unique objects and
+  128 MiB plus 100,000 reads as separate ceilings on a single snapshot.
+  An unchanged attachment occupies one inventory entry across commits.
+  Referencing it twice in one tree still costs twice its size in that
+  snapshot. A range is bounded to five minutes. The closure admits at
+  most 16,384 commits and 65,536 objects. Checkout has its own bounds
+  of 32,768 filesystem entries and 512 MiB of reserved disk. Any earlier
+  limit can stop an operation.
+- One outer publication can cover many inner commits. The transport
+  still reads the outer history, and keyrings grow with the number of
+  publications. Run the [scale rehearsal](../tools/scoped/README.md)
+  before choosing a publication frequency or planning a larger trial.
 - The local CLI vetoes ordinary publication of marked and keyed histories.
   Direct Git, other tools and older clients do not enforce this veto. Keep
   plaintext checkouts isolated from general Git publishing credentials.
