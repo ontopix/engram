@@ -66,6 +66,9 @@ func (s *session) run(ctx context.Context) (Result, error) {
 	var expected gitraw.OID
 	for retry := 0; ; retry++ {
 		before, err := s.accepted(ctx, false)
+		if s.state.Pending != nil && (err != nil || before != expected || !s.liveFlight()) {
+			return Result{}, ErrPending
+		}
 		if err != nil {
 			return Result{}, err
 		}
@@ -86,9 +89,27 @@ func (s *session) run(ctx context.Context) (Result, error) {
 	}
 }
 
+const maxSyncRetries = 5
+
+// The in-memory receipt is set only after the durable prepare succeeded,
+// a CAS was actually attempted and the sender closed. Never infer any of
+// these from a checkpoint left behind by a previous invocation.
+func (s *session) liveFlight() bool {
+	f := s.state.Pending
+	return f != nil && s.retryFlight != nil && *f == *s.retryFlight && f.Parent != "" &&
+		s.state.Pin == f.Parent && s.retryTip.Valid() && f.Inner == s.retryTip.String()
+}
+
 func (s *session) canRetry(err error, retry int) bool {
-	return s.req.Action == "encrypted.sync" && retry < 2 && errors.Is(err, outergit.ErrMoved) &&
-		s.state.Pending == nil && s.state.Install == nil && s.state.Replay == nil && s.retryTip.Valid()
+	if s.req.Action != "encrypted.sync" || retry >= maxSyncRetries || !s.retryTip.Valid() ||
+		s.state.Install != nil || s.state.Replay != nil {
+		return false
+	}
+	if s.state.Pending != nil {
+		// The next pass may only observe until it proves the outcome.
+		return errors.Is(err, ErrPending) && s.liveFlight()
+	}
+	return errors.Is(err, outergit.ErrMoved)
 }
 
 func sameKeys(a, b *image) bool {
@@ -106,7 +127,7 @@ func sameKeys(a, b *image) bool {
 }
 
 func backoff(ctx context.Context, retry int) error {
-	window := time.Second << retry
+	window := 500 * time.Millisecond << min(retry, 3)
 	timer := time.NewTimer(window/4 + rand.N(window))
 	defer timer.Stop()
 	select {
@@ -120,13 +141,28 @@ func backoff(ctx context.Context, retry int) error {
 func (s *session) exchange(ctx context.Context, before gitraw.OID, retrying bool) (Result, error) {
 	req := s.req
 	if err := s.connect(ctx, false); err != nil {
+		if s.state.Pending != nil {
+			return Result{}, ErrPending
+		}
 		return Result{}, err
 	}
 	h, err := s.observe(ctx, s.state.Pin)
-	if err != nil {
+	if s.state.Pending != nil {
+		if err != nil || !retrying || !s.liveFlight() || ctx.Err() != nil {
+			return Result{}, ErrPending
+		}
+		confirmed, err := s.settle(h)
+		if err != nil {
+			return Result{}, err
+		}
+		if confirmed {
+			return s.status("published"), nil
+		}
+		// A different direct child won. Use this same authenticated
+		// observation for the full inner audit and ordinary integration.
+	} else if err != nil {
 		return Result{}, err
-	}
-	if retrying && h.last().id == s.state.Pin {
+	} else if retrying && h.last().id == s.state.Pin {
 		return Result{}, ErrConflict
 	}
 	if err = s.pin(h.last()); err != nil {
@@ -264,9 +300,6 @@ func (s *session) publish(ctx context.Context, h history, received *bundle.Verif
 			return Result{}, ErrTrust
 		}
 		s.retryTip = tip
-		if err = s.client.CheckScoped(ctx, s.base); err != nil {
-			return Result{}, err
-		}
 	}
 	var v *bundle.Verified
 	if initial {
@@ -280,6 +313,11 @@ func (s *session) publish(ctx context.Context, h history, received *bundle.Verif
 	view, err := materialize(ctx, v)
 	if err != nil {
 		return Result{}, err
+	}
+	// A key change requires its own reviewed base. Never carry it over
+	// to a competing parent's tree or reconcile it automatically.
+	if !initial && !sameKeys(s.baseline, view) {
+		s.retryTip = gitraw.OID{}
 	}
 	r, err := h.next(s.binding(), s.member(), view.keys)
 	if err != nil {
@@ -326,6 +364,11 @@ func (s *session) publish(ctx context.Context, h history, received *bundle.Verif
 	}
 	proof, next, err := client.PublishScoped(ctx, s.base, e, prepare)
 	if s.state.Pending != nil && (err != nil || !proof.ExactReadback) {
+		if s.req.Action == "encrypted.sync" && s.retryTip.Valid() && ctx.Err() == nil &&
+			proof.Dispatch == outergit.TransferPossible && proof.Local.Closed && proof.Local.CASAttempted &&
+			proof.Tip == id && proof.Expected == r.Parent && proof.Binding == s.binding() {
+			s.retryFlight = &flight{r.Parent, id, digest, tip.String()}
+		}
 		return Result{}, ErrPending
 	}
 	if err != nil {
@@ -344,6 +387,51 @@ func (s *session) publish(ctx context.Context, h history, received *bundle.Verif
 		return Result{}, ErrPending
 	}
 	return s.status("published"), nil
+}
+
+// settle consumes a fresh verified line anchored at the persisted flight.
+// An unchanged parent, missing link or conflicting identity proves nothing.
+// A different signed direct child proves exclusion on a single CAS view.
+func (s *session) settle(h history) (bool, error) {
+	f := s.state.Pending
+	if f == nil || f.Parent != s.state.Pin || len(h) == 0 {
+		return false, ErrPending
+	}
+	child := 0
+	if f.Parent != "" {
+		i := h.index(f.Parent)
+		if i < 0 || h[i].digest != s.state.Digest {
+			return false, ErrTrust
+		}
+		child = i + 1
+	}
+	if child >= len(h) || h[child].Parent != f.Parent {
+		return false, ErrPending
+	}
+	index := h.index(f.Candidate)
+	if index < 0 {
+		if f.Parent == "" {
+			return false, ErrPending
+		}
+	} else if index != child || h[index].digest != f.Digest || h[index].Author != s.member() {
+		return false, ErrTrust
+	}
+	prev := s.state
+	s.state.Pending = nil
+	s.state.Pin, s.state.Digest = h.last().id, h.last().digest
+	// Only this invocation can still hold the audited outgoing receipt.
+	// An observed successor is not evidence that we installed its contents.
+	if index == len(h)-1 && s.retryFlight != nil && *s.retryFlight == *f && s.candidate != nil {
+		cp := *s.candidate
+		cp.Outer, cp.Digest = f.Candidate, f.Digest
+		s.state.Checked = &cp
+	}
+	if err := s.save(); err != nil {
+		s.state = prev
+		return false, ErrPending
+	}
+	s.retryFlight = nil
+	return index >= 0, nil
 }
 
 // Reconcile only the original signed update; never synthesize an
@@ -367,22 +455,11 @@ func (s *session) recover(ctx context.Context) (Result, error) {
 		return Result{}, ErrPending
 	}
 	if f != nil {
-		index := h.index(f.Candidate)
-		if index < 0 {
-			// The dedicated transport accepts one direct child only. A
-			// different signed child proves exclusion on this single CAS view.
-			i := h.index(f.Parent)
-			if i < 0 || i+1 >= len(h) || h[i+1].Parent != f.Parent {
-				return Result{}, ErrPending
-			}
-		} else if h[index].digest != f.Digest || h[index].Parent != f.Parent || h[index].Author != s.member() {
-			return Result{}, ErrTrust
-		}
-		s.state.Pending = nil
-		if err = s.pin(h.last()); err != nil {
+		confirmed, err := s.settle(h)
+		if err != nil {
 			return Result{}, err
 		}
-		if index < 0 {
+		if !confirmed {
 			return s.status("superseded"), nil
 		}
 		return s.status("confirmed"), nil

@@ -66,6 +66,9 @@ type session struct {
 	previous   *bundle.Verified
 	baseline   *image
 	candidate  *checkedPrefix
+
+	retryFlight    *flight // only the closed sender from this live sync
+	closeTransport func()
 }
 
 func (s *session) member() signer { return signing(public(s.keys.Public)) }
@@ -240,6 +243,11 @@ func private(ctx context.Context, req Request, master []byte) (Result, error) {
 	var pages pageFiles
 	ctx = pages.attach(ctx, scratch)
 	defer pages.close()
+	defer func() {
+		if s.closeTransport != nil {
+			s.closeTransport()
+		}
+	}()
 	res, err := s.run(ctx)
 	if err == nil {
 		s.cacheOuter(ctx)

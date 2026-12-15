@@ -64,8 +64,17 @@ host, local filesystem, system Git and OpenSSH. Git runs from
 `/usr/bin/git` on Linux. SSH runs from `/usr/bin/ssh` with `-F /dev/null`,
 strict host checking against the account's independently provisioned
 `~/.ssh/known_hosts`, batch public-key authentication and no identity
-files, prompts, agent forwarding, proxies or shared control connection.
-Only `LC_ALL=C` and the pinned `SSH_AUTH_SOCK` reach SSH.
+files, prompts, agent forwarding or proxies. Only `LC_ALL=C` and the
+pinned `SSH_AUTH_SOCK` reach the Git service commands.
+
+`Open` disables multiplexing. The CLI uses `OpenOperation` to amortize
+authentication over one invocation and one bound destination. Every
+exchange rechecks the agent and a new 0700 directory under the system
+temporary root. A live control socket must match its original identity.
+No ambient SSH master is used. A local exit request closes the master
+when the invocation ends. The OpenSSH idle timeout is 12 seconds.
+Protect the account during this window. A process with access to the
+socket can use the authenticated connection.
 
 Provide an absolute path to a protected, locally controlled agent socket
 owned by the effective user. The adapter checks file type and identity.
@@ -82,6 +91,13 @@ check repository identity and keep protected evidence outside Git.
   Reject additional refs, incompatible formats, unexpected replies,
   diagnostics including move notices, and unsuccessful process exits.
   Diagnostics are discarded. A late warning can arrive after exposure.
+- For a scoped advance, verify the full write advertisement before
+  calling the controller to record the exact intent. A mismatched
+  nonempty tip ends the connection with an empty command list. Only
+  a clean exit qualifies as a stale parent. On a match, inspect the
+  released pack and issue the single conditional update. A controller
+  may separately reconcile an attempted CAS against a fresh signed
+  observation. The adapter itself never retries an update.
 - Creation requires the manual attestation, a completed empty read
   advertisement and an explicit all-zero `capabilities^{}` write
   advertisement. The latter is checked again on the updating connection.

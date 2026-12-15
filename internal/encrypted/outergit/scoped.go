@@ -88,6 +88,13 @@ type scopedWriter interface {
 	CompareScoped(context.Context, Update, io.Reader, *ScopedBase) (LocalResult, error)
 }
 
+// A readyScopedWriter verifies the exact advertised parent on the updating
+// connection before asking the controller for the pack. release is a single
+// synchronous call. The service must still enforce the conditional update.
+type readyScopedWriter interface {
+	CompareScopedReady(context.Context, Update, *ScopedBase, func(context.Context) (io.Reader, error)) (LocalResult, error)
+}
+
 func (c Client) ObserveScoped(caller context.Context, floor string, have *ScopedBase) (*ScopedBase, error) {
 	ctx, cancel := context.WithTimeout(caller, operationTimeout)
 	defer cancel()

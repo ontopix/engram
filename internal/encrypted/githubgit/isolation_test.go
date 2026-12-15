@@ -157,3 +157,126 @@ func TestNoAmbientRepository(t *testing.T) {
 		t.Fatal("inherited trace")
 	}
 }
+
+func TestControlIsPrivateToOneOperation(t *testing.T) {
+	m, err := newControl()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(m.dir)
+	defer m.close()
+	finish, err := m.begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.begin(); !errors.Is(err, outergit.ErrBlocked) {
+		t.Fatal("concurrent connection", err)
+	}
+	sock, err := net.ListenUnix("unix", &net.UnixAddr{Name: m.path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := finish(); err != nil || m.socket == nil {
+		t.Fatal("no master", err)
+	}
+	finish, err = m.begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = finish(); err != nil {
+		t.Fatal(err)
+	}
+	if os.Rename(m.path, m.path+".old") != nil {
+		t.Fatal("rename")
+	}
+	replacement, err := net.ListenUnix("unix", &net.UnixAddr{Name: m.path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = m.begin(); !errors.Is(err, outergit.ErrChanged) {
+		t.Fatal("replaced socket admitted", err)
+	}
+	replacement.Close()
+	sock.Close()
+	if err = os.Remove(m.path + ".old"); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate OpenSSH removing an expired socket between commands.
+	finish, err = m.begin()
+	if err != nil || m.socket != nil {
+		t.Fatal("missing socket kept", err)
+	}
+	if err = finish(); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Chmod(m.dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = m.begin(); !errors.Is(err, outergit.ErrChanged) {
+		t.Fatal("public directory admitted")
+	}
+	if err = os.Chmod(m.dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	m.close()
+	if _, err = os.Stat(m.dir); !os.IsNotExist(err) {
+		t.Fatal("private directory leaked")
+	}
+	if _, err = m.begin(); !errors.Is(err, outergit.ErrChanged) {
+		t.Fatal("closed master reused")
+	}
+}
+
+func TestOperationChecksAgentAndControlBeforeSSH(t *testing.T) {
+	dir, err := os.MkdirTemp(tempRoot(), "engram-agent-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "agent")
+	sock, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sock.Close()
+	t.Setenv("SSH_AUTH_SOCK", path)
+	var paths []string
+	for range 2 {
+		tr, closeOp, err := OpenOperation(t.Context(), testURL, binding(), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer closeOp()
+		cmd, err := tr.(*transport).command(t.Context(), "upload-pack")
+		if err != nil || cmd.Path != "/usr/bin/ssh" || !slices.Contains(cmd.Args, "-oControlMaster=auto") ||
+			!slices.Contains(cmd.Args, "-oControlPersist=12s") || !slices.Contains(cmd.Args, "-oStrictHostKeyChecking=yes") {
+			t.Fatal("missing SSH constraints", err)
+		}
+		for _, arg := range cmd.Args {
+			if p, ok := strings.CutPrefix(arg, "-oControlPath="); ok {
+				if !filepath.IsAbs(p) || filepath.Dir(filepath.Dir(p)) != tempRoot() {
+					t.Fatal("unsafe master path")
+				}
+				paths = append(paths, p)
+			}
+		}
+	}
+	if len(paths) != 2 || paths[0] == paths[1] {
+		t.Fatal("shared control path")
+	}
+	m, err := newControl()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(m.dir)
+	if err = os.Symlink(path, m.path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = m.begin(); !errors.Is(err, outergit.ErrChanged) {
+		t.Fatal("accepted foreign control path")
+	}
+	m.close()
+	if _, err = os.Lstat(m.path); err != nil {
+		t.Fatal("closed an unowned socket")
+	}
+}

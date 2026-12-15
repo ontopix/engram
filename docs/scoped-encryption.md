@@ -220,13 +220,39 @@ including the boundary with the previous snapshot. A missing proof,
 changed rules or incompatible inventory requires cold verification.
 Inconsistent local bytes block integration or publication.
 
-Only `encrypted sync` can restart automatically when a live reference
-changes **before** dispatch. At most two additional attempts use
-randomized, increasing delays outside the checkout lock. Each restart
-requires the same clean local head and a newly authenticated descendant.
-A retained replay, pending transfer or installation stops automatic
-retries. A newer policy still requires a full access check.
-The caller must reconcile an ambiguous handoff explicitly.
+During one CLI command, successive GitHub queries can reuse a private
+SSH connection. Each Git service session still checks the exact branch.
+On an established branch the writer checks the parent in the updating
+session before it records the handoff or releases the encrypted pack.
+The server must enforce the same condition when applying the update.
+
+Only `encrypted sync` can restart automatically. It allows up to five
+additional passes with randomized delays outside the checkout lock.
+All passes require the same clean local head and fresh remote evidence.
+
+- If another writer has already advanced the branch before handoff, the
+  client can observe the newer branch without recording a pending transfer.
+- If an ordinary data update was attempted and its sender closed within
+  this command, the client can check the original candidate on a fresh
+  authenticated read. Inclusion confirms the write, including when a
+  successor is already present. A confirmation does not mean that the
+  successor was integrated locally.
+- If a different direct child won, the client verifies the incoming
+  changes and current access again before integrating and building
+  a fresh update. A changed set of public declarations stops this retry.
+  The losing pack may have reached the service.
+- A missing response alone, an unchanged parent or inconclusive evidence
+  cannot authorize a resend. Keep the same home and use `encrypted recover`
+  for a pending transfer left after the command exits. Creation, key
+  changes, retained replay and incomplete installation require separate
+  attention.
+
+For agents with bursts of independent notes, use one writer per checkout.
+Accept each change locally and let a single worker per checkout run
+`encrypted sync` for several accepted commits together. Keep each change's
+source identifier until you can verify its presence. A busy worker, an
+offline local commit and a confirmed publication are different outcomes.
+
 Use an independently pinned [batch helper](../tools/ed25519check/README.md)
 to group point checks within each command.
 

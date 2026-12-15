@@ -26,7 +26,7 @@ const (
 	ErrLimit       Failure = "outer Git capacity exceeded"
 	ErrUnavailable Failure = "outer Git capability unavailable"
 	// ErrMoved is a stable, different advertised tip before transfer.
-	ErrMoved Failure = "outer reference advanced during operation"
+	ErrMoved       Failure = "outer reference advanced during operation"
 	ErrChanged     Failure = "outer destination or ancestry changed"
 	ErrUnverified  Failure = "outer verification failed"
 	ErrRestriction Failure = "outer restriction verification or persistence failed"
@@ -233,20 +233,49 @@ func (c Client) publish(ctx context.Context, expected string, prepare Prepare, n
 		return evidence, err
 	}
 	evidence.Update = u
-	if err := c.compare(ctx, expected); err != nil {
-		return evidence, err
+	// On supported transports the final comparison and the update share
+	// a single receive session. An already obsolete parent cannot leave
+	// behind a flight or expose pack bytes. Creation still needs the two
+	// independent absence checks.
+	called := false
+	release := func(call context.Context) (io.Reader, error) {
+		if called || ctx.Err() != nil || call.Err() != nil {
+			return nil, ErrBlocked
+		}
+		called = true
+		if err := prepare(call, u); err != nil || ctx.Err() != nil || call.Err() != nil {
+			return nil, ErrBlocked
+		}
+		evidence.Dispatch = TransferPossible
+		return pack, nil
 	}
-	if err := prepare(ctx, u); err != nil {
-		return evidence, failure(ctx, ErrBlocked)
-	}
-	if err := ctx.Err(); err != nil {
-		return evidence, err
-	}
-	evidence.Dispatch = TransferPossible
-	if t, ok := c.Transport.(scopedWriter); ok && scoped != nil && scoped.base != nil {
-		evidence.Local, err = t.CompareScoped(ctx, u, pack, scoped.base)
+	if t, ok := c.Transport.(readyScopedWriter); ok && scoped != nil && scoped.base != nil {
+		evidence.Local, err = t.CompareScopedReady(ctx, u, scoped.base, release)
+		if evidence.Dispatch == BeforeHandoff {
+			switch {
+			case called:
+				return evidence, failure(ctx, ErrBlocked)
+			case errors.Is(err, ErrMoved) && evidence.Local.Closed && !evidence.Local.CASAttempted:
+				return evidence, failure(ctx, errors.Join(ErrChanged, ErrMoved))
+			case errors.Is(err, ErrChanged):
+				return evidence, failure(ctx, ErrChanged)
+			default:
+				return evidence, failure(ctx, ErrUnavailable)
+			}
+		}
 	} else {
-		evidence.Local, err = c.Transport.CompareAndSwap(ctx, u, pack)
+		if err := c.compare(ctx, expected); err != nil {
+			return evidence, err
+		}
+		input, errPrep := release(ctx)
+		if errPrep != nil {
+			return evidence, failure(ctx, ErrBlocked)
+		}
+		if t, ok := c.Transport.(scopedWriter); ok && scoped != nil && scoped.base != nil {
+			evidence.Local, err = t.CompareScoped(ctx, u, input, scoped.base)
+		} else {
+			evidence.Local, err = c.Transport.CompareAndSwap(ctx, u, input)
+		}
 	}
 	if err != nil || ctx.Err() != nil || !evidence.Local.Closed || !evidence.Local.CASAttempted {
 		return evidence, failureAfterDispatch(ctx)
@@ -263,7 +292,7 @@ func (c Client) publish(ctx context.Context, expected string, prepare Prepare, n
 	return evidence, nil
 }
 
-func failure(ctx context.Context, fallback Failure) error {
+func failure(ctx context.Context, fallback error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -328,7 +357,9 @@ func (c Client) compare(ctx context.Context, want string) error {
 		return err
 	}
 	if tip != want {
-		if tip!="" && want!=""{return errors.Join(ErrChanged,ErrMoved)}
+		if tip != "" && want != "" {
+			return errors.Join(ErrChanged, ErrMoved)
+		}
 		return ErrChanged
 	}
 	return nil

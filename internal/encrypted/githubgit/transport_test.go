@@ -374,11 +374,12 @@ func TestScopedIncrementalSessions(t *testing.T) {
 	}
 	for i, name := range []string{"second", "third", "fourth"} {
 		ev, next, err := c.PublishScoped(ctx, base, scoped(name), allow)
-		if err != nil || !ev.ExactReadback || next.Tip() != ev.Tip || len(next.Entries()) != i+2 || reads != 4 || writes != 1 {
+		if err != nil || !ev.ExactReadback || next.Tip() != ev.Tip || len(next.Entries()) != i+2 || reads != 3 || writes != 1 {
 			t.Fatal("increment", i, reads, writes, err)
 		}
-		if _, _, err = c.PublishScoped(ctx, base, scoped("stale"), func(context.Context, outergit.Update) error { t.Fatal("stale preparation"); return nil }); !errors.Is(err, outergit.ErrChanged) {
-			t.Fatal("stale parent", err)
+		if ev, _, err := c.PublishScoped(ctx, base, scoped("stale"), func(context.Context, outergit.Update) error { t.Fatal("stale preparation"); return nil }); !errors.Is(err, outergit.ErrChanged) || !errors.Is(err, outergit.ErrMoved) ||
+			ev.Dispatch != outergit.BeforeHandoff || ev.Local.CASAttempted || !ev.Local.Closed || writes != 2 || reads != 3 {
+			t.Fatal("stale parent", ev, err)
 		}
 		reads, writes = 0, 0
 		fresh, err := c.ObserveScoped(ctx, base.Tip(), base)
@@ -458,5 +459,59 @@ func TestScopedDeepening(t *testing.T) {
 		if i < 4 {
 			prev = base.Entries()[3-i].ID
 		}
+	}
+}
+
+func TestScopedFinalGateAndReadback(t *testing.T) {
+	ctx := t.Context()
+	r := fixture(t)
+	tr := r.transport(true)
+	c := client(tr)
+	e := func(label string) outergit.Envelope {
+		return envelope(outergit.Data, outergit.ScopedProfile+"\n"+label)
+	}
+	_, base, err := c.PublishScoped(ctx, nil, e("first"), allow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cancel := range []bool{false, true} {
+		child, stop := context.WithCancel(ctx)
+		calls := 0
+		ev, _, err := c.PublishScoped(child, base, e("denied"), func(context.Context, outergit.Update) error {
+			calls++
+			if cancel {
+				stop()
+				return nil
+			}
+			return outergit.ErrBlocked
+		})
+		stop()
+		if err == nil || calls != 1 || ev.Dispatch != outergit.BeforeHandoff || ev.Local.CASAttempted || !ev.Local.Closed {
+			t.Fatal("handed off after denial", cancel, ev, err)
+		}
+		got, err := c.ObserveScoped(ctx, base.Tip(), base)
+		if err != nil || got != base {
+			t.Fatal("denied publication advanced", err)
+		}
+	}
+	// Lose the return path after one real CAS. The transport must neither
+	// try again nor claim success. Only a separate verified observation
+	// may establish whether this candidate was included.
+	writes := 0
+	tr.command = func(ctx context.Context, verb string) (*exec.Cmd, error) {
+		if verb == "receive-pack" {
+			writes++
+		} else if writes > 0 {
+			return peer(ctx, "", "", "", "error"), nil
+		}
+		return r.command(ctx, verb)
+	}
+	ev, _, err := c.PublishScoped(ctx, base, e("second"), allow)
+	if !errors.Is(err, outergit.ErrUncertain) || writes != 1 || !ev.Local.CASAttempted || !ev.Local.Closed || ev.ExactReadback || ev.Dispatch != outergit.TransferPossible {
+		t.Fatal("incorrect delivery evidence", ev, err)
+	}
+	fresh, err := client(r.transport(false)).ObserveScoped(ctx, base.Tip(), base)
+	if err != nil || fresh.Tip() != ev.Tip || len(fresh.Entries()) != 2 {
+		t.Fatal("lost signed child", err)
 	}
 }

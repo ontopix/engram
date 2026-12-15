@@ -4,6 +4,6 @@ package githubgit
 
 import "github.com/ontopix/engram/internal/encrypted/outergit"
 
-func sshService(string) (service, error) { return nil, outergit.ErrUnavailable }
-func gitPath() string                    { return "" }
-func tempRoot() string                   { return "" }
+func sshService(string, string) (service, error) { return nil, outergit.ErrUnavailable }
+func gitPath() string                            { return "" }
+func tempRoot() string                           { return "" }

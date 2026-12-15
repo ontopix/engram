@@ -95,7 +95,7 @@ func TestRetryBoundary(t *testing.T) {
 	replayOK(t, err)
 	s := session{req: Request{Action: "encrypted.sync"}, retryTip: tip}
 	moved := errors.Join(outergit.ErrChanged, outergit.ErrMoved)
-	if !s.canRetry(moved, 0) || !s.canRetry(moved, 1) || s.canRetry(moved, 2) {
+	if !s.canRetry(moved, 0) || !s.canRetry(moved, maxSyncRetries-1) || s.canRetry(moved, maxSyncRetries) {
 		t.Fatal("retry budget")
 	}
 	for _, err := range []error{ErrPending, ErrTrust, ErrConflict, outergit.ErrChanged, outergit.ErrUncertain, nil} {

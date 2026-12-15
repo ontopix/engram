@@ -38,7 +38,13 @@ func (s *session) connect(ctx context.Context, create bool) error {
 			tr, err = localbare.OpenPersistent(ctx, remote, b, s.state.Physical)
 		}
 	case strings.HasPrefix(remote, "git@github.com:"):
-		tr, err = githubgit.Open(ctx, remote, b, create)
+		if s.closeTransport != nil {
+			if create || s.client.Binding != b {
+				return ErrTrust
+			}
+			return ctx.Err()
+		}
+		tr, s.closeTransport, err = githubgit.OpenOperation(ctx, remote, b, create)
 	default:
 		return ErrConflict
 	}

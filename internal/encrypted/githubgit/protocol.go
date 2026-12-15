@@ -23,7 +23,18 @@ func (w rejectDiagnostic) Write([]byte) (int, error) {
 	return 0, outergit.ErrUnavailable
 }
 
-func (t *transport) exchange(ctx context.Context, verb string, allowStatusFlush bool, use func(io.Reader, io.Writer) error) error {
+func (t *transport) exchange(ctx context.Context, verb string, allowStatusFlush bool, use func(context.Context, io.Reader, io.Writer) error) (result error) {
+	if t.begin != nil {
+		finish, err := t.begin()
+		if err != nil {
+			return err
+		}
+		defer func() {
+			if err := finish(); err != nil {
+				result = err
+			}
+		}()
+	}
 	call, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd, err := t.command(call, verb)
@@ -49,7 +60,7 @@ func (t *transport) exchange(ctx context.Context, verb string, allowStatusFlush 
 		out.Close()
 	})
 	defer stop()
-	err = use(out, in)
+	err = use(call, out, in)
 	closeErr := in.Close()
 	if err == nil {
 		// GitHub can terminate a successful report-status with a second
@@ -182,7 +193,7 @@ type readRequest struct {
 func (t *transport) readRemote(ctx context.Context, req readRequest) (string, []byte, error) {
 	var tip string
 	var pack []byte
-	err := t.exchange(ctx, "upload-pack", false, func(r io.Reader, w io.Writer) error {
+	err := t.exchange(ctx, "upload-pack", false, func(_ context.Context, r io.Reader, w io.Writer) error {
 		a, err := t.discover(r, false)
 		if err != nil {
 			return err
@@ -257,14 +268,16 @@ func (t *transport) readRemote(ctx context.Context, req readRequest) (string, []
 type publication struct {
 	update    outergit.Update
 	pack      []byte
+	release   func(context.Context) ([]byte, error)
 	attempted bool
+	moved     bool
 }
 
 // A nil publication is a read-only probe for explicit absence. A real update
 // compares in the same receive session and carries exactly one old/new/ref
 // command. The service must still atomically enforce the supplied old ID.
 func (t *transport) writeRemote(ctx context.Context, p *publication) error {
-	return t.exchange(ctx, "receive-pack", p != nil, func(r io.Reader, w io.Writer) error {
+	return t.exchange(ctx, "receive-pack", p != nil, func(call context.Context, r io.Reader, w io.Writer) error {
 		a, err := t.discover(r, true)
 		if err != nil {
 			return err
@@ -283,7 +296,25 @@ func (t *transport) writeRemote(ctx context.Context, p *publication) error {
 		}
 		u := p.update
 		if a.tip != u.Expected {
+			if a.tip != "" && u.Expected != "" && p.release != nil {
+				// End this session without a command. An incomplete listing
+				// or a failed flush is never evidence for a retry.
+				if _, err := io.WriteString(w, "0000"); err != nil {
+					return outergit.ErrUnavailable
+				}
+				p.moved = true
+				return nil
+			}
 			return outergit.ErrChanged
+		}
+		if p.release != nil {
+			p.pack, err = p.release(call)
+			if err != nil {
+				return err
+			}
+			if call.Err() != nil || len(p.pack) == 0 {
+				return outergit.ErrBlocked
+			}
 		}
 		old := u.Expected
 		if old == "" {

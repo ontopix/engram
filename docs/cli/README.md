@@ -1684,12 +1684,21 @@ a bounded window and, when needed, a key for the preceding encrypted
 window. Update all participants before the first rollover. A fresh clone
 requires the complete validated history and its independent pin.
 
-An `encrypted sync` can restart up to twice, with staggered delays,
-when the advertised parent moves before handoff. Each restart requires
-a new observation, continued authority and the same clean local head.
-A pending handoff requires explicit `encrypted recover`. A retained
-content conflict requires local resolution. Neither condition triggers
-an automatic resend.
+An `encrypted sync` may make up to five additional passes with
+staggered delays. A stale parent detected before handoff requires a
+fresh authenticated observation. For ordinary data, if this invocation
+attempted the conditional update and closed its sender, it may also
+reconcile that exact attempt by reading the signed branch. Inclusion
+confirms publication even under a successor. Only a different signed
+direct child of the same parent proves exclusion on a single service
+view. A new attempt requires a full check of the incoming changes,
+continued authority, unchanged declarations and the same clean local
+head. No pack is blindly resent.
+
+An unresolved handoff left by a previous invocation requires explicit
+`encrypted recover`. An unchanged parent cannot resolve a handoff.
+A retained content conflict requires local resolution. Creation, key
+changes and explicit `encrypted push` have no automatic publication retry.
 
 For the first `push`, supply `--store`, `--remote`, `--ref`, and `--new-empty`
 together. The last flag attests that the operator independently verified a

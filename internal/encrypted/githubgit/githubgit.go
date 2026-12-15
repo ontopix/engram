@@ -61,6 +61,8 @@ type transport struct {
 	binding  outergit.Binding
 	command  service
 	creation atomic.Bool
+	// Only command-scoped transports use a private OpenSSH connection.
+	begin func() (finish func() error, err error)
 }
 
 // Open pins exactly url, b and the current local SSH agent socket. It does
@@ -68,13 +70,21 @@ type transport struct {
 // that this exact repository is new, dedicated and completely empty.
 // Use a separate handle with false for an established destination.
 func Open(ctx context.Context, url string, b outergit.Binding, allowCreation bool) (outergit.Transport, error) {
+	t, err := open(ctx, url, b, allowCreation, "")
+	if err != nil {
+		return nil, err
+	}
+	return t, nil
+}
+
+func open(ctx context.Context, url string, b outergit.Binding, allowCreation bool, control string) (*transport, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if !validBinding(url, b) {
 		return nil, outergit.ErrInvalid
 	}
-	command, err := sshService(strings.TrimPrefix(url, prefix))
+	command, err := sshService(strings.TrimPrefix(url, prefix), control)
 	if err != nil {
 		return nil, err
 	}
@@ -198,6 +208,34 @@ func (t *transport) CompareScoped(ctx context.Context, u outergit.Update, input 
 	return t.compare(ctx, u, input, prior)
 }
 
+// CompareScopedReady requests the inspected pack only on an established
+// branch whose complete write advertisement still matches the trusted base.
+func (t *transport) CompareScopedReady(ctx context.Context, u outergit.Update, prior *outergit.ScopedBase, release func(context.Context) (io.Reader, error)) (outergit.LocalResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	result := outergit.LocalResult{Closed: true}
+	if release == nil || u.Binding != t.binding || !prior.BoundTo(t.binding) || prior.Tip() != u.Expected ||
+		!validID(u.Tip) || !validID(u.Expected) || u.Intermediate != "" || u.Kind != outergit.Data {
+		return result, outergit.ErrInvalid
+	}
+	p := publication{update: u, release: func(call context.Context) ([]byte, error) {
+		input, err := release(call)
+		if err != nil {
+			return nil, outergit.ErrBlocked
+		}
+		return t.inspect(call, u, input, prior)
+	}}
+	err := t.writeRemote(ctx, &p)
+	result.CASAttempted = p.attempted
+	if err != nil && p.attempted {
+		return result, outergit.ErrUncertain
+	}
+	if err == nil && p.moved {
+		return result, outergit.ErrMoved
+	}
+	return result, err
+}
+
 func (t *transport) compare(ctx context.Context, u outergit.Update, input io.Reader, prior *outergit.ScopedBase) (outergit.LocalResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -209,41 +247,9 @@ func (t *transport) compare(ctx context.Context, u outergit.Update, input io.Rea
 		(u.Intermediate != "" && !validID(u.Intermediate)) {
 		return result, outergit.ErrInvalid
 	}
-	// Only the synchronous, bounded handoff made by outergit.Client is
-	// supported. Never block cancellation on an arbitrary caller's Read.
-	r, ok := input.(*bytes.Reader)
-	if !ok || r == nil {
-		return result, outergit.ErrUnavailable
-	}
-	if r.Len() > maxPack {
-		return result, outergit.ErrLimit
-	}
-	if u.Expected == "" && !t.creation.Load() {
-		return result, outergit.ErrChanged
-	}
-	pack := make([]byte, r.Len())
-	if _, err := io.ReadFull(&stream{ctx: ctx, r: r}, pack); err != nil {
-		return result, failure(ctx, outergit.ErrInvalid)
-	}
-	increment, err := unpack(ctx, pack, false)
+	pack, err := t.inspect(ctx, u, input, prior)
 	if err != nil {
 		return result, err
-	}
-	if prior != nil {
-		if err := prior.ValidateChild(ctx, u, increment.frames); err != nil {
-			return result, err
-		}
-	} else {
-		base := &batch{}
-		if u.Expected != "" {
-			base, err = t.download(ctx, u.Expected)
-			if err != nil {
-				return result, err
-			}
-		}
-		if err := validate(ctx, u, base, increment); err != nil {
-			return result, err
-		}
 	}
 	if u.Expected == "" {
 		ad, err := t.Advertise(ctx, u.Binding)
@@ -261,6 +267,46 @@ func (t *transport) compare(ctx context.Context, u outergit.Update, input io.Rea
 		return result, outergit.ErrUncertain
 	}
 	return result, err
+}
+
+func (t *transport) inspect(ctx context.Context, u outergit.Update, input io.Reader, prior *outergit.ScopedBase) ([]byte, error) {
+	// Only the synchronous, bounded handoff made by outergit.Client is
+	// supported. Never block cancellation on an arbitrary caller's Read.
+	r, ok := input.(*bytes.Reader)
+	if !ok || r == nil {
+		return nil, outergit.ErrUnavailable
+	}
+	if r.Len() > maxPack {
+		return nil, outergit.ErrLimit
+	}
+	if u.Expected == "" && !t.creation.Load() {
+		return nil, outergit.ErrChanged
+	}
+	pack := make([]byte, r.Len())
+	if _, err := io.ReadFull(&stream{ctx: ctx, r: r}, pack); err != nil {
+		return nil, failure(ctx, outergit.ErrInvalid)
+	}
+	increment, err := unpack(ctx, pack, false)
+	if err != nil {
+		return nil, err
+	}
+	if prior != nil {
+		if err := prior.ValidateChild(ctx, u, increment.frames); err != nil {
+			return nil, err
+		}
+	} else {
+		base := &batch{}
+		if u.Expected != "" {
+			base, err = t.download(ctx, u.Expected)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if err := validate(ctx, u, base, increment); err != nil {
+			return nil, err
+		}
+	}
+	return pack, nil
 }
 
 func failure(ctx context.Context, fallback outergit.Failure) error {

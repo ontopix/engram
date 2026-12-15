@@ -27,7 +27,13 @@ func tempRoot() string {
 	return "/tmp"
 }
 
-func sshService(path string) (service, error) {
+func sshService(path, control string) (service, error) {
+	master, persist := "no", "no"
+	if control == "" {
+		control = "none"
+	} else {
+		master, persist = "auto", "12s"
+	}
 	socket := os.Getenv("SSH_AUTH_SOCK")
 	if !filepath.IsAbs(socket) || filepath.Clean(socket) != socket {
 		return nil, outergit.ErrUnavailable
@@ -49,7 +55,8 @@ func sshService(path string) (service, error) {
 			"-oIdentityFile=none", "-oIdentityAgent=SSH_AUTH_SOCK",
 			"-oStrictHostKeyChecking=yes", "-oUpdateHostKeys=no", "-oVerifyHostKeyDNS=no",
 			"-oUserKnownHostsFile=~/.ssh/known_hosts", "-oGlobalKnownHostsFile=/dev/null",
-			"-oClearAllForwardings=yes", "-oControlMaster=no", "-oControlPath=none",
+			"-oClearAllForwardings=yes", "-oControlMaster="+master, "-oControlPath="+control,
+			"-oControlPersist="+persist,
 			"-oProxyCommand=none", "-oPermitLocalCommand=no", "-oLogLevel=ERROR",
 			"-oConnectionAttempts=1", "-oConnectTimeout=15", "git@github.com",
 			"git-"+verb+" '"+path+"'")
