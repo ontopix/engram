@@ -163,7 +163,7 @@ func (l *restoreLab) replay() datajournal.Replay {
 
 // Reject a real encrypted pack in the local receiver before its ref CAS.
 // The sender must retain possible exposure and the entire guarded range.
-func (l *restoreLab) expose(t *testing.T) string {
+func (l *restoreLab) expose(t *testing.T) {
 	t.Helper()
 	l.host.clock = 0 // resume real lab time through the native handoff
 	ctx, w, head := t.Context(), &l.w, l.genesis.release.Result
@@ -203,31 +203,54 @@ func (l *restoreLab) expose(t *testing.T) string {
 		held.Hold.Base != head.Tip || held.Hold.Tip != req.Tip {
 		t.Fatal("lost guarded exposure")
 	}
-	// There is one synchronous dispatcher under the exclusive lock. Its
-	// terminal receipt and revoked grants fence it before the private review.
-	// Independently audit the unchanged head. Never clear Unknown, release
-	// the decision or dispatch a new update on this evidence.
-	// Bind the independent terminal evidence to the same administrative
-	// transfer inventory that the subsequent writer pause must identify.
-	transfers := membershipDigest("settled", l.genesis.release, l.genesis.receipt, l.transfers)
-	scope := membershipDigest("closed receiver", transfers, report, handle, req.Attempt, held.Generation, pending.Generation, l.permission.retire)
+	// A local rejection and the same independently audited parent cannot
+	// close the transfer. Record the freeze and refuse the writer pause.
+	scope := membershipDigest("unsettled transfer", l.genesis.release, l.genesis.receipt, report, handle,
+		req.Attempt, a.Child.Operation, held.Generation, pending.Generation, l.permission.retire)
 	x, err := l.observer.membershipCompare(ctx, t, policychange.Mandate{Attempt: nonce(), Scope: scope, Expires: l.f.expires - 60}, head, l.genesis.audit)
 	must(t, err)
 	if x.Head != head || x.Observed < a.Dispatch.At || x.Digest == "" {
-		t.Fatal("missing independent comparison after receiver closure")
+		t.Fatal("missing independent comparison after rejection")
 	}
-	return transfers
+	freeze := adminjournal.Freeze{ID: nonce(), Parent: head, Scope: membershipDigest("freeze", scope, x)}
+	l.state, err = l.j.Freeze(ctx, l.state.Generation, freeze, membershipVerify(l.f.publisher, l.state, head, freeze))
+	must(t, err)
+	checkUnsettledFreeze(t, l.host, w.decisions.Data)
+	s, err := l.j.Read(ctx)
+	must(t, err)
+	_, err = l.j.PrepareAuthorization(ctx, s.Generation, adminjournal.Approval{}, func(context.Context, adminjournal.State, adminjournal.Approval) error {
+		t.Fatal("administrative preparation reached verification before the pause")
+		return ErrTrust
+	})
+	if !errors.Is(err, adminjournal.ErrBlocked) {
+		t.Fatalf("unresolved transfer did not block the authorization path: %v", err)
+	}
+	s, err = l.j.Read(ctx)
+	must(t, err)
+	retained, err := w.decisions.Data.Read(ctx)
+	must(t, err)
+	guard, err := w.decisions.Read(ctx)
+	must(t, err)
+	if !s.Frozen() || len(s.Changes) != 0 || !slices.Equal(s.Spent, l.f.spent) || s.Floor != head ||
+		retained.Last() != a || guard.Hold != held.Hold {
+		t.Fatal("unsettled transfer allowed a new administrative change")
+	}
 }
 
-func (l *restoreLab) restrict(t *testing.T, transfers string) {
+func (l *restoreLab) restrict(t *testing.T) {
 	t.Helper()
 	ctx := t.Context()
+	data, err := l.w.decisions.Data.Read(ctx)
+	must(t, err)
+	if len(data.Attempts) != 0 {
+		t.Fatal("admission requires a separate quiescent writer")
+	}
 	// Consume a real enrollment proof under a writer freeze. Stop before
 	// dispatch. Only a private fault vector sees the signed A2 candidate.
 	c := l.membershipReview(t, true)
 	s, i := l.state, c.intent
-	if len(s.Stops) != 1 || s.Stops[0].Pause.Transfers != transfers {
-		t.Fatal("writer pause differs from the fenced transfer inventory")
+	if len(s.Stops) != 1 || s.Stops[0].PausedAt == 0 {
+		t.Fatal("missing writer pause before admission")
 	}
 	x, err := l.observer.membershipCompare(ctx, t, i.Mandate, s.Floor, s.Audit)
 	must(t, err)

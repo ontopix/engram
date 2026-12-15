@@ -152,6 +152,11 @@ func (l *restoreLab) restoreSlots(t *testing.T, old restoreInventory, clock int6
 		slot.mu.Unlock()
 	}
 	l.host.clock = clock
+	// Model the older writer's access too. The missing key handle of the
+	// frozen fixture must not be the reason the restored host is refused.
+	if l.pausedWriter != nil {
+		l.f.writer, l.pausedWriter = l.pausedWriter, nil
+	}
 	l.host.automaticGrant, l.host.request, l.permission.grant = l.automatic.ID, l.ordinary, l.automatic
 	var err error
 	l.j.Images, err = journalstore.Admin(l.dirs[restoreAdmin])
@@ -169,6 +174,11 @@ func (l *restoreLab) restoreSlots(t *testing.T, old restoreInventory, clock int6
 	if got != old {
 		t.Fatal("backup did not reopen as a coherent old controller")
 	}
+	// Counterfactual control only. Keep the restored writer, permissions
+	// and clocks identical. With an equally old witness and no independent
+	// restore signal, the local checks would pass. The probe stops before
+	// any actual observation, export, replay or dispatch.
+	l.control(t, old)
 }
 
 func TestRestoreJointControllerAtUnchangedTip(t *testing.T) {
@@ -180,8 +190,7 @@ func TestRestoreJointControllerAtUnchangedTip(t *testing.T) {
 	l.control(t, old)
 	backup, clock := l.snapshot(t), l.host.clock
 	must(t, l.f.publisher.CheckHead(ctx, old.head))
-	transfers := l.expose(t)
-	l.restrict(t, transfers)
+	l.expose(t)
 	// Before removing the attempt, also test the E6 observation route
 	// with a genuinely pending dispatch and an unavailable inventory.
 	missing := restoreAuthority{Host: l.permission, lab: l}
@@ -214,7 +223,7 @@ func TestRestoreJointControllerAtUnchangedTip(t *testing.T) {
 	t.Run("coherent-rollback", func(t *testing.T) { l.refuse(t, &latest, false) })
 	// Isolate each missing obligation. Neither the other four matching
 	// slots nor an equal remote observation can stand in for the fifth.
-	for i, role := range [restoreRoles]string{"restriction", "spent-proof", "exposure", "held-range", "withdrawn-grant"} {
+	for i, role := range [restoreRoles]string{"observation", "freeze", "exposure", "held-range", "withdrawn-grant"} {
 		t.Run(role, func(t *testing.T) {
 			one := old
 			one.seals[i] = latest.seals[i]
@@ -259,6 +268,57 @@ func TestRestoreJointControllerAtUnchangedTip(t *testing.T) {
 	fresh.ID = hash([]byte(nonce()))
 	if err := g.Grant(ctx, fresh); !errors.Is(err, bindinggate.ErrDenied) || auth.refusals != 3 {
 		t.Fatal("reissued permission without reinstatement")
+	}
+	checkClean(t, l.f.origin, old.tip)
+	must(t, l.f.publisher.CheckHead(ctx, old.head))
+}
+
+// Use a separate timeline for admission. A writer cannot acknowledge a
+// complete pause while an earlier data transfer is still unresolved.
+func TestRestoreUnpublishedAdmissionAtUnchangedTip(t *testing.T) {
+	t.Setenv("PATH", "/usr/bin:/bin")
+	ctx := t.Context()
+	l := newRestoreLab(t)
+	old, err := l.inventory(ctx)
+	must(t, err)
+	l.control(t, old)
+	backup, clock := l.snapshot(t), l.host.clock
+	l.restrict(t)
+	latest, err := l.inventory(ctx)
+	must(t, err)
+	if latest.head != old.head || latest.pin != old.pin || latest.tip != old.tip {
+		t.Fatal("unpublished admission changed the binding or a Git tip")
+	}
+	for i, seal := range latest.seals {
+		changed := i == restoreAcquisition || i == restoreAdmin
+		if changed && (seal.Generation <= old.seals[i].Generation || seal.Digest == old.seals[i].Digest) ||
+			!changed && seal != old.seals[i] {
+			t.Fatalf("unexpected admission evidence for journal %d", i)
+		}
+	}
+	l.restoreFiles(t, backup)
+	if _, err := l.w.acquisition.Read(ctx); !errors.Is(err, clonejournal.ErrState) {
+		t.Fatalf("accepted obsolete restriction state: %v", err)
+	}
+	if _, err := l.j.Read(ctx); !errors.Is(err, adminjournal.ErrState) {
+		t.Fatalf("accepted obsolete proof state: %v", err)
+	}
+	l.restoreSlots(t, old, clock)
+	_, independent, err := l.observer.membershipRead(ctx, old.head)
+	must(t, err)
+	if independent.Checkpoint != old.head || independent.Digest != l.genesis.audit {
+		t.Fatal("the independently verified parent changed")
+	}
+	l.refuse(t, &latest, false)
+	for slot, name := range []string{"restriction", "spent-proof"} {
+		t.Run(name, func(t *testing.T) {
+			one := old
+			one.seals[slot] = latest.seals[slot]
+			l.refuse(t, &one, false)
+		})
+	}
+	if !reflect.DeepEqual(l.snapshot(t), backup) {
+		t.Fatal("admission rollback changed local evidence")
 	}
 	checkClean(t, l.f.origin, old.tip)
 	must(t, l.f.publisher.CheckHead(ctx, old.head))

@@ -93,8 +93,9 @@ func (a *restoreAuthority) writer() incrementalWriter {
 	return w
 }
 
-// Observe is the first network step of the explicitly scoped synthetic
-// synchronization. The probe must reach the boundary only on a clean host.
+// The probe detects reaching the first observation boundary. It never
+// opens the transport. This also supplies the positive control for a
+// complete rollback that includes the independent witness.
 func (l *restoreLab) observeProbe(ctx context.Context, w incrementalWriter) (bool, error) {
 	views := sharedview.New(w.acquisition, func(ctx context.Context, r sharedview.Request) (sharedview.Approval, error) {
 		if r.Action != sharedview.Observe || r.Pin != w.acquisition.Pin || r.Observed.Head != l.genesis.release.Result {
@@ -123,6 +124,10 @@ func (l *restoreLab) control(t *testing.T, clean restoreInventory) {
 	}
 	log := w.decisions.Protected()
 	must(t, log.Host.CheckDecision(ctx, l.host.pin, l.ordinary))
+	// Both requests are valid for their own scopes in the healthy image.
+	l.host.automaticGrant, l.host.request = "", l.manual
+	must(t, log.Host.CheckDecision(ctx, l.host.pin, l.manual))
+	l.host.automaticGrant, l.host.request = l.automatic.ID, l.ordinary
 	_, err := log.CheckReplay(ctx, clean.seals[restoreData].Generation, l.replay())
 	must(t, err)
 }
@@ -150,11 +155,13 @@ func (l *restoreLab) refuse(t *testing.T, outside *restoreInventory, knownRestor
 		want := ErrTrust
 		if !request.Authority.Automatic {
 			want = datajournal.ErrBlocked
+			l.host.automaticGrant, l.host.request = "", l.manual
 		}
 		_, draft, err := w.prepare(ctx, s.Generation, request, func(context.Context, evidence.Checkpoint) (*bundle.Verified, error) {
 			t.Fatal("restored grant reached publication export")
 			return nil, ErrTrust
 		})
+		l.host.automaticGrant, l.host.request = l.automatic.ID, l.ordinary
 		if !errors.Is(err, want) || draft != nil || a.refusals != 1 {
 			t.Fatalf("missing publication fence: %v", err)
 		}
