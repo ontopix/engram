@@ -185,6 +185,24 @@ func (l *membershipLab) membershipHistory(t *testing.T, codec access.Codec, keys
 		policies = append(policies, access.Policy{ID: id, Scope: access.Scope{Channel: rec.Channel, Revision: rec.Revision, Epoch: rec.Epoch}, KeyStanzas: k, AccessStanzas: a})
 		files[id] = entry.Payloads
 	}
+	// A refused or superseded attempt has no published directory. Use
+	// only confirmed policy revisions to reconstruct the writer history.
+	accepted := []adminjournal.Policy{s.Initial}
+	ids := []string{l.genesis.release.Result.Policy}
+	for _, change := range s.Changes {
+		if change.ConfirmedAt == 0 {
+			continue
+		}
+		head := change.Confirmation.Head
+		if head.Revision != int64(len(accepted)+1) || head != change.Release.Result {
+			t.Fatal("administrative confirmations are out of sequence")
+		}
+		accepted = append(accepted, change.Approval.Proposed)
+		ids = append(ids, head.Policy)
+	}
+	if len(accepted) != len(policies) {
+		t.Fatal("wrong number of verified directory revisions")
+	}
 	last := policies[len(policies)-1]
 	if last.ID != s.Floor.Policy || l.line[len(l.line)-1].ID != s.Floor.Commit {
 		t.Fatal("private audit on another base")
@@ -212,17 +230,10 @@ func (l *membershipLab) membershipHistory(t *testing.T, codec access.Codec, keys
 			if err != nil {
 				return body, err
 			}
-			expected, id := s.Initial, l.genesis.release.Result.Policy
-			if p.Revision > 1 {
-				if p.Revision-2 >= int64(len(s.Changes)) {
-					return body, ErrTrust
-				}
-				change := s.Changes[p.Revision-2]
-				if change.ConfirmedAt == 0 {
-					return body, ErrTrust
-				}
-				expected, id = change.Approval.Proposed, change.Confirmation.Head.Policy
+			if p.Revision < 1 || p.Revision > int64(len(accepted)) {
+				return body, ErrTrust
 			}
+			expected, id := accepted[p.Revision-1], ids[p.Revision-1]
 			if p.ID != id || !reflect.DeepEqual(membershipPolicy(t, d, expected.Epochs), expected) {
 				return body, ErrTrust
 			}
@@ -353,6 +364,17 @@ func (l *membershipLab) membershipReviewFor(t *testing.T, action string, signing
 		t.Fatal("wrong signing material for membership decision")
 	}
 	l.membershipPauseFor(t, action, public)
+	return l.reviewAfterPause(t, action, signing)
+}
+
+// A competing data upload can settle while writers are being paused.
+// Review the audited winner under the same pause used for all signers.
+func (l *membershipLab) reviewAfterPause(t *testing.T, action string, signing ed25519.PrivateKey) *membershipChange {
+	t.Helper()
+	var public string
+	if signing != nil {
+		public = hex.EncodeToString(signing.Public().(ed25519.PublicKey))
+	}
 	ctx, r, s := t.Context(), l.f.publisher, l.state
 	codec, err := r.profile.Codec(r.age)
 	must(t, err)
@@ -423,13 +445,7 @@ func (l *membershipLab) membershipReviewFor(t *testing.T, action string, signing
 	review.Scope = membershipDigest("authorize", stop, review.Attempt, s.Floor, s.Audit, proposed, dirHash, proofs, deadline, review.Expires)
 	c := &membershipChange{membershipLab: l, review: review, deadline: deadline, proposed: proposed, proofs: proofs,
 		writers: membershipWriters(h), nextSigner: signing}
-	for _, member := range d.Members {
-		if member.Role == access.Writer {
-			key, err := hex.DecodeString(member.WriterKey)
-			must(t, err)
-			c.nextWriters = append(c.nextWriters, wire.Writer{Member: hash([]byte(member.Recipient)), Key: key})
-		}
-	}
+	c.nextWriters = reviewedWriters(t, d)
 	budget := limits()
 	for _, e := range l.line {
 		budget.Records--
@@ -452,4 +468,17 @@ func (l *membershipLab) membershipReviewFor(t *testing.T, action string, signing
 	}
 	c.intent = i
 	return c
+}
+
+func reviewedWriters(t *testing.T, d access.Directory) []wire.Writer {
+	t.Helper()
+	writers := make([]wire.Writer, 0)
+	for _, member := range d.Members {
+		if member.Role == access.Writer {
+			key, err := hex.DecodeString(member.WriterKey)
+			must(t, err)
+			writers = append(writers, wire.Writer{Member: hash([]byte(member.Recipient)), Key: key})
+		}
+	}
+	return writers
 }

@@ -62,12 +62,23 @@ func (m *membershipTransport) CompareAndSwap(ctx context.Context, u outergit.Upd
 // Only the local handoff checks authority to start a new transfer.
 func (c *membershipChange) membershipSigned(ctx context.Context, b outergit.Binding, line []outergit.Entry, parent, head evidence.Checkpoint) (*wire.SignedHistory, error) {
 	r := c.f.publisher
-	if b != r.dst || len(line) < len(c.line) || len(line) > len(c.line)+1 || !reflect.DeepEqual(line[2], c.genesis.entries[2]) {
+	if b != r.dst || len(c.line) < 3 || len(line) < len(c.line) || len(line) > len(c.line)+1 ||
+		parent.Tip != c.state.Floor.Tip || head.Tip != parent.Tip || !reflect.DeepEqual(line[2], c.genesis.entries[2]) {
 		return nil, ErrTrust
 	}
+	// A data child may have won the race before shutdown. The reviewed
+	// prefix fixes the last data ID for both authorization and policy.
+	lastData := c.genesis.release.Result.Record
 	for i, prior := range c.line {
 		if prior.ID != line[i].ID {
 			return nil, ErrChanged
+		}
+		if i > 2 && prior.Kind == outergit.Data {
+			id, err := wire.RecordID(prior.Record, prior.Signature)
+			if err != nil {
+				return nil, err
+			}
+			lastData = id
 		}
 	}
 	admin, err := r.profile.VerifyAdmin(ctx, r.wirePin(), limits(), line)
@@ -95,7 +106,7 @@ func (c *membershipChange) membershipSigned(ctx context.Context, b outergit.Bind
 	got := signed.Head()
 	if got.OID != want.Commit || got.ID != want.Record || got.PolicyID != want.Policy || got.Sequence != want.Sequence ||
 		got.Revision != want.Revision || got.Epoch != want.Epoch || got.Target != want.Target || got.Deadline != want.Deadline ||
-		got.DataID != c.genesis.release.Result.Record || got.Frozen != (want.Target != "") {
+		got.DataID != lastData || got.Frozen != (want.Target != "") {
 		return nil, ErrAudit
 	}
 	return signed, nil

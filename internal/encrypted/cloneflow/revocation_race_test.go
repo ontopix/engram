@@ -61,8 +61,12 @@ func TestRevocationRace(t *testing.T) {
 			w, q := startRevocationUpload(t, l, receipt)
 			cipher := q.ciphertext(t)
 			base := pauseRevocation(t, l, w, q, order == "D-first")
-			remove := reviewRevocation(t, l)
-			authorizeRevocation(t, remove, base)
+			remove := l.reviewAfterPause(t, "remove", nil)
+			if base.Checkpoint != l.state.Floor || base.Digest != l.state.Audit || remove.intent.Parent != base.Checkpoint ||
+				!slices.Equal(remove.intent.Removed, []string{l.applicant.Grant.Recipient}) {
+				t.Fatal("stale authorization or wrong revocation target")
+			}
+			remove.membershipAuthorize(t, "")
 			a := l.state.Pending
 			if a.Sequence != base.Checkpoint.Sequence+1 || a.Tip != base.Checkpoint.Tip || !l.state.Frozen() ||
 				l.state.Floor != base.Checkpoint || l.state.Changes[1].ExposedAt != 0 || f.writer != nil {
@@ -153,8 +157,8 @@ func pauseRevocation(t *testing.T, l *membershipLab, w *incrementalWriter, q *re
 	}
 	l.pausedWriter, l.f.writer = l.f.writer, nil
 	pause := adminjournal.Pause{Freeze: stop.ID, Head: s.Floor, Audit: s.Audit,
-		Writers:   membershipDigest("disabled sole writer", l.f.author.Grant, hash(l.writer), a.Authority.Grant),
-		Fence:     membershipDigest("exclusive shutdown", stop, l.j.Branch, q.handle),
+		Writers:   membershipDigest("signers disabled", s.Active.Members),
+		Fence:     membershipDigest("exclusive shutdown", stop, l.j.Branch, q.handle, a.Authority.Grant),
 		Transfers: membershipDigest("outstanding", a.Dispatch)}
 	// Simulate an interrupted shutdown. A closed local sender and an
 	// unchanged parent cannot certify a settled transfer.
@@ -220,7 +224,7 @@ func pauseRevocation(t *testing.T, l *membershipLab, w *incrementalWriter, q *re
 	pause.Fence = membershipDigest("verified shutdown", pause.Fence, agreement)
 	l.state, err = l.j.Pause(ctx, s.Generation, pause, func(ctx context.Context, before adminjournal.State, p adminjournal.Pause) error {
 		current, e := q.log.Read(ctx)
-		if e != nil || current.Last() != data.Last() || current.Last().Dispatch != a.Dispatch || l.f.writer != nil ||
+		if e != nil || current.Last() != data.Last() || current.Last().Dispatch != a.Dispatch || !l.membershipFenced(before) ||
 			agreement.Head != p.Head || agreement.Observed < before.Stops[len(before.Stops)-1].FrozenAt || agreement.Expires <= before.TimeFloor ||
 			!dataFirst && (current.Last() != a || q.consumed || q.verifyFence(ctx, r, q.signature) != nil) ||
 			dataFirst && (current.Last().Phase != datajournal.Confirmed || !q.consumed) {
