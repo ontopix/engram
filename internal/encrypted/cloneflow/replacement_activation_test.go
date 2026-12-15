@@ -25,12 +25,13 @@ type replacementRun struct {
 	observer              replacementWire
 	member                Material
 	epoch                 string
+	roster                replacementRoster
 	expiry, at            int64
 }
 
 func (x *replacementRun) scope() string {
 	return membershipDigest("sealed replacement", x.v.mandate, x.v.manifest, x.v.audit, x.verifier.self,
-		x.target.writer.Member, hash(x.target.writer.Key), x.member.Grant, hash([]byte(x.epoch)), x.expiry)
+		x.target.writer.Member, hash(x.target.writer.Key), x.member.Grant, hash([]byte(x.epoch)), x.roster, x.expiry)
 }
 
 func (x *replacementRun) authorize(t *testing.T) {
@@ -96,6 +97,14 @@ func (x *replacementRun) permitted(ctx context.Context, n int) error {
 	if _, err := x.accepted(ctx, x.order); err != nil {
 		return err
 	}
+	if n > 0 {
+		img, err := x.admin.log.read(ctx)
+		if err != nil || img.Roster != x.roster || img.Initial != x.initial || img.Instruction == "" ||
+			x.initial.Verification.Phase != "migration-initial" || len(img.Approved) != v.manifest.Count ||
+			len(img.Steps) > 1 && (img.ExposedAt == 0 || img.ExposedAt > x.at) {
+			return ErrTrust
+		}
+	}
 	if n > 1 {
 		if x.initial.Verification.Phase != "migration-initial" {
 			return ErrTrust
@@ -160,7 +169,7 @@ func (x *replacementRun) reconcile(ctx context.Context, n int) error {
 		return ErrAudit
 	}
 	step.Audit = digest
-	return x.admin.log.step(ctx, step)
+	return x.admin.log.confirm(ctx, step)
 }
 
 // Provision and authenticate the initial-only instruction before P1/D1.
@@ -190,7 +199,41 @@ func (x *replacementRun) instruct(t *testing.T, phase string, head evidence.Chec
 	if n <= 0 || to.Host.Trust(ctx, p.Audience, p) != nil || to.Host.Verify(ctx, p.Issuer, raw[:n], raw[n:]) != nil {
 		t.Fatal("unverified private instruction")
 	}
+	if phase == "migration-initial" {
+		// Commit to the exact authenticated Issue result before exposing the
+		// ring. Reconstructing the subject alone would also admit a final
+		// instruction in a channel with only one data record.
+		must(t, x.admin.log.transaction(ctx, false, func(img *replacementImage) (bool, error) {
+			if img.Initial.ID != "" || len(img.Steps) != 1 || img.Steps[0].Audit == "" ||
+				len(img.Approved) == 0 || img.Approved[0].Head != p.Subject ||
+				!bytes.Equal(img.Packets[p.ID].Request, raw) {
+				return false, ErrTrust
+			}
+			img.Initial, img.Instruction = p, hash(raw)
+			return true, nil
+		}))
+	}
 	return p
+}
+
+func (x *replacementRun) checkInitial(ctx context.Context, s replacementStep) error {
+	p := x.initial
+	img, err := x.admin.log.read(ctx)
+	if err != nil || p != img.Initial || p.Purpose != evidence.Instruction || p.Verification.Phase != "migration-initial" ||
+		p.Verification.Authorization != x.order.Subject || p.Subject != s.Head || p.Migration != img.Manifest ||
+		p.Operation != x.order.Operation || p.Scope != x.order.Scope || p.Issuer != x.admin.self || p.Audience != x.verifier.self ||
+		x.at >= min(p.Expires, p.Verification.PolicyExpires) {
+		return ErrTrust
+	}
+	packet := img.Packets[p.ID]
+	raw := packet.Request
+	n := len(raw) - ed25519.SignatureSize
+	to, _ := x.verifier.controller(p, x.at)
+	if n <= 0 || packet.Reply != nil || hash(raw) != img.Instruction || to.Host.Trust(ctx, p.Audience, p) != nil ||
+		to.Host.Verify(ctx, p.Issuer, raw[:n], raw[n:]) != nil {
+		return ErrTrust
+	}
+	return ctx.Err()
 }
 
 func (x *replacementRun) verify(t *testing.T, final bool) {

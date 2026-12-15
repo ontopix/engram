@@ -85,7 +85,7 @@ func (x *replacementRun) establish(t *testing.T, a outergit.Envelope) {
 		if x.permitted(ctx, 0) != nil {
 			return ErrTrust
 		}
-		return x.admin.log.step(ctx, step)
+		return x.admin.log.dispatch(ctx, step, x.at)
 	}, a)
 	plan := evidence.Plan{Purpose: evidence.Comparison, ID: nonce(), Operation: x.order.Operation, Scope: x.order.Scope, Subject: head, Expires: head.Deadline}
 	operator, observer := custodyPeers(t, x.observer.r.profile, &plan, "operator", "observer", x.at)
@@ -100,7 +100,7 @@ func (x *replacementRun) establish(t *testing.T, a outergit.Envelope) {
 		return evidence.Result{Outcome: "creation", Actual: p.Subject, Observed: x.at}, nil
 	})
 	must(t, err)
-	must(t, x.admin.log.step(ctx, step))
+	must(t, x.admin.log.confirm(ctx, step))
 }
 
 type replacementCandidate struct {
@@ -147,27 +147,47 @@ func (x *replacementRun) preflight(t *testing.T, f *fixture, files map[string][]
 	}
 	checked, err := x.target.r.audit(ctx, prefix, wire.RestrictiveFloor{Creation: true}, x.member, x.at)
 	must(t, err)
-	if checked.result.Checkpoint != parent || checked.result.Data == nil {
+	if checked.result.Checkpoint != parent || checked.result.Data == nil || checked.trail == nil ||
+		len(checked.trail.positions) != len(planned)+2 || checked.trail.epochKey != x.roster.EpochKey ||
+		x.roster.Reader != x.member.Grant.Recipient || x.roster.Writer != x.target.writer.Member {
 		t.Fatal("incomplete destination preflight")
 	}
+	// Derive the expected operation IDs from authenticated data, separately
+	// from the mutable handoff arguments. Keep only private commitments.
+	must(t, x.admin.log.transaction(ctx, false, func(img *replacementImage) (bool, error) {
+		if len(img.Steps) != 1 || img.Steps[0].Head != a || img.Steps[0].Audit == "" ||
+			len(img.Approved) != 0 || len(planned) != len(img.Ranges) {
+			return false, ErrTrust
+		}
+		prior := a
+		for i, pos := range checked.trail.positions[2:] {
+			expected := replacementStep{Number: i + 1, Parent: prior, Head: pos.head, Operation: pos.operation}
+			span := img.Ranges[i]
+			if expected != planned[i].step || pos.writer != hash(x.target.writer.Key) ||
+				replacementRange(i+1, span.Record, pos.span) != span {
+				return false, ErrAudit
+			}
+			img.Approved = append(img.Approved, expected)
+			prior = pos.head
+		}
+		img.Roster = x.roster
+		return true, nil
+	}))
 	return planned
+}
+
+func (x *replacementRun) gate(s replacementStep) func(context.Context) error {
+	return func(ctx context.Context) error {
+		if s.Number < 1 || x.permitted(ctx, s.Number) != nil || s.Number == 1 && x.checkInitial(ctx, s) != nil {
+			return ErrTrust
+		}
+		return x.admin.log.dispatch(ctx, s, x.at)
+	}
 }
 
 func (x *replacementRun) transfer(t *testing.T, c replacementCandidate) {
 	t.Helper()
-	s := c.step
-	x.target.send(t, s.Parent, s.Head, x.at, func(ctx context.Context) error {
-		if x.permitted(ctx, s.Number) != nil {
-			return ErrTrust
-		}
-		if s.Number == 1 {
-			req, reply, err := x.admin.log.Load(ctx, x.initial.ID)
-			if err != nil || len(req) == 0 || reply != nil || x.initial.Subject != s.Head || x.initial.Verification.Authorization != x.order.Subject {
-				return ErrTrust
-			}
-		}
-		return x.admin.log.step(ctx, s)
-	}, c.records...)
+	x.target.send(t, c.step.Parent, c.step.Head, x.at, x.gate(c.step), c.records...)
 }
 
 func replacementBoundaries(t *testing.T, v *replacementVault) {
@@ -199,7 +219,7 @@ func TestReplacementExpiredRoot(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		count int
-	}{{"single", 1}, {"segmented", 3}} {
+	}{{"single", 1}, {"segmented", 3}, {"unconfirmed", 1}} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			src, old, floor, p := replacementSource(t, tc.count)
@@ -207,7 +227,7 @@ func TestReplacementExpiredRoot(t *testing.T) {
 			dst := fixtureFor(t, "sha1", "sha256")
 			dst.expires = at + 900
 			dst.export = nil
-			a, creation, files, epoch := replacementControls(t, dst, p, old, at)
+			a, creation, files, epoch, roster := replacementControls(t, dst, p, old, at)
 			pins := map[evidence.Peer]ed25519.PublicKey{}
 			owner := replacementIdentity(t, old.r.profile, pins, "source-owner")
 			admin := replacementIdentity(t, dst.publisher.profile, pins, "administrator")
@@ -223,7 +243,7 @@ func TestReplacementExpiredRoot(t *testing.T) {
 			var err error
 			observer.r, err = Open(ctx, cfg)
 			must(t, err)
-			x := replacementRun{v: v, admin: admin, verifier: verifier, target: side, observer: observer, member: dst.member, epoch: epoch, expiry: dst.expires, at: at}
+			x := replacementRun{v: v, admin: admin, verifier: verifier, target: side, observer: observer, member: dst.member, epoch: epoch, roster: roster, expiry: dst.expires, at: at}
 			x.authorize(t)
 			clear(owner.key)
 			owner.key = nil
@@ -237,6 +257,11 @@ func TestReplacementExpiredRoot(t *testing.T) {
 			clear(dst.admin)
 			clear(dst.writer)
 			x.initial = x.instruct(t, "migration-initial", planned[0].step.Head)
+			if tc.name == "unconfirmed" {
+				x.rejectRelease(t, planned[0], roster)
+				must(t, old.r.CheckHead(ctx, floor))
+				return
+			}
 			x.transfer(t, planned[0])
 			must(t, x.reconcile(ctx, 1))
 			x.verify(t, false)
@@ -250,7 +275,7 @@ func TestReplacementExpiredRoot(t *testing.T) {
 				// Reopen with the protected intent and never resend D2.
 				img, err := admin.log.read(ctx)
 				must(t, err)
-				if len(img.Steps) != 3 || img.Steps[2].Audit != "" || x.eligible(t) || admin.log.step(ctx, planned[2].step) == nil {
+				if len(img.Steps) != 3 || img.Steps[2].Audit != "" || x.eligible(t) || admin.log.dispatch(ctx, planned[2].step, at) == nil {
 					t.Fatal("interrupted prefix advanced without reconciliation")
 				}
 				last := v.originals[2]

@@ -32,12 +32,26 @@ type replacementStep struct {
 	Operation, Audit string
 }
 
+// Private fingerprints from the reviewed keyring, including the offline
+// recipient. Only P1/D1 transfers keys. A lost ref update cannot erase this
+// inventory or the marker that every listed recipient may have received K1.
+type replacementRoster struct {
+	Writer, Reader, Custodian string
+	EpochKey, Proofs          string
+	Epoch, Expires            int64
+}
+
 type replacementImage struct {
-	Local    evidence.Peer
-	Manifest evidence.Migration
-	Ranges   []evidence.Range
-	Packets  map[string]replacementPacket
-	Steps    []replacementStep
+	Local       evidence.Peer
+	Manifest    evidence.Migration
+	Ranges      []evidence.Range
+	Packets     map[string]replacementPacket
+	Steps       []replacementStep
+	Approved    []replacementStep
+	Roster      replacementRoster
+	Initial     evidence.Plan
+	Instruction string
+	ExposedAt   int64
 }
 
 type replacementStore struct {
@@ -144,38 +158,51 @@ func (s replacementStore) Complete(ctx context.Context, id string, req, reply []
 	})
 }
 
-// Caller supplies an independently reviewed next step. A lost response
-// leaves an outstanding intent. Only exact inclusion can complete it.
-func (s replacementStore) step(ctx context.Context, step replacementStep) error {
+// An attempted dispatch cannot confirm a prior intent, even when supplied
+// with an audit digest. All data steps must match the independent preflight.
+func (s replacementStore) dispatch(ctx context.Context, step replacementStep, at int64) error {
 	return s.transaction(ctx, false, func(img *replacementImage) (bool, error) {
 		n := step.Number
-		if n < 0 || n > len(img.Ranges) || step.Head.Binding != img.Manifest.Target {
-			return false, ErrTrust
-		}
-		if step.Audit != "" {
-			if len(img.Steps) != n+1 {
-				return false, ErrTrust
-			}
-			expected := step
-			expected.Audit = ""
-			if img.Steps[n] != expected {
-				return false, ErrTrust
-			}
-			img.Steps[n] = step
-			return true, nil
-		}
-		if len(img.Steps) != n {
+		if n < 0 || n > len(img.Ranges) || step.Head.Binding != img.Manifest.Target ||
+			step.Audit != "" || len(img.Steps) != n || at <= 0 {
 			return false, ErrTrust
 		}
 		if n == 0 {
-			if step.Parent != (evidence.Checkpoint{}) || step.Head.Sequence != 1 || step.Head.Target == "" {
+			if step.Parent != (evidence.Checkpoint{}) || step.Head.Sequence != 1 || step.Head.Target == "" || step.Operation != "" {
 				return false, ErrTrust
 			}
-		} else if img.Steps[n-1].Head != step.Parent || img.Steps[n-1].Audit == "" || step.Operation == "" ||
+		} else if len(img.Approved) != len(img.Ranges) || img.Approved[n-1] != step ||
+			img.Steps[n-1].Head != step.Parent || img.Steps[n-1].Audit == "" || step.Operation == "" ||
 			step.Head.Sequence != int64(n+2) || step.Head.Tip != img.Ranges[n-1].Tip || step.Parent.Tip != img.Ranges[n-1].Base {
 			return false, ErrTrust
 		}
+		if n == 1 {
+			p := img.Initial
+			packet := img.Packets[p.ID]
+			if img.ExposedAt != 0 || img.Roster.Epoch != step.Head.Epoch || img.Roster.EpochKey == "" ||
+				p.Subject != step.Head || p.Verification.Authorization != step.Parent || p.Verification.Phase != "migration-initial" ||
+				at >= min(p.Expires, step.Parent.Deadline, img.Roster.Expires) || packet.Reply != nil ||
+				len(packet.Request) == 0 || hash(packet.Request) != img.Instruction {
+				return false, ErrTrust
+			}
+			img.ExposedAt = at
+		}
 		img.Steps = append(img.Steps, step)
+		return true, nil
+	})
+}
+
+// Only the successful independent read-back path can settle an attempt.
+func (s replacementStore) confirm(ctx context.Context, step replacementStep) error {
+	return s.transaction(ctx, false, func(img *replacementImage) (bool, error) {
+		n := step.Number
+		pending := step
+		pending.Audit = ""
+		if n < 0 || n >= len(img.Steps) || len(img.Steps) != n+1 || img.Steps[n] != pending ||
+			step.Audit == "" || n > 0 && img.ExposedAt == 0 {
+			return false, ErrTrust
+		}
+		img.Steps[n] = step
 		return true, nil
 	})
 }

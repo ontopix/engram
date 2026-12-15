@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"errors"
 	"io"
 	"slices"
 	"testing"
@@ -78,10 +79,15 @@ func (w replacementWire) fetch(ctx context.Context, head evidence.Checkpoint) ([
 
 func (w replacementWire) send(t *testing.T, parent, head evidence.Checkpoint, at int64, gate func(context.Context) error, envs ...outergit.Envelope) {
 	t.Helper()
+	w.attempt(t, parent, head, at, gate, nil, envs...)
+}
+
+func (w replacementWire) attempt(t *testing.T, parent, head evidence.Checkpoint, at int64, gate func(context.Context) error, wantErr error, envs ...outergit.Envelope) {
+	t.Helper()
 	ctx, r := t.Context(), w.r
 	tx, err := localbare.Open(ctx, r.bare, r.dst, r.identity)
 	must(t, err)
-	watch := &membershipTransport{Transport: tx}
+	watch := &membershipTransport{Transport: tx, corrupt: wantErr == outergit.ErrUncertain}
 	var staged *wire.SignedHistory
 	client := outergit.Client{Binding: r.dst, Transport: watch, Verify: func(ctx context.Context, b outergit.Binding, line []outergit.Entry) error {
 		if int64(len(line)) == parent.Sequence {
@@ -112,6 +118,15 @@ func (w replacementWire) send(t *testing.T, parent, head evidence.Checkpoint, at
 		sent, err = client.Create(ctx, envs[0], prepare)
 	} else {
 		sent, err = client.Advance(ctx, parent.Commit, prepare, envs...)
+	}
+	if wantErr != nil {
+		if !errors.Is(err, wantErr) || sent.ExactReadback || sent.Update != want ||
+			wantErr == outergit.ErrBlocked && (watch.calls != 0 || sent.Dispatch != outergit.BeforeHandoff) ||
+			wantErr == outergit.ErrUncertain && (watch.calls != 1 || watch.rejected == nil || sent.Dispatch != outergit.TransferPossible) {
+			t.Fatal("wrong rejection or migration transfer boundary")
+		}
+		must(t, r.CheckHead(ctx, parent))
+		return
 	}
 	must(t, err)
 	if watch.calls != 1 || !sent.Local.Closed || !sent.Local.CASAttempted || sent.Update != want || !sent.ExactReadback ||
@@ -216,7 +231,7 @@ func replacementSource(t *testing.T, n int) (*fixture, replacementWire, evidence
 
 // ReserveGenesis accepts fresh exports only. Build the restricted controls
 // with access instead, so even D1 must come through bundle.Reissue.
-func replacementControls(t *testing.T, f *fixture, p publication, old replacementWire, at int64) (outergit.Envelope, evidence.Checkpoint, map[string][]byte, string) {
+func replacementControls(t *testing.T, f *fixture, p publication, old replacementWire, at int64) (outergit.Envelope, evidence.Checkpoint, map[string][]byte, string, replacementRoster) {
 	t.Helper()
 	r := f.publisher
 	approval, ring, epoch, proofs := f.approve(t)
@@ -230,8 +245,16 @@ func replacementControls(t *testing.T, f *fixture, p publication, old replacemen
 		}
 	}
 	files := map[string][]byte{}
+	roster := replacementRoster{Writer: proofs.writer, Reader: proofs.verifier, Custodian: proofs.custodian,
+		EpochKey: proofs.epoch, Epoch: 1, Proofs: proofs.proofs, Expires: proofs.expires}
 	err := approval.Stage(t.Context(), ring, func(ctx context.Context, to string, dir []byte, recipients []string, keys []byte) error {
-		if to != epoch || !slices.Equal(approval.Recipients(), recipients) {
+		fingerprints := make([]string, len(recipients))
+		for i, recipient := range recipients {
+			fingerprints[i] = hash([]byte(recipient))
+		}
+		if to != epoch || hash([]byte(to)) != roster.EpochKey || !slices.Equal(approval.Recipients(), recipients) ||
+			!slices.Contains(fingerprints, roster.Writer) || !slices.Contains(fingerprints, roster.Reader) ||
+			!slices.Contains(fingerprints, roster.Custodian) {
 			return ErrTrust
 		}
 		var err error
@@ -246,5 +269,5 @@ func replacementControls(t *testing.T, f *fixture, p publication, old replacemen
 	target, err := wire.PolicyTarget(files["access.age"], files["keys.age"])
 	must(t, err)
 	a, cp := replacementRecord(t, f, evidence.Checkpoint{}, wire.Record{Kind: wire.Authorize, Deadline: min(at+180, proofs.expires), Target: target}, nil, "")
-	return a, cp, files, epoch
+	return a, cp, files, epoch, roster
 }
