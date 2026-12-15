@@ -81,7 +81,18 @@ func (s *session) run(ctx context.Context) (Result, error) {
 		}
 		s.retryTip = before
 		parent := s.state.Pin
-		result, err := s.exchange(ctx, before, retry > 0)
+		previous := s.retryFlight
+		result, err := s.exchange(ctx, before, retry)
+		if s.batch != nil && s.state.Pending != nil {
+			// A new, closed sender earns one immediate read, including on
+			// the last pass. A failed read cannot earn another one.
+			if retry <= maxQueueRetries && errors.Is(err, ErrPending) && ctx.Err() == nil &&
+				s.canCheckBatch(previous) {
+				expected = s.retryTip
+				continue
+			}
+			return result, err
+		}
 		if !s.canRetry(err, retry, parent) {
 			return result, err
 		}
@@ -115,7 +126,7 @@ func (s *session) canRetry(err error, retry int, parent string) bool {
 	}
 	if s.state.Pending != nil {
 		// The next pass may only observe until it proves the outcome.
-		return retry < maxSyncRetries && errors.Is(err, ErrPending) && s.liveFlight()
+		return s.batch == nil && retry < maxSyncRetries && errors.Is(err, ErrPending) && s.liveFlight()
 	}
 	if !errors.Is(err, outergit.ErrMoved) {
 		return false
@@ -163,8 +174,12 @@ func backoff(ctx context.Context, retry int) error {
 	}
 }
 
-func (s *session) exchange(ctx context.Context, before gitraw.OID, retrying bool) (Result, error) {
+func (s *session) exchange(ctx context.Context, before gitraw.OID, retry int) (Result, error) {
 	req := s.req
+	retrying := retry > 0
+	if retry > maxQueueRetries && (s.batch == nil || !s.liveFlight()) {
+		return Result{}, ErrConflict
+	}
 	if err := s.connect(ctx, false); err != nil {
 		if s.state.Pending != nil {
 			return Result{}, ErrPending
@@ -172,19 +187,22 @@ func (s *session) exchange(ctx context.Context, before gitraw.OID, retrying bool
 		return Result{}, err
 	}
 	h, err := s.observe(ctx, s.state.Pin)
+	confirmed := false
 	if s.state.Pending != nil {
 		if err != nil || !retrying || !s.liveFlight() || ctx.Err() != nil {
 			return Result{}, ErrPending
 		}
-		confirmed, err := s.settle(h)
+		candidate := s.state.Pending.Candidate
+		confirmed, err = s.settle(h)
 		if err != nil {
 			return Result{}, err
 		}
-		if confirmed {
+		if confirmed && (s.batch == nil || h.last().id == candidate) {
 			return s.status("published"), nil
 		}
-		// A different direct child won. Use this same authenticated
-		// observation for the full inner audit and ordinary integration.
+		// Either the competing child won, or we were included under a
+		// successor. Verify and integrate the entire observed suffix before
+		// considering another publication or declaring a queue empty.
 	} else if err != nil {
 		return Result{}, err
 	} else if retrying && h.last().id == s.state.Pin {
@@ -216,11 +234,22 @@ func (s *session) exchange(ctx context.Context, before gitraw.OID, retrying bool
 		if req.Action == "encrypted.pull" {
 			return s.status("integrated"), nil
 		}
+		if confirmed {
+			if s.integrated != received.Range().Tip {
+				return Result{}, ErrConflict
+			}
+			return s.status("published"), nil
+		}
 		// The integration gate already checked the exact index, checkout,
 		// authority, presentation and installed closure under the lease.
 		if s.integrated == received.Range().Tip {
 			return s.status("up-to-date"), nil
 		}
+	}
+	if retry > maxQueueRetries {
+		// Read-only settlement after the final dispatch. A losing writer
+		// retains its integrated, unacknowledged suffix for the next drain.
+		return Result{}, ErrConflict
 	}
 	return s.publish(ctx, h, received, rs)
 }

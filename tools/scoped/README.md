@@ -140,7 +140,7 @@ python3 -I -B tools/scoped/queue_rehearsal.py "$NEW"
 python3 -I -B tools/scoped/load.py "$NEW" --agents 2 --rate 10 --duration 2m --burst 2 --queue
 ```
 
-Each run prints the report directory. Use a new directory with `--out` or
+Each load test prints the report directory. Use a new directory with `--out` or
 let the script choose a temporary one. The `events.jsonl` file records each
 scheduled change, agent, relative times and CLI results. The `summary.json`
 file records the workload, build, setup, drain, audit and timings. Compare
@@ -156,3 +156,19 @@ Audit discrepancies are distinct from local work left unpublished.
 Exit `0` means every scheduled change was acknowledged and verified.
 Exit `2` on a completed run means some changes were skipped or unresolved.
 Exit `1` indicates an audit discrepancy or harness failure.
+
+## Interrupted updates
+
+Exercise the controller against real local Git upload and receive services
+with delayed advertisements and lost replies. Run from the repository root
+with the native provider variables above, Go and the pinned modules already
+available. A temporary Go build overlay replaces only the SSH launcher with
+local Git processes at a single disposable destination. No network or SSH
+credentials are used. The default forces six competing children in a single
+drain. The extended run forces all sixteen attempts to lose and checks that
+the final read keeps the local commit ready without another send.
+
+```sh
+python3 -I -B tools/scoped/handoff_rehearsal.py
+python3 -I -B tools/scoped/handoff_rehearsal.py --exhaust
+```

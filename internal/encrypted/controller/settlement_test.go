@@ -14,6 +14,50 @@ import (
 	"github.com/ontopix/engram/internal/gitraw"
 )
 
+func TestBatchReadbackNeedsNewLiveReceipt(t *testing.T) {
+	tip, err := gitraw.ParseOID(gitraw.SHA1, strings.Repeat("a", 40))
+	replayOK(t, err)
+	makeSession := func() session {
+		base := &checkedPrefix{Outer: strings.Repeat("1", 40), Digest: strings.Repeat("2", 64)}
+		base.Proof.Operations = []string{"old"}
+		base.Proof.Tip = strings.Repeat("3", 40)
+		candidate := &checkedPrefix{}
+		candidate.Proof.Base, candidate.Proof.Tip = base.Proof.Tip, tip.String()
+		candidate.Proof.Operations = []string{"new", "old"}
+		f := flight{base.Outer, strings.Repeat("b", 40), strings.Repeat("c", 64), tip.String()}
+		sent := f
+		return session{
+			req:   Request{Action: "encrypted.sync", Drain: true},
+			state: checkpoint{Pin: base.Outer, Digest: base.Digest, Checked: base, Pending: &f},
+			batch: &dataBatch{tip: tip, after: 1}, candidate: candidate,
+			retryFlight: &sent, retryTip: tip, integrated: tip,
+		}
+	}
+	s := makeSession()
+	if !s.canCheckBatch(nil) || s.canCheckBatch(s.retryFlight) || s.canRetry(ErrPending, 0, s.state.Pin) {
+		t.Fatal("one observation per closed sender, never a blind retry")
+	}
+	for name, modify := range map[string]func(*session){
+		"manual":            func(s *session) { s.req.Drain = false },
+		"restarted":         func(s *session) { s.retryFlight = nil },
+		"wrong head":        func(s *session) { s.integrated = gitraw.OID{} },
+		"old attempt":       func(s *session) { s.state.Pending.Candidate = "other" },
+		"old checkpoint":    func(s *session) { s.state.Digest = "different" },
+		"missing proof":     func(s *session) { s.candidate = nil },
+		"wrong base":        func(s *session) { s.candidate.Proof.Base = "different" },
+		"wrong tip":         func(s *session) { s.candidate.Proof.Tip = "different" },
+		"missing operation": func(s *session) { s.candidate.Proof.Operations = nil },
+		"replay":            func(s *session) { s.state.Replay = &retainedReplay{} },
+		"installation":      func(s *session) { s.state.Install = &installation{} },
+	} {
+		next := makeSession()
+		modify(&next)
+		if next.canCheckBatch(nil) {
+			t.Errorf("accepted %s", name)
+		}
+	}
+}
+
 // The in-memory receipt can authorize another observation during this
 // invocation only. A durable checkpoint alone always requires recovery.
 func TestSyncSettlement(t *testing.T) {

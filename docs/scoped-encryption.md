@@ -286,10 +286,19 @@ encrypted pull or sync to learn about other writers when you have no
 local changes.
 
 When many writers compete, a queued batch can keep going beyond the
-five basic retries. Every extra pass requires a newly verified and
-integrated remote parent that another writer overtook before handoff.
-There are at most ten extra passes, with longer randomized delays and
-the same ten-minute deadline. An uncertain transfer gets no extra passes.
+five basic retries. A stale parent before handoff then requires verified
+progress and a longer randomized delay. For an update attempted and
+closed in this command, the worker can immediately check the outcome once.
+It can prepare a fresh update only after proving a competing child won,
+verifying unchanged declarations and integrating the winner. If it finds
+its own update followed by another writer's change, it integrates that
+change without sending a duplicate. Missing evidence leaves the attempt
+pending for explicit recovery.
+
+Each batch has at most sixteen publication attempts within the command's
+ten-minute deadline. A final read can still settle the last handoff.
+After a conflict, inspect `encrypted status --queue`. If it shows a
+ready suffix, drain the existing commits without recreating the notes.
 After resolving a replay offline, a `checkpoint` block calls for an
 explicit encrypted pull before draining the queue.
 

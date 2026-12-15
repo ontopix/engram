@@ -25,6 +25,22 @@ type dataBatch struct {
 	keys  map[string][]byte
 }
 
+// Only the live command can pair an attempted, closed conditional update
+// with its outgoing proof. A persisted intent by itself cannot do this.
+func (s *session) canCheckBatch(previous *flight) bool {
+	if s.batch == nil || s.req.Action != "encrypted.sync" || (!s.req.Drain && s.req.Watch <= 0) ||
+		s.state.Install != nil || s.state.Replay != nil || !s.liveFlight() ||
+		s.retryFlight == previous || s.integrated != s.retryTip {
+		return false
+	}
+	base, next := s.state.Checked, s.candidate
+	return base != nil && next != nil && base.Outer == s.state.Pin &&
+		base.Digest != "" && base.Digest == s.state.Digest &&
+		len(base.Proof.Operations) >= s.batch.after && s.batch.after > 0 &&
+		next.Proof.Base == base.Proof.Tip && next.Proof.Tip == s.state.Pending.Inner &&
+		len(next.Proof.Operations) == len(base.Proof.Operations)+1
+}
+
 func (s *session) inspectQueue(ctx context.Context) (*QueueStatus, error) {
 	blocked := func(reason string, err error) (*QueueStatus, error) {
 		return &QueueStatus{State: "blocked", Reason: reason}, err

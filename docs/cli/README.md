@@ -1736,12 +1736,22 @@ view. A new attempt requires a full check of the incoming changes,
 continued authority, unchanged declarations and the same clean local
 head. No pack is blindly resent.
 
-After those five retries, an admitted `--drain` or `--watch` batch may
-make up to ten more attempts within the same command deadline. Each
-extra attempt requires that the preceding pass integrated a newly
-verified parent, then found it stale before handing off any data.
-The worker staggers these attempts over longer intervals. A pending
-transfer never qualifies for the extended budget.
+An admitted `--drain` or `--watch` batch may make at most sixteen
+publication attempts within the same command deadline. After the first
+six, a stale advertisement before handoff permits another attempt only
+if that pass also integrated a newly verified parent. The worker staggers
+these attempts over longer intervals.
+
+After an attempted update whose sender closed within this batch, the
+worker may read once to reconcile that exact update. An unchanged parent,
+a failed read or ambiguous evidence stops the worker. If a signed direct
+competitor won, it must verify the winning history, check every intervening
+declaration and integrate the winner before preparing another update.
+If the original update is already included under a successor, the worker
+verifies and integrates the successor without publishing the update again.
+After the last attempt it can still reconcile and integrate, but cannot
+send another update. An outstanding local suffix then requires another
+explicit drain.
 
 An unresolved handoff left by a previous invocation requires explicit
 `encrypted recover`. An unchanged parent cannot resolve a handoff.
