@@ -7,6 +7,7 @@ import (
 	"github.com/ontopix/engram/internal/cli"
 	"github.com/ontopix/engram/internal/encrypted/plainblock"
 	"github.com/ontopix/engram/internal/gitraw"
+	"github.com/ontopix/engram/internal/transport"
 )
 
 // RegisterEncryptedBlock installs the ordinary transport veto after reference
@@ -19,7 +20,7 @@ func RegisterEncryptedBlock(app *cli.App) {
 	}
 	for _, name := range []cli.CommandName{
 		cli.CommandPush, cli.CommandSync, cli.CommandPull, cli.CommandShared,
-		cli.CommandConfigSyncGrant, cli.CommandCommit, cli.CommandClone, cli.CommandSetup,
+		cli.CommandConfigSyncGrant, cli.CommandCommit, cli.CommandClone,
 	} {
 		inner := app.Handlers[name]
 		if inner == nil {
@@ -51,7 +52,7 @@ func plaintextDenied(ctx context.Context) cli.Result {
 	if result := cancellation(ctx); result != nil {
 		return *result
 	}
-	return commandError(cli.ErrorTrust, "cannot authorize plaintext transport for this checkout")
+	return commandError(cli.ErrorTrust, transport.ErrPlaintext.Error())
 }
 
 func (b encryptedBlock) Run(ctx context.Context, inv *cli.Invocation) cli.Result {
@@ -71,8 +72,8 @@ func (b encryptedBlock) Run(ctx context.Context, inv *cli.Invocation) cli.Result
 		if inv.Options.Has("dry-run") || inv.Options.Has("no-sync") && !inv.Options.Has("sync") {
 			return b.inner.Run(ctx, inv)
 		}
-	case cli.CommandClone, cli.CommandSetup:
-		return b.acquisition(ctx, inv)
+	case cli.CommandClone:
+		return b.clone(ctx, inv)
 	}
 	root, err := selectedStore(inv)
 	if err != nil {

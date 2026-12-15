@@ -179,9 +179,14 @@ func Run(ctx context.Context, options Options) (Result, error) {
 	if err != nil {
 		return result, err
 	}
+	// Preflight every pair from the same manifest used below. Never reload
+	// project configuration between this check and acquisition.
 	destinations := make([]string, len(config.Attachments))
 	for index, configured := range config.Attachments {
 		destinations[index] = filepath.Join(memoryDir, configured.Name)
+		if err := transport.CheckPlaintext(ctx, configured.URL, destinations[index]); err != nil {
+			return result, err
+		}
 	}
 	memoryPlan, err := options.PlanManaged(project, memoryFile, memoryDir, destinations)
 	if err != nil {
@@ -226,6 +231,10 @@ func Run(ctx context.Context, options Options) (Result, error) {
 		result.Changed = result.Changed || created
 	}
 	for index, configured := range config.Attachments {
+		// Local markers can change during earlier acquisitions.
+		if err := transport.CheckPlaintext(ctx, configured.URL, destinations[index]); err != nil {
+			return result, err
+		}
 		acquired, acquireErr := acquireOne(ctx, configured, destinations[index], validationScope, options.AcquireClone, options.AcquireReuse)
 		if acquireErr != nil {
 			return result, acquireErr

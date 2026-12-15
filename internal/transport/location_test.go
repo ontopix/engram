@@ -1,8 +1,11 @@
 package transport
 
 import (
+	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -10,6 +13,51 @@ import (
 
 	"github.com/ontopix/engram/internal/testpath"
 )
+
+func TestCheckPlaintextLocalEndpoints(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "memory store.git")
+	git := filepath.Join(root, ".git")
+	if err := os.MkdirAll(git, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(git, "HEAD"), []byte("ref: refs/heads/main\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	urls := []string{
+		testpath.FileURL(root), testpath.FileURL(git), testpath.FileURL(root) + "/",
+		strings.TrimSuffix(testpath.FileURL(root), ".git"),
+		strings.Replace(testpath.FileURL(git), "file://", "file://localhost", 1),
+	}
+	if runtime.GOOS != "windows" {
+		link := filepath.Join(t.TempDir(), "alias")
+		if err := os.Symlink(git, link); err != nil {
+			t.Fatal(err)
+		}
+		urls = append(urls, testpath.FileURL(link), testpath.FileURL(link)+"/..")
+	}
+	for _, url := range urls {
+		if err := ValidateLocation(url); err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckPlaintext(t.Context(), url, ""); err != nil {
+			t.Fatalf("ordinary endpoint %s: %v", url, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(git, "engram-encrypted-v1"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, url := range urls {
+		if err := CheckPlaintext(t.Context(), url, ""); !errors.Is(err, ErrPlaintext) {
+			t.Fatalf("marked endpoint %s: %v", url, err)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := CheckPlaintext(ctx, urls[0], ""); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled check: %v", err)
+	}
+}
 
 func TestValidateLocationClosedSurface(t *testing.T) {
 	t.Parallel()

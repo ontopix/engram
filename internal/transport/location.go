@@ -1,6 +1,6 @@
-// Package transport validates the closed repository-location surface used by
-// clone and computes its deterministic default destination. It performs no
-// network or Git operation.
+// Package transport validates repository locations and computes default
+// destinations without network access. Only the separate plaintext check
+// may consult local Git metadata.
 package transport
 
 import (

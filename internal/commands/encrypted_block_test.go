@@ -99,6 +99,54 @@ func TestEncryptedBlockPreservesUnmarkedGrant(t *testing.T) {
 	}
 }
 
+func TestEncryptedBlockRemoteFromOrdinaryCheckout(t *testing.T) {
+	root, app := blockFixture(t)
+	remote, _ := blockFixture(t)
+	installManagedGuard(t, root)
+	appendFile(t, filepath.Join(root, ".git", "config"), fmt.Sprintf(`
+[remote "origin"]
+	url = %s
+[remote "admin"]
+	url = %s
+[remote "redirect"]
+	url = %s
+	pushurl = %s
+[branch "main"]
+	remote = origin
+	merge = refs/heads/main
+`, testpath.FileURL(remote), testpath.FileURL(filepath.Join(remote, ".git")),
+		testpath.FileURL(t.TempDir()), testpath.FileURL(remote)))
+	defer trapNetworkGit(t)()
+	// Both spellings work until the other checkout becomes protected.
+	for _, name := range []string{"admin", "origin"} {
+		assertEnvelope(t, runApp(t, app, root, "config", "sync", "grant", name), "config.sync.grant", cli.OutcomeOK, 0)
+	}
+	if err := plainblock.Mark(t.Context(), remote, blockID); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"pull"}, {"pull", "admin"}, {"push"}, {"push", "admin"}, {"push", "redirect"},
+		{"sync"}, {"sync", "admin"}, {"shared", "origin", "--refresh"},
+		{"shared", "admin", "--refresh"}, {"config", "sync", "grant", "origin"},
+	} {
+		got := runApp(t, app, root, args...)
+		if got.ExitStatus != 2 || got.Outcome != cli.OutcomeError || got.Error == nil ||
+			!strings.Contains(got.Error.Message, "plaintext") || strings.Contains(got.Error.Message, remote) {
+			t.Fatalf("%v did not reject the marked file remote: %#v", args, got)
+		}
+	}
+	// A grant issued before enrollment must not bypass selection. Preserve
+	// the newly accepted commit and report the blocked synchronization.
+	got := commitChange(t, app, root, "topics/why-files.md", "Local edit.")
+	assertEnvelope(t, got, "commit", cli.OutcomeIssues, 1)
+	result := decodeObject(t, got.Result)
+	report, ok := result["sync"].(map[string]any)
+	if !ok || report["trigger"] != "grant" || report["outcome"] != "error" ||
+		result["commit"] != head(t, root) || !bytes.Contains(got.Result, []byte("plaintext")) {
+		t.Fatalf("unexpected commit result: %s", got.Result)
+	}
+}
+
 func assertPlaintextDenied(t *testing.T, got wireEnvelope) {
 	t.Helper()
 	if got.Outcome != cli.OutcomeError || got.ExitStatus != 2 || got.Error == nil ||
@@ -324,7 +372,7 @@ func TestEncryptedBlockOnlyGuardsTransport(t *testing.T) {
 			t.Fatalf("local operation %v failed: %#v", args, result)
 		}
 	}
-	for _, name := range []cli.CommandName{encrypted, cli.CommandInit, cli.CommandAdd, cli.CommandNew} {
+	for _, name := range []cli.CommandName{encrypted, cli.CommandInit, cli.CommandAdd, cli.CommandNew, cli.CommandSetup} {
 		if _, unchanged := app.Handlers[name].(cli.HandlerFunc); !unchanged {
 			t.Fatalf("wrapped %v", name)
 		}

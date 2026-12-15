@@ -97,6 +97,9 @@ func Select(ctx context.Context, root, headRef string, arguments []string, direc
 	if err := transport.ValidateLocation(selectedURLs[0]); err != nil {
 		return Selection{}, fmt.Errorf("remote %q URL: %w", remote, err)
 	}
+	if err := transport.CheckPlaintext(ctx, selectedURLs[0], ""); err != nil {
+		return Selection{}, err
+	}
 	return Selection{Remote: remote, Branch: branch, RemoteRef: "refs/heads/" + branch, URL: selectedURLs[0]}, nil
 }
 
