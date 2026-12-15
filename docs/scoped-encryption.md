@@ -215,8 +215,15 @@ for the earlier set. Coordinate writers before removing a key.
 - The current implementation bounds a line to 512 publications, 4,096
   outer objects and 96 MiB of framed content. There are at most 256 scopes
   per publication, 256 identities per effective set, 2 MiB per encrypted
-  keyring and 64 MiB per data box. Inner object and expansion budgets apply.
-  Every reception verifies history. Measure growth before a larger trial.
+  keyring and 64 MiB per data box.
+- The inner audit allows 16 MiB per object and 128 MiB of expanded
+  history, including repeated reads of unchanged attachments across
+  commits. An unchanged 5 MiB attachment alone costs 130 MiB across 26
+  snapshots. Even a small increment can therefore exceed the limit.
+  Additional directory scopes also send their full projected files with
+  each publication. Measure both costs on an isolated copy before a trial.
+  Test a fresh clone and one more publication with the projected workload.
+  A successful initial push alone does not establish capacity for ongoing use.
 - The local CLI vetoes ordinary publication of marked and keyed histories.
   Direct Git, other tools and older clients do not enforce this veto. Keep
   plaintext checkouts isolated from general Git publishing credentials.
