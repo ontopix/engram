@@ -70,12 +70,13 @@ func (h *installedHost) Authorize(ctx context.Context, check bindinggate.Check) 
 	default:
 		return ErrTrust
 	}
-	allowed := h.log.Pin.Grant.Access == "reader" && h.request.Mode == bindinggate.Manual && h.request.Action == bindinggate.Refresh ||
-		h.log.Pin.Grant.Access == "writer" && h.request.Mode == bindinggate.Automatic && h.request.Action == bindinggate.Synchronize
+	reader := h.log.Pin.Grant.Access == "reader" && h.request.Mode == bindinggate.Manual && h.request.Action == bindinggate.Refresh
+	writer := h.log.Pin.Grant.Access == "writer" && h.request.Mode == bindinggate.Automatic && h.request.Action == bindinggate.Synchronize
+	reacquire := reader && check.Step == bindinggate.Use
 	s, err := h.log.Read(ctx)
 	if err != nil || check.Request != want || s.Installation != h.receipt || s.Installation.CompletedAt == 0 ||
-		s.RefreshRequired || s.Receiving || len(s.Holds) != 0 || s.Pending.At != 0 || s.Conflict.Kind != "" ||
-		!allowed || s.Observed.Head.Binding != h.pin.Target.Binding {
+		s.RefreshRequired && !reacquire || s.Receiving || len(s.Holds) != 0 || s.Pending.At != 0 || s.Conflict.Kind != "" ||
+		(!reader && !writer) || s.Observed.Head.Binding != h.pin.Target.Binding {
 		return ErrTrust
 	}
 	at, err := h.Now(ctx)
@@ -97,9 +98,16 @@ func bindInstalled(t *testing.T, cfg Config, j clonejournal.Journal, dest string
 		Target: datajournal.Pin{Binding: j.Pin.Binding, Checkout: j.Pin.Checkout, Branch: j.Pin.Branch}}
 	h := &installedHost{pin: pin, request: request, log: j, receipt: before.Installation,
 		route: bindinggate.Route{Binding: cfg.Binding, Identity: cfg.Identity, Fetch: cfg.Bare, Publish: cfg.Bare}}
+	gate := physicalGate(t, cfg, pin, h)
+	must(t, gate.Bind(ctx, request.Tip))
+	return h, gate
+}
+
+func physicalGate(t *testing.T, cfg Config, pin bindinggate.Pin, h bindinggate.Host) bindinggate.Gate {
+	t.Helper()
 	store, anchor, err := journalstore.Data(private(t), &witness{})
 	must(t, err)
-	gate := bindinggate.Gate{Host: h, Pin: pin, Store: store, Anchor: anchor, Provider: func(ctx context.Context, p bindinggate.Pin) error {
+	return bindinggate.Gate{Host: h, Pin: pin, Store: store, Anchor: anchor, Provider: func(ctx context.Context, p bindinggate.Pin) error {
 		if p != pin || hash(cfg.Root) != p.Target.Root {
 			return ErrTrust
 		}
@@ -109,8 +117,6 @@ func bindInstalled(t *testing.T, cfg Config, j clonejournal.Journal, dest string
 		_, e := ageprovider.Open(ctx, cfg.AgeDir)
 		return e
 	}}
-	must(t, gate.Bind(ctx, request.Tip))
-	return h, gate
 }
 
 // The reader still has D2 installed when D3 has already been published.
@@ -199,6 +205,26 @@ func refreshInstalledReader(t *testing.T, cfg Config, reader *Reader, j clonejou
 	h.route = originalRoute
 	if calls != 0 {
 		t.Fatal("absent or redirected permission reached the transport")
+	}
+	// Interrupt the first scan before it can authenticate any new
+	// restriction. Only a separate, authorized refresh may recover.
+	interrupted := *reader
+	interrupted.bare = filepath.Join(private(t), "unavailable")
+	_, err = views.Refresh(ctx, func(ctx context.Context, log clonejournal.Journal, generation uint64) (clonejournal.State, sharedview.Received, error) {
+		s, result, e := interrupted.Receive(ctx, log, generation, key, nil)
+		return s, sharedview.Received(result), e
+	})
+	if !errors.Is(err, sharedview.ErrRefresh) {
+		t.Fatal("failed acquisition did not require a new observation")
+	}
+	failed, err := j.Read(ctx)
+	must(t, err)
+	if !failed.RefreshRequired || failed.Receiving || len(failed.Holds) != 0 || failed.Observed != before.Observed ||
+		failed.Installation != before.Installation || failed.Generation <= before.Generation {
+		t.Fatal("failed scan advanced observation or lost the prior checkpoint")
+	}
+	if _, e := views.Offline(ctx, sharedview.Received(prior)); !errors.Is(e, sharedview.ErrRefresh) {
+		t.Fatal("previous view bypassed the refresh requirement")
 	}
 	fresh, err := views.Refresh(ctx, acquire)
 	must(t, err)

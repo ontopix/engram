@@ -124,6 +124,36 @@ func (s slowStore) CompareAndSwap(ctx context.Context, old, next datajournal.Sea
 	return err
 }
 
+func TestPreflightSharesTrustedTime(t *testing.T) {
+	ctx := t.Context()
+	f := newFixture(t, "sha1")
+	r := f.enroll(t, Automatic)
+	if f.g.PreflightObserved(ctx, r, nil) != ErrCapability {
+		t.Fatal("missing publication clock accepted")
+	}
+	var high int64
+	observe := func(at int64) error {
+		if at < high {
+			return ErrTime
+		}
+		high = at
+		return nil
+	}
+	f.h.during = func(Check) { f.h.now = 120 }
+	must(t, f.g.PreflightObserved(ctx, r, observe))
+	if high != 120 {
+		t.Fatal("failed to report the final permission time")
+	}
+	high = 130 // a separate protected journal has already advanced
+	if f.g.PreflightObserved(ctx, r, observe) != ErrTime {
+		t.Fatal("ignored a later publication floor")
+	}
+	f.h.now, f.h.during = r.Expires, nil
+	if f.g.PreflightObserved(ctx, r, observe) != ErrTime || high != r.Expires {
+		t.Fatal("lost the trusted expiry sample")
+	}
+}
+
 func TestExpiryDuringPersistence(t *testing.T) {
 	f := newFixture(t, "sha1")
 	r := f.enroll(t, Manual)

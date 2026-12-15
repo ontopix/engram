@@ -147,6 +147,7 @@ type Gate struct {
 	Anchor   datajournal.Anchor
 	Host     Host
 	Provider func(context.Context, Pin) error
+	observe  func(int64) error
 }
 
 func (Pin) Format(f fmt.State, _ rune)       { fmt.Fprint(f, "[private pin]") }
@@ -179,6 +180,17 @@ func (g Gate) Revoke(ctx context.Context, id string) error {
 // Preflight returns no reusable capability. Every error stops the operation.
 func (g Gate) Preflight(ctx context.Context, r Request) error {
 	return g.run(ctx, Use, r)
+}
+
+// PreflightObserved also feeds trusted samples into the caller's protected
+// timeline. This synchronous callback conveys no permission. A refused
+// sample denies the operation even if the gate's own floor was lower.
+func (g Gate) PreflightObserved(ctx context.Context, r Request, observe func(int64) error) error {
+	if observe == nil {
+		return ErrCapability
+	}
+	g.observe = observe
+	return g.Preflight(ctx, r)
 }
 
 var aliasName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$`)

@@ -114,7 +114,7 @@ func publishFromInstallation(t *testing.T, cfg Config, keys additionalWriter, mi
 		var gate bindinggate.Gate
 		installation, gate = bindInstalled(t, cfg, j, dest, permission)
 		must(t, gate.Grant(ctx, permission))
-		writer.automatic, host.automaticGrant = &gate, permission.ID
+		writer.permission, host.automaticGrant = &gate, permission.ID
 	}
 	tip := incrementSource(t, b, "Private update by an authorized restored writer")
 	if automatic {
@@ -135,9 +135,9 @@ func publishFromInstallation(t *testing.T, cfg Config, keys additionalWriter, mi
 		// Keep the commit and make no observation, even via another protocol.
 		before, e := j.Read(ctx)
 		must(t, e)
-		denied, missing := writer, *writer.automatic
+		denied, missing := writer, *writer.permission
 		missing.Provider = nil
-		denied.automatic = &missing
+		denied.permission = &missing
 		if _, draft, e := denied.prepare(ctx, state.Generation, req, export); !errors.Is(e, ErrTrust) || draft != nil {
 			t.Fatal("automatic operation ignored provider loss")
 		}

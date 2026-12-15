@@ -293,7 +293,11 @@ func exerciseIncrement(t *testing.T, inner, outer, fault string) {
 	tx, err := localbare.Open(ctx, r.bare, r.dst, r.identity)
 	must(t, err)
 	lost := &lostDataReply{Transport: tx, log: log}
-	if fault == "guarded" || fault == "guarded-policy" {
+	if fault == "automatic-clock" {
+		automaticClock(t, &w, host, lost, published)
+		return
+	}
+	if strings.HasPrefix(fault, "guarded") {
 		exerciseGuarded(t, &w, host, lost, published, fault)
 		return
 	}

@@ -133,6 +133,9 @@ func (s *session) clock(ctx context.Context, g Gate, expires int64) error {
 	if err != nil || now <= 0 || now < s.TimeFloor || ctx.Err() != nil {
 		return ErrTime
 	}
+	if g.observe != nil && g.observe(now) != nil {
+		return ErrTime
+	}
 	if now > s.TimeFloor {
 		s.TimeFloor = now
 		if s.Generation != 0 {

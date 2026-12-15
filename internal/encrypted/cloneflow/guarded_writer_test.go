@@ -8,6 +8,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/ontopix/engram/internal/encrypted/bindinggate"
 	"github.com/ontopix/engram/internal/encrypted/bundle"
 	"github.com/ontopix/engram/internal/encrypted/checkout"
 	"github.com/ontopix/engram/internal/encrypted/clonejournal"
@@ -117,10 +118,11 @@ func exerciseGuarded(t *testing.T, w *incrementalWriter, host *incrementHost, tx
 	ctx, j := t.Context(), w.decisions
 	initial := published.release.Result
 	d := guardedDecision(initial)
+	permission := bindSource(t, w, host, published)
 	s, err := j.Read(ctx)
 	must(t, err)
 	var tip gitraw.OID
-	if fault == "guarded" {
+	if fault != "guarded-policy" {
 		reservation, err := j.Reserve(ctx, s.Generation, d, initial.Tip)
 		must(t, err)
 		tip = incrementSource(t, host.f, "Synthetic protected acceptance")
@@ -144,8 +146,43 @@ func exerciseGuarded(t *testing.T, w *incrementalWriter, host *incrementHost, tx
 		host.administration = admin.j
 	}
 	req, export := host.authorizeDecision(t, w, initial, tip, d)
+	permission.grant = bindinggate.Request{ID: req.Authority.Grant, Decision: d.ID, Tip: tip.String(),
+		Mode: bindinggate.Guarded, Action: bindinggate.Publish, Expires: req.Authority.Expires}
+	must(t, w.permission.Grant(ctx, permission.grant))
 	data, err := j.Data.Read(ctx)
 	must(t, err)
+	if fault == "guarded-replaced" || fault == "guarded-dispatch" {
+		var draft *preparedIncrement
+		if fault == "guarded-dispatch" {
+			data, draft, err = w.prepare(ctx, data.Generation, req, export)
+			must(t, err)
+		}
+		before, err := w.acquisition.Read(ctx)
+		must(t, err)
+		replaceGuardedRef(t, host, tip.String())
+		if fault == "guarded-replaced" {
+			_, draft, err = w.prepare(ctx, data.Generation, req, export)
+			if draft != nil {
+				t.Fatal("prepared data for a replaced branch")
+			}
+		} else {
+			_, err = w.handoff(ctx, data, draft, tx, hash([]byte(nonce())))
+		}
+		if !errors.Is(err, ErrTrust) || tx.calls != 0 {
+			t.Fatalf("replaced branch did not stop publication: %v", err)
+		}
+		after, err := w.acquisition.Read(ctx)
+		must(t, err)
+		held, err := j.Read(ctx)
+		must(t, err)
+		retained, err := j.Data.Read(ctx)
+		must(t, err)
+		if after.Generation != before.Generation || !held.Active() || held.Hold.Decision != d ||
+			held.Hold.Tip != tip.String() || retained.Last() != data.Last() {
+			t.Fatal("branch replacement reached observation or changed a protected obligation")
+		}
+		return
+	}
 	if fault == "guarded-policy" {
 		_, draft, err := w.prepare(ctx, data.Generation, req, func(context.Context, evidence.Checkpoint) (*bundle.Verified, error) {
 			t.Fatal("guard replaced its policy before export")
