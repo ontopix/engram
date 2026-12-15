@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -18,6 +19,49 @@ import (
 	"github.com/ontopix/engram/internal/gitraw"
 	"github.com/ontopix/engram/internal/snapshot"
 )
+
+func TestProjectionOwnsOneBatchPerTree(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	root := newGitRepository(t, gitraw.SHA1, true)
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	// Fail only after Git returned a complete, otherwise valid snapshot.
+	script := `#!/bin/sh
+dir=${0%/*}
+real='` + strings.ReplaceAll(git, "'", "'\\''") + `'
+case " $* " in
+    *" cat-file --batch "*)
+        echo batch >> "$dir/calls"
+        "$real" "$@" || exit 1
+        if test -f "$dir/late-failure"; then exit 23; fi
+        exit 0 ;;
+    *) exec "$real" "$@" ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	store := openStore(t, root)
+	if _, err := store.Staged(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	calls, err := os.ReadFile(filepath.Join(dir, "calls"))
+	if err != nil || string(calls) != "batch\nbatch\n" {
+		t.Fatalf("want independent accepted and staged batches, got %q, %v", calls, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "late-failure"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if view, err := store.Accepted(t.Context()); err == nil || view != nil {
+		t.Fatal("returned a snapshot after a failed batch")
+	}
+}
 
 func TestLogMaximumCountTraversesOnlyAvailableHistory(t *testing.T) {
 	root := newGitRepository(t, gitraw.SHA1, true)

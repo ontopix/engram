@@ -263,10 +263,18 @@ func (b Bridge) run(ctx context.Context, action Action, t Target, received *bund
 		return Result{}, ErrBlocked
 	}
 	capture := inventory{source: received, left: limits, objects: make(map[gitraw.OID]gitraw.Object)}
+	var raw *gitraw.Audit
 	if received == nil {
-		capture.source = repo
+		e = repo.WithBatch(ctx, func(reader gitraw.Reader) error {
+			capture.source = reader
+			defer func() { capture.source = nil }()
+			var err error
+			raw, err = gitraw.AuditLineage(ctx, &capture, t.Span.Tip)
+			return err
+		})
+	} else {
+		raw, e = gitraw.AuditLineage(ctx, &capture, t.Span.Tip)
 	}
-	raw, e := gitraw.AuditLineage(ctx, &capture, t.Span.Tip)
 	if e != nil || !raw.Complete || len(raw.Findings) != 0 || len(raw.Commits) == 0 {
 		return Result{}, ErrAudit
 	}

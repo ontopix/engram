@@ -5,28 +5,46 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
+	"os/exec"
 	"strconv"
 	"strings"
 )
 
-// A batchReader is private to one synchronous traversal. There is only one
+// A BatchReader is private to one synchronous traversal. There is only one
 // outstanding request, so a failed exchange cannot misalign later requests.
-type batchReader struct {
+type BatchReader struct {
 	format ObjectFormat
 	input  io.Writer
 	output *bufio.Reader
 }
 
-// withBatch owns the pipes and process for the entire traversal, including
-// the final EOF and exit status. No reader or Git state survives the call.
-func (r *Repository) withBatch(ctx context.Context, use func(Reader) error) (err error) {
+// WithBatch lends one sequential, isolated cat-file stream to use. It
+// must not escape the callback. Publish the result only if WithBatch
+// succeeds, including the final protocol and process checks. Each new
+// traversal starts a fresh process, even on an already open Repository.
+func (r *Repository) WithBatch(ctx context.Context, use func(Reader) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if r == nil {
 		return &Error{Kind: FailureRepository, Op: "start-cat-file", Detail: "repository is unavailable"}
 	}
-	command := r.runner.command(ctx, "cat-file", "--batch")
+	return WithBatchCommand(ctx, r.runner.command(ctx, "cat-file", "--batch"), r.Format, func(batch *BatchReader) error {
+		return use(batch)
+	})
+}
+
+// WithBatchCommand runs a caller-isolated git cat-file --batch process.
+// This permits private bare databases with their own Git configuration.
+// The unstarted command must use ctx and have no redirected streams.
+func WithBatchCommand(ctx context.Context, command *exec.Cmd, format ObjectFormat, use func(*BatchReader) error) (err error) {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if command == nil || command.Stderr != nil || command.Stdin != nil || command.Stdout != nil || use == nil {
+		return &Error{Kind: FailureCapability, Op: "start-cat-file"}
+	}
 	input, err := command.StdinPipe()
 	if err != nil {
 		return &Error{Kind: FailureIO, Op: "cat-file-stdin", Err: err}
@@ -62,7 +80,7 @@ func (r *Repository) withBatch(ctx context.Context, use func(Reader) error) (err
 			err = &Error{Kind: FailureGit, Op: "wait-cat-file", Err: waitErr}
 		}
 	}()
-	reader := &batchReader{format: r.Format, input: input, output: bufio.NewReader(output)}
+	reader := &BatchReader{format: format, input: input, output: bufio.NewReader(output)}
 	if err := use(reader); err != nil {
 		return err
 	}
@@ -80,7 +98,16 @@ func (r *Repository) withBatch(ctx context.Context, use func(Reader) error) (err
 	return nil
 }
 
-func (r *batchReader) ReadObject(ctx context.Context, oid OID) (Object, error) {
+func (r *BatchReader) ReadObject(ctx context.Context, oid OID) (Object, error) {
+	return r.ReadObjectLimit(ctx, oid, math.MaxInt64)
+}
+
+// ErrObjectLimit stops a traversal before consuming an oversized payload.
+var ErrObjectLimit = errors.New("gitraw: object exceeds read budget")
+
+// ReadObjectLimit checks the declared length before reading the body. As
+// with other framing errors, a limit failure must end the traversal.
+func (r *BatchReader) ReadObjectLimit(ctx context.Context, oid OID, limit int64) (Object, error) {
 	if err := ctx.Err(); err != nil {
 		return Object{}, err
 	}
@@ -90,13 +117,13 @@ func (r *batchReader) ReadObject(ctx context.Context, oid OID) (Object, error) {
 	if _, err := io.WriteString(r.input, oid.String()+"\n"); err != nil {
 		return Object{}, &Error{Kind: FailureIO, Op: "request-object", OID: oid, Err: err}
 	}
-	return readBatchResponse(r.output, oid)
+	return readBatchResponse(r.output, oid, limit)
 }
 
 // A malformed *response* means Git failed to supply evidence. It must not
 // become E601, which requires an actual malformed object or wrong type.
 // Only an exact "missing" response permits continuing after a read failure.
-func readBatchResponse(output *bufio.Reader, oid OID) (Object, error) {
+func readBatchResponse(output *bufio.Reader, oid OID, limit int64) (Object, error) {
 	failure := func(detail string, err error) (Object, error) {
 		return Object{}, &Error{Kind: FailureGit, Op: "read-object", OID: oid, Detail: detail, Err: err}
 	}
@@ -122,6 +149,9 @@ func readBatchResponse(output *bufio.Reader, oid OID) (Object, error) {
 	size, err := strconv.ParseUint(length, 10, 63)
 	if err != nil || (len(length) > 1 && length[0] == '0') {
 		return failure("invalid cat-file object size", nil)
+	}
+	if int64(size) > limit {
+		return Object{}, ErrObjectLimit
 	}
 	// Never allocate the declared size up front. A huge, truncated frame
 	// must cost memory proportional only to bytes actually received.

@@ -82,6 +82,28 @@ func TestRefuseLocalOverlays(t *testing.T) {
 	clean(t, c)
 }
 
+// A batch can share the bytes of a Git object within one traversal. It
+// still owes the expansion cost of every snapshot that uses those bytes.
+func TestIncrementAccountsForUnchangedAttachment(t *testing.T) {
+	c, f := codec(t), setup(t, gitraw.SHA1)
+	c.Limits.ObjectBytes = 192 << 10
+	c.Limits.ExpandedBytes = 256 << 10
+	base := f.head(t)
+	_, err := c.Export(t.Context(), f.root, gitraw.OID{}, base)
+	check(t, err)
+
+	f.write(t, "small.txt", []byte("tiny increment"))
+	tip := f.commit(t, "retain the same large attachment")
+	if v, err := c.Export(t.Context(), f.root, base, tip); v != nil || err != ErrLimit {
+		t.Fatalf("increment exceeded expansion budget: %v", err)
+	}
+	clean(t, c)
+	c.Limits.ExpandedBytes *= 2
+	_, err = c.Export(t.Context(), f.root, base, tip)
+	check(t, err)
+	clean(t, c)
+}
+
 func TestBudgetsAndAbandonedQuarantine(t *testing.T) {
 	c, f := codec(t), setup(t, gitraw.SHA1)
 	ctx := t.Context()

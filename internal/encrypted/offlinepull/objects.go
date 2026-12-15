@@ -83,15 +83,21 @@ func same(a, b gitraw.Object) bool {
 // never a ref, a checkout or authority to retry.
 func (c *inventory) compare(ctx context.Context, repo *gitraw.Repository, importMissing bool, check func() error) error {
 	var missing []gitraw.Object
-	for id, want := range c.objects {
-		got, err := repo.ReadObject(ctx, id)
-		if importMissing && errors.Is(err, gitraw.ErrMissingObject) {
-			missing = append(missing, want)
-			continue
+	err := repo.WithBatch(ctx, func(reader gitraw.Reader) error {
+		for id, want := range c.objects {
+			got, err := reader.ReadObject(ctx, id)
+			if importMissing && errors.Is(err, gitraw.ErrMissingObject) {
+				missing = append(missing, want)
+				continue
+			}
+			if err != nil || !same(got, want) {
+				return ErrAudit
+			}
 		}
-		if err != nil || !same(got, want) {
-			return ErrAudit
-		}
+		return nil
+	})
+	if err != nil {
+		return ErrAudit
 	}
 	if len(missing) == 0 {
 		return nil

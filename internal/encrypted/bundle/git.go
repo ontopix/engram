@@ -6,13 +6,13 @@ import (
 	"crypto/sha1" // Git object identity only.
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 
 	"github.com/ontopix/engram/internal/gitraw"
@@ -21,7 +21,7 @@ import (
 
 type database string
 
-func (db database) run(ctx context.Context, in io.Reader, limit int64, args ...string) ([]byte, error) {
+func (db database) command(ctx context.Context, args ...string) *exec.Cmd {
 	global := []string{"--no-pager", "--no-optional-locks", "--no-replace-objects", "--no-lazy-fetch",
 		"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-c", "protocol.allow=never",
 		"-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "pack.threads=1"}
@@ -33,6 +33,11 @@ func (db database) run(ctx context.Context, in io.Reader, limit int64, args ...s
 	if runtime.GOOS == "windows" {
 		cmd.Env = append(cmd.Env, "SystemRoot="+os.Getenv("SystemRoot"))
 	}
+	return cmd
+}
+
+func (db database) run(ctx context.Context, in io.Reader, limit int64, args ...string) ([]byte, error) {
+	cmd := db.command(ctx, args...)
 	out := limitedBuffer{ctx: ctx, limit: limit}
 	cmd.Stdin = in
 	cmd.Stdout = &out
@@ -41,33 +46,24 @@ func (db database) run(ctx context.Context, in io.Reader, limit int64, args ...s
 
 // A bounded batch frame for one canonical name. Recompute the Git identity
 // over type, length and bytes, even if the object came from local storage.
-func (db database) read(ctx context.Context, id gitraw.OID, limit int64) (gitraw.Object, error) {
-	frame, err := db.run(ctx, strings.NewReader(id.String()+"\n"), limit+128, "cat-file", "--batch")
-	if err != nil {
-		return gitraw.Object{}, err
-	}
-	header, body, ok := bytes.Cut(frame, []byte{'\n'})
-	if !ok || len(body) == 0 || body[len(body)-1] != '\n' {
-		return gitraw.Object{}, ErrHistory
-	}
-	data := body[:len(body)-1]
-	fields := strings.Split(string(header), " ")
-	if len(fields) != 3 || fields[0] != id.String() || fields[2] != strconv.Itoa(len(data)) {
-		return gitraw.Object{}, ErrHistory
-	}
-	if int64(len(data)) > limit {
+func readVerified(ctx context.Context, batch *gitraw.BatchReader, id gitraw.OID, limit int64) (gitraw.Object, error) {
+	obj, err := batch.ReadObjectLimit(ctx, id, limit)
+	if errors.Is(err, gitraw.ErrObjectLimit) {
 		return gitraw.Object{}, ErrLimit
+	}
+	if err != nil {
+		return gitraw.Object{}, failure(ctx, ErrHistory)
 	}
 	h := sha256.New()
 	if id.Format() == gitraw.SHA1 {
 		h = sha1.New()
 	}
-	fmt.Fprintf(h, "%s %d\x00", fields[1], len(data))
-	h.Write(data)
+	fmt.Fprintf(h, "%s %d\x00", obj.Type, len(obj.Data))
+	h.Write(obj.Data)
 	if hex.EncodeToString(h.Sum(nil)) != id.String() {
 		return gitraw.Object{}, ErrHistory
 	}
-	return gitraw.Object{OID: id, Type: gitraw.ObjectType(fields[1]), Data: data}, nil
+	return obj, nil
 }
 
 // Refuse ambient history overlays and borrowed object stores. The inner

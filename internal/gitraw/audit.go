@@ -32,6 +32,12 @@ type Audit struct {
 
 // SnapshotSource returns a lazy snapshot.Source for a well-formed commit.
 func (r *Repository) SnapshotSource(ctx context.Context, id OID) (snapshot.Source, *Commit, error) {
+	return SnapshotSource(ctx, r, id)
+}
+
+// SnapshotSource builds a lazy projection whose lifetime is bounded by
+// reader. With a batch reader, finish the entire projection inside use.
+func SnapshotSource(ctx context.Context, r Reader, id OID) (snapshot.Source, *Commit, error) {
 	object, err := r.ReadObject(ctx, id)
 	if err != nil {
 		return nil, nil, err
@@ -39,7 +45,7 @@ func (r *Repository) SnapshotSource(ctx context.Context, id OID) (snapshot.Sourc
 	if object.Type != TypeCommit {
 		return nil, nil, wrongType("read-commit", id, object.Type, TypeCommit)
 	}
-	commit, err := ParseCommit(r.Format, object.Data)
+	commit, err := ParseCommit(id.Format(), object.Data)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -105,7 +111,7 @@ func findLinearCommit(ctx context.Context, reader Reader, tip, target OID) (*Com
 func AuditLineage(ctx context.Context, reader Reader, tip OID) (*Audit, error) {
 	if repository, ok := reader.(*Repository); ok {
 		var audit *Audit
-		err := repository.withBatch(ctx, func(batch Reader) error {
+		err := repository.WithBatch(ctx, func(batch Reader) error {
 			var err error
 			audit, err = auditLineage(ctx, batch, tip)
 			return err

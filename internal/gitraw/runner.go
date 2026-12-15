@@ -141,7 +141,7 @@ func (r *Repository) ReadObject(ctx context.Context, oid OID) (Object, error) {
 		return Object{}, &Error{Kind: FailureMalformed, Op: "read-object", OID: oid, Detail: "object ID does not match repository format"}
 	}
 	var object Object
-	err := r.withBatch(ctx, func(reader Reader) error {
+	err := r.WithBatch(ctx, func(reader Reader) error {
 		var err error
 		object, err = reader.ReadObject(ctx, oid)
 		return err

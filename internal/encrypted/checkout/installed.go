@@ -65,9 +65,17 @@ func VerifyInstalled(ctx context.Context, destination, branch string, expected b
 	if err != nil {
 		return failure(ctx, ErrCapability)
 	}
-	plan, err := inventory(ctx, repo, expected, bundle.SyntheticLimits())
-	if err != nil {
+	var plan *inventoryPlan
+	err = repo.WithBatch(ctx, func(reader gitraw.Reader) error {
+		var err error
+		plan, err = inventory(ctx, reader, expected, bundle.SyntheticLimits())
 		return err
+	})
+	if err != nil {
+		if known, ok := err.(Error); ok {
+			return known
+		}
+		return failure(ctx, ErrCapability)
 	}
 	if err := plan.audit(ctx, destination, branch); err != nil {
 		return err

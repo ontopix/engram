@@ -34,7 +34,7 @@ func TestBatchReadsBinaryAndMissingObjects(t *testing.T) {
 			}
 			blob, empty := store(data), store(nil)
 			missing := mustOID(t, format, 'a')
-			err = repository.withBatch(t.Context(), func(reader Reader) error {
+			err = repository.WithBatch(t.Context(), func(reader Reader) error {
 				for _, id := range []OID{blob, missing, empty, blob} {
 					object, err := reader.ReadObject(t.Context(), id)
 					if id == missing {
@@ -83,12 +83,25 @@ func TestBatchRejectsInvalidFrames(t *testing.T) {
 		"wrong terminator":      id + " blob 2\nxyz\n",
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := readBatchResponse(bufio.NewReader(strings.NewReader(response)), oid)
+			_, err := readBatchResponse(bufio.NewReader(strings.NewReader(response)), oid, 1<<63-1)
 			var raw *Error
 			if !errors.As(err, &raw) || raw.Kind != FailureGit || raw.OID != oid {
 				t.Fatalf("frame error = %v", err)
 			}
 		})
+	}
+}
+
+func TestBatchObjectBudget(t *testing.T) {
+	id := mustOID(t, SHA1, 'a')
+	header := id.String() + " blob 4\n"
+	// No body follows. A limit failure must precede any payload read.
+	if _, err := readBatchResponse(bufio.NewReader(strings.NewReader(header)), id, 3); !errors.Is(err, ErrObjectLimit) {
+		t.Fatalf("oversized frame: %v", err)
+	}
+	obj, err := readBatchResponse(bufio.NewReader(strings.NewReader(header+"data\n")), id, 4)
+	if err != nil || string(obj.Data) != "data" {
+		t.Fatalf("exact limit: %v, %v", obj, err)
 	}
 }
 

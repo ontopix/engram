@@ -82,7 +82,20 @@ func (s *Store) Accepted(ctx context.Context) (*SnapshotView, error) {
 	}
 	id := *s.repository.Head
 	state.Commit = stringPointer(id.String())
-	source, commit, err := s.repository.SnapshotSource(ctx, id)
+	var view *SnapshotView
+	err := s.repository.WithBatch(ctx, func(reader gitraw.Reader) error {
+		var err error
+		view, err = readAccepted(ctx, reader, id, state)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return view, nil
+}
+
+func readAccepted(ctx context.Context, reader gitraw.Reader, id gitraw.OID, state GitState) (*SnapshotView, error) {
+	source, commit, err := gitraw.SnapshotSource(ctx, reader, id)
 	if err != nil {
 		return nil, err
 	}
@@ -94,7 +107,7 @@ func (s *Store) Accepted(ctx context.Context) (*SnapshotView, error) {
 	if tracked, ok := source.(interface{ PrunedWithoutCoreFinding() []string }); ok {
 		unprojected = tracked.PrunedWithoutCoreFinding()
 	}
-	modes, err := logicalRegularModes(ctx, s.repository, commit.Tree, analysis)
+	modes, err := logicalRegularModes(ctx, reader, commit.Tree, analysis)
 	if err != nil {
 		return nil, err
 	}
@@ -156,11 +169,15 @@ func (s *Store) projectStagedEntries(ctx context.Context, base *SnapshotView, en
 			Detail: "index entries would be pruned without a core boundary finding",
 		}
 	}
-	source, err := newIndexSource(ctx, s.repository, resolved)
-	if err != nil {
-		return nil, err
-	}
-	analysis, err := checker.CheckSource(source)
+	var analysis *checker.Snapshot
+	err = s.repository.WithBatch(ctx, func(reader gitraw.Reader) error {
+		source, err := newIndexSource(ctx, reader, resolved)
+		if err != nil {
+			return err
+		}
+		analysis, err = checker.CheckSource(source)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}

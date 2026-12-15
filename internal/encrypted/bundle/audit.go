@@ -15,7 +15,7 @@ type objects map[gitraw.OID]gitraw.Object
 // Capture only reads made by the raw auditor, including historical trees,
 // modes and assets. Account for repeated tree and blob projections too.
 type capture struct {
-	db        database
+	batch     *gitraw.BatchReader
 	seen      objects
 	remaining Limits
 }
@@ -31,7 +31,7 @@ func (c *capture) ReadObject(ctx context.Context, id gitraw.OID) (gitraw.Object,
 			return gitraw.Object{}, ErrLimit
 		}
 		var err error
-		obj, err = c.db.read(ctx, id, min(c.remaining.ObjectBytes, c.remaining.ExpandedBytes))
+		obj, err = readVerified(ctx, c.batch, id, min(c.remaining.ObjectBytes, c.remaining.ExpandedBytes))
 		if err != nil {
 			return gitraw.Object{}, err
 		}
@@ -94,8 +94,15 @@ func (all objects) closure(ctx context.Context, tip gitraw.OID) (objects, error)
 }
 
 func audit(ctx context.Context, db database, span Range, l Limits) (objects, objects, error) {
-	reader := &capture{db: db, seen: make(objects), remaining: l}
-	raw, err := gitraw.AuditLineage(ctx, reader, span.Tip)
+	seen := make(objects)
+	var raw *gitraw.Audit
+	cmd := db.command(ctx, "cat-file", "--batch")
+	err := gitraw.WithBatchCommand(ctx, cmd, span.Format(), func(batch *gitraw.BatchReader) error {
+		reader := &capture{batch: batch, seen: seen, remaining: l}
+		var err error
+		raw, err = gitraw.AuditLineage(ctx, reader, span.Tip)
+		return err
+	})
 	var kind Error
 	if errors.As(err, &kind) {
 		return nil, nil, failure(ctx, kind)
@@ -121,8 +128,8 @@ func audit(ctx context.Context, db database, span Range, l Limits) (objects, obj
 	if !found || result.Tip != span.Tip.String() {
 		return nil, nil, ErrHistory
 	}
-	all, err := reader.seen.closure(ctx, span.Tip)
-	if err != nil || len(all) != len(reader.seen) {
+	all, err := seen.closure(ctx, span.Tip)
+	if err != nil || len(all) != len(seen) {
 		return nil, nil, failure(ctx, ErrHistory)
 	}
 	var prefix objects
