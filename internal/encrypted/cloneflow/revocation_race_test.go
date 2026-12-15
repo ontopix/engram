@@ -151,6 +151,10 @@ func startRevocationUpload(t *testing.T, l *membershipLab, receipt string) (*inc
 	return w, q
 }
 
+func (q *revocationReceiver) transferInventory(genesis string, prior []outergit.Evidence, upload datajournal.Attempt, signature []byte) string {
+	return membershipDigest("accounted uploads", genesis, prior, upload, hash(q.pack), q.peer, signature)
+}
+
 func pauseRevocation(t *testing.T, l *membershipLab, w *incrementalWriter, q *revocationReceiver, dataFirst bool) Result {
 	t.Helper()
 	ctx, s, r := t.Context(), l.state, l.f.publisher
@@ -164,25 +168,52 @@ func pauseRevocation(t *testing.T, l *membershipLab, w *incrementalWriter, q *re
 	}
 	l.pausedWriter, l.f.writer = l.f.writer, nil
 	pause := adminjournal.Pause{Freeze: stop.ID, Head: s.Floor, Audit: s.Audit,
-		Writers:   membershipDigest("signers disabled", s.Active.Members),
-		Fence:     membershipDigest("exclusive shutdown", stop, l.j.Branch, q.handle, a.Authority.Grant),
-		Transfers: membershipDigest("outstanding", a.Dispatch)}
-	// Simulate an interrupted shutdown. A closed local sender and an
-	// unchanged parent cannot certify a settled transfer.
-	checked := false
-	_, err = l.j.Pause(ctx, s.Generation, pause, func(ctx context.Context, prior adminjournal.State, p adminjournal.Pause) error {
-		data, e := q.log.Read(ctx)
-		checked = e == nil && prior.Frozen() && p == pause && data.Last() == a && data.Last().Pending()
-		return ErrTrust
-	})
-	if !checked || !errors.Is(err, adminjournal.ErrInvalid) {
-		t.Fatal("unsettled transfer passed shutdown")
+		Writers: membershipDigest("signers disabled", s.Active.Members),
+		Fence:   membershipDigest("exclusive shutdown", stop, l.j.Branch, q.handle, a.Authority.Grant)}
+	var inclusion datajournal.Receipt
+	var barrierErr error
+	tryPause := func(p adminjournal.Pause, signature []byte) (adminjournal.State, error) {
+		barrierErr = nil
+		data, err := q.log.Read(ctx)
+		must(t, err)
+		p.Transfers = q.transferInventory(l.genesis.receipt, l.transfers, data.Last(), signature)
+		m := policychange.Mandate{Attempt: nonce(), Scope: membershipDigest("verify shutdown", p), Expires: l.f.expires - 60}
+		agreement, err := l.observer.membershipCompare(ctx, t, m, p.Head, p.Audit)
+		must(t, err)
+		p.Fence = membershipDigest("verified shutdown", p.Fence, agreement)
+		return l.j.Pause(ctx, s.Generation, p, func(ctx context.Context, before adminjournal.State, got adminjournal.Pause) error {
+			if err := membershipVerify(r, s, p.Head, p)(ctx, before, got); err != nil {
+				return err
+			}
+			current, err := q.log.Read(ctx)
+			last := current.Last()
+			if err != nil || last != data.Last() || last.Intent != a.Intent || last.Dispatch != a.Dispatch || !l.membershipFenced(before) ||
+				agreement.Head != p.Head || agreement.Observed < before.Stops[len(before.Stops)-1].FrozenAt || agreement.Expires <= before.TimeFloor {
+				return ErrTrust
+			}
+			if last == a && last.Phase == datajournal.Unknown && !q.consumed && p.Head == a.View.Head && p.Audit == a.View.Audit {
+				barrierErr = q.verifyFence(ctx, r, signature)
+				return barrierErr
+			}
+			if last.Phase != datajournal.Confirmed || !q.consumed || p.Head != a.Child.Head || last.Receipt != inclusion {
+				return ErrTrust
+			}
+			return nil
+		})
 	}
-	s, err = l.j.Read(ctx)
-	must(t, err)
-	if !s.Frozen() || s.Stops[len(s.Stops)-1].PausedAt != 0 {
-		t.Fatal("interruption lost the freeze")
+	// Even independent agreement on the old parent cannot settle an
+	// outstanding upload. Require rejection specifically at the fence check.
+	rejectPause := func(signature []byte) {
+		if _, e := tryPause(pause, signature); !errors.Is(e, adminjournal.ErrInvalid) || barrierErr == nil {
+			t.Fatal("unsettled upload bypassed receiver authentication")
+		}
+		s, err = l.j.Read(ctx)
+		must(t, err)
+		if !s.Frozen() || s.Stops[len(s.Stops)-1].PausedAt != 0 || !l.membershipFenced(s) || s.Floor != a.View.Head {
+			t.Fatal("interruption lost the freeze")
+		}
 	}
+	rejectPause(nil)
 	if dataFirst {
 		out, e := q.resolve(ctx)
 		must(t, e)
@@ -201,6 +232,10 @@ func pauseRevocation(t *testing.T, l *membershipLab, w *incrementalWriter, q *re
 		pause.Head = a.Child.Head
 	} else {
 		q.fence(t, r)
+		// A genuine signature by the same receiver for a different handle.
+		other := *q
+		other.handle = hash([]byte(nonce()))
+		rejectPause(ed25519.Sign(q.key, []byte(other.fenceBody())))
 	}
 	prior, err := l.author.log.Read(ctx)
 	must(t, err)
@@ -217,28 +252,13 @@ func pauseRevocation(t *testing.T, l *membershipLab, w *incrementalWriter, q *re
 		if receipt.Parent != s.Floor || receipt.Child != a.Child || receipt.Occurrences != 1 || got.Digest == s.Audit {
 			t.Fatal("independent audit missed the winning D")
 		}
+		inclusion = receipt
 	} else if got.Digest != s.Audit || got.Data.OperationID() != l.genesis.creation.Operation {
 		t.Fatal("D advanced before A")
 	}
 	l.line = trail.entries
 	pause.Audit = got.Digest
-	data, err := q.log.Read(ctx)
-	must(t, err)
-	pause.Transfers = membershipDigest("accounted uploads", l.genesis.receipt, l.transfers, data.Last(), hash(q.pack), q.peer, q.signature)
-	m := policychange.Mandate{Attempt: nonce(), Scope: membershipDigest("verify shutdown", pause), Expires: l.f.expires - 60}
-	agreement, err := l.observer.membershipCompare(ctx, t, m, pause.Head, pause.Audit)
-	must(t, err)
-	pause.Fence = membershipDigest("verified shutdown", pause.Fence, agreement)
-	l.state, err = l.j.Pause(ctx, s.Generation, pause, func(ctx context.Context, before adminjournal.State, p adminjournal.Pause) error {
-		current, e := q.log.Read(ctx)
-		if e != nil || current.Last() != data.Last() || current.Last().Dispatch != a.Dispatch || !l.membershipFenced(before) ||
-			agreement.Head != p.Head || agreement.Observed < before.Stops[len(before.Stops)-1].FrozenAt || agreement.Expires <= before.TimeFloor ||
-			!dataFirst && (current.Last() != a || q.consumed || q.verifyFence(ctx, r, q.signature) != nil) ||
-			dataFirst && (current.Last().Phase != datajournal.Confirmed || !q.consumed) {
-			return ErrTrust
-		}
-		return membershipVerify(r, s, pause.Head, pause)(ctx, before, p)
-	})
+	l.state, err = tryPause(pause, q.signature)
 	must(t, err)
 	if l.state.Floor != got.Checkpoint || l.state.Audit != got.Digest || !l.state.Frozen() {
 		t.Fatal("pause lost audited data floor")

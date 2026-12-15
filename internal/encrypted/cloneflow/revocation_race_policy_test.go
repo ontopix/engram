@@ -42,12 +42,75 @@ func activateRevocation(t *testing.T, c *membershipChange, base Result, w *incre
 	if !s.Frozen() || s.Floor != head || s.Pending.Sequence != 0 || s.Audit != got.Digest || c.f.writer != nil {
 		t.Fatal("rotation skipped the writer pause")
 	}
-	if q.fencedAt != 0 {
-		reconcileRevocationLoss(t, c, w, q, got)
+	// The pause bound the upload before this A/P pair. Match its inventory
+	// again at Resume, including the independent inclusion audit for D-first.
+	if len(c.transfers) < 2 {
+		t.Fatal("missing authorization or policy transfer")
 	}
-	resume, err := c.observer.membershipCompare(ctx, t, c.release, head, got.Digest)
-	must(t, err)
-	s, err = j.Resume(ctx, s.Generation, resume, membershipVerify(r, s, head, resume))
+	priorTransfers := c.transfers[:len(c.transfers)-2]
+	var loss datajournal.Receipt
+	var resume adminjournal.Comparison
+	var checked datajournal.Phase
+	tryResume := func() (adminjournal.State, error) {
+		resume, err = c.observer.membershipCompare(ctx, t, c.release, head, got.Digest)
+		must(t, err)
+		return j.Resume(ctx, s.Generation, resume, func(ctx context.Context, before adminjournal.State, x adminjournal.Comparison) error {
+			if err := membershipVerify(r, s, head, resume)(ctx, before, x); err != nil {
+				return err
+			}
+			data, err := q.log.Read(ctx)
+			last, a := data.Last(), q.upload
+			if err != nil || len(data.Attempts) != 1 || !q.consumed || !c.membershipFenced(before) ||
+				last.Intent != a.Intent || last.Dispatch != a.Dispatch {
+				return ErrTrust
+			}
+			checked = last.Phase
+			rec := last.Receipt
+			if last.ClosedAt < a.Dispatch.At || rec.Attempt != a.Attempt || rec.Operation != a.Child.Operation || rec.Parent != a.View.Head {
+				return ErrTrust
+			}
+			var paused datajournal.Attempt
+			switch last.Phase {
+			case datajournal.Confirmed:
+				if base.Checkpoint != a.Child.Head || rec.Head != base.Checkpoint || rec.Child != a.Child || rec.Occurrences != 1 {
+					return ErrTrust
+				}
+				paused = last
+			case datajournal.Lost:
+				if base.Checkpoint != a.View.Head || rec != loss || rec.Head != head || rec.Child.Head != c.intent.Authorization || rec.Occurrences != 0 {
+					return ErrTrust
+				}
+				paused = a
+			default:
+				return ErrTrust
+			}
+			inventory := q.transferInventory(c.genesis.receipt, priorTransfers, paused, q.signature)
+			if before.Stops[len(before.Stops)-1].Pause.Transfers != inventory {
+				return ErrTrust
+			}
+			return nil
+		})
+	}
+	if base.Checkpoint == q.upload.View.Head {
+		// Lose local barrier evidence after A won. Even a fresh comparison
+		// on the verified rotation must leave this Unknown upload frozen.
+		saved := q.fencedAt
+		q.fencedAt = 0
+		if _, e := tryResume(); !errors.Is(e, adminjournal.ErrInvalid) || checked != datajournal.Unknown {
+			t.Fatal("resume bypassed the unresolved data journal")
+		}
+		s, err = j.Read(ctx)
+		must(t, err)
+		data, e := q.log.Read(ctx)
+		must(t, e)
+		stop := s.Stops[len(s.Stops)-1]
+		if !s.Frozen() || !c.membershipFenced(s) || stop.ResumedAt != 0 || len(stop.ResumeAttempts) != 0 || data.Last() != q.upload {
+			t.Fatal("failed resume released a signer or lost the outstanding upload")
+		}
+		q.fencedAt = saved
+		loss = reconcileRevocationLoss(t, c, w, q, got)
+	}
+	s, err = tryResume()
 	must(t, err)
 	c.state, err = j.Read(ctx)
 	must(t, err)
@@ -64,7 +127,7 @@ func activateRevocation(t *testing.T, c *membershipChange, base Result, w *incre
 // The signed barrier settles the old transfer's ability to update the ref.
 // Loss still requires the audited A/P suffix and independent comparison
 // after that barrier. The default continuity-only adapter cannot assert it.
-func reconcileRevocationLoss(t *testing.T, c *membershipChange, w *incrementalWriter, q *revocationReceiver, got Result) {
+func reconcileRevocationLoss(t *testing.T, c *membershipChange, w *incrementalWriter, q *revocationReceiver, got Result) datajournal.Receipt {
 	t.Helper()
 	ctx, a := t.Context(), q.upload
 	s, err := q.log.Read(ctx)
@@ -83,6 +146,7 @@ func reconcileRevocationLoss(t *testing.T, c *membershipChange, w *incrementalWr
 	m := policychange.Mandate{Attempt: a.Attempt, Scope: membershipDigest("excluded D", a.Intent, closure, got.Checkpoint), Expires: c.deadline}
 	x, err := c.observer.membershipCompare(ctx, t, m, got.Checkpoint, got.Digest)
 	must(t, err)
+	var expected datajournal.Receipt
 	resolved, err := q.log.Reconcile(ctx, s.Generation, a.Attempt, func(ctx context.Context, p datajournal.Pin, i datajournal.Intent, d datajournal.Dispatch) (datajournal.Receipt, error) {
 		if p != q.log.Pin || i != a.Intent || d != a.Dispatch || !q.consumed || q.verifyFence(ctx, c.f.publisher, q.signature) != nil ||
 			x.Observed <= q.fencedAt || x.Head != got.Checkpoint || x.Attempt != a.Attempt {
@@ -98,10 +162,12 @@ func reconcileRevocationLoss(t *testing.T, c *membershipChange, w *incrementalWr
 		}
 		rec.Closure = closure
 		rec.Comparison = datajournal.Comparison{Attempt: a.Attempt, Operation: a.Child.Operation, Digest: x.Digest, Head: x.Head, Observed: x.Observed, Expires: x.Expires}
+		expected = rec
 		return rec, nil
 	})
 	must(t, err)
-	if resolved.Last().Phase != datajournal.Lost || resolved.Last().Dispatch != a.Dispatch || resolved.Last().Receipt.Closure != closure {
+	if resolved.Last().Phase != datajournal.Lost || resolved.Last().Dispatch != a.Dispatch || resolved.Last().Receipt != expected {
 		t.Fatal("lost D was retried or lost its disclosure record")
 	}
+	return expected
 }
