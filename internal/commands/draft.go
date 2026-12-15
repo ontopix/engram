@@ -117,7 +117,7 @@ func runMove(ctx context.Context, invocation *cli.Invocation) cli.Result {
 	if result != nil {
 		return *result
 	}
-	base := audit.Snapshots[audit.Tip]
+	base := audit.Snapshot
 	if base == nil {
 		return commandError(cli.ErrorRepository, "accepted snapshot unavailable for move planning")
 	}
@@ -181,8 +181,8 @@ func (l draftLocker) LockDraft(ctx context.Context, _ string) (draft.Unlock, err
 	}
 	store, err := managedread.Open(ctx, l.root)
 	if err == nil {
-		var audit *managedread.AcceptedAudit
-		audit, err = store.AuditAccepted(ctx)
+		var audit *managedread.Summary
+		audit, err = store.AuditSummary(ctx)
 		if err == nil && (audit.Validation.Status != checker.StatusComplete || audit.Validation.HasErrors()) {
 			err = errors.New("selected store ceased to be a conforming managed store")
 		}
@@ -216,7 +216,7 @@ func releaseDraftRendezvous(handle draftRendezvousHandle) error {
 	}
 }
 
-func openDraft(ctx context.Context, invocation *cli.Invocation) (string, *draftLocker, *managedread.AcceptedAudit, *cli.Result) {
+func openDraft(ctx context.Context, invocation *cli.Invocation) (string, *draftLocker, *managedread.Summary, *cli.Result) {
 	root, err := selectedStore(invocation)
 	if err != nil {
 		result := failure(err, cli.ErrorRepository, "select store")
@@ -227,7 +227,7 @@ func openDraft(ctx context.Context, invocation *cli.Invocation) (string, *draftL
 		result := managedFailure(err, "open managed store")
 		return "", nil, nil, &result
 	}
-	audit, err := store.AuditAccepted(ctx)
+	audit, err := store.AuditSummary(ctx)
 	if err != nil {
 		result := managedFailure(err, "audit managed store")
 		return "", nil, nil, &result

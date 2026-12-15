@@ -233,7 +233,7 @@ func (a *Adder) Add(ctx context.Context, store *managedread.Store, selections []
 		}
 	}()
 
-	audit, err := store.AuditAccepted(ctx)
+	audit, err := store.AuditSummary(ctx)
 	if err != nil {
 		return Result{}, err
 	}

@@ -16,6 +16,7 @@ import (
 // The snapshot is operational context for diagnostics; the protocol-facing
 // check result remains Validation.
 type AcceptedStateCheck struct {
+	Tip        gitraw.OID `json:"-"`
 	Validation checker.Result
 	Snapshot   *checker.Snapshot
 }
@@ -74,50 +75,57 @@ func (s *Store) inspectAcceptedState(ctx context.Context, includePresentation bo
 			Detail: "accepted ref does not contain a commit",
 		}})
 	} else {
-		source, commit, readErr := repository.SnapshotSource(ctx, *repository.Head)
-		if readErr != nil {
-			if !acceptedShapeFinding(readErr) {
-				return checked, readErr
-			}
-			mergeManagedFindings(&checked.Validation, []checker.Finding{{
-				Code:   "E601",
-				Path:   ".",
-				Detail: readErr.Error(),
-			}})
-		} else if len(commit.Parents) > 1 {
-			// The parent list is part of the tip commit itself. A merge is the
-			// causal boundary: report it without resolving the tip tree or either
-			// parent target.
-			mergeManagedFindings(&checked.Validation, []checker.Finding{{
-				Code:   "E602",
-				Path:   ".",
-				Detail: "accepted tip commit has more than one parent",
-			}})
-		} else {
-			accepted, readErr = checker.CheckSource(source)
+		checked.Tip = *repository.Head
+		err = repository.WithBatch(ctx, func(reader gitraw.Reader) error {
+			source, commit, readErr := gitraw.SnapshotSource(ctx, reader, *repository.Head)
 			if readErr != nil {
 				if !acceptedShapeFinding(readErr) {
-					return checked, readErr
+					return readErr
 				}
 				mergeManagedFindings(&checked.Validation, []checker.Finding{{
 					Code:   "E601",
 					Path:   ".",
 					Detail: readErr.Error(),
 				}})
-				accepted = nil
+			} else if len(commit.Parents) > 1 {
+				// The parent list is part of the tip commit itself. A merge is the
+				// causal boundary: report it without resolving the tip tree or either
+				// parent target.
+				mergeManagedFindings(&checked.Validation, []checker.Finding{{
+					Code:   "E602",
+					Path:   ".",
+					Detail: "accepted tip commit has more than one parent",
+				}})
 			} else {
-				checked.Snapshot = accepted
-				mergeManagedFindings(&checked.Validation, accepted.Validation.Findings)
-				if tracked, ok := source.(interface{ PrunedWithoutCoreFinding() []string }); ok {
-					if unprojected := tracked.PrunedWithoutCoreFinding(); len(unprojected) != 0 {
-						mergeManagedFindings(&checked.Validation, []checker.Finding{{
-							Code:   "E603",
-							Path:   ".",
-							Detail: fmt.Sprintf("pruned raw paths: %v", unprojected),
-						}})
+				accepted, readErr = checker.CheckSource(source)
+				if readErr != nil {
+					if !acceptedShapeFinding(readErr) {
+						return readErr
+					}
+					mergeManagedFindings(&checked.Validation, []checker.Finding{{
+						Code:   "E601",
+						Path:   ".",
+						Detail: readErr.Error(),
+					}})
+					accepted = nil
+				} else {
+					checked.Snapshot = accepted
+					mergeManagedFindings(&checked.Validation, accepted.Validation.Findings)
+					if tracked, ok := source.(interface{ PrunedWithoutCoreFinding() []string }); ok {
+						if unprojected := tracked.PrunedWithoutCoreFinding(); len(unprojected) != 0 {
+							mergeManagedFindings(&checked.Validation, []checker.Finding{{
+								Code:   "E603",
+								Path:   ".",
+								Detail: fmt.Sprintf("pruned raw paths: %v", unprojected),
+							}})
+						}
 					}
 				}
 			}
+			return nil
+		})
+		if err != nil {
+			return AcceptedStateCheck{}, err
 		}
 	}
 

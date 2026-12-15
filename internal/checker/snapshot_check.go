@@ -34,6 +34,15 @@ func CheckSource(source snapshot.Source) (*Snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
+	return CheckTree(tree)
+}
+
+// CheckTree validates an already projected tree. The snapshot takes
+// ownership of the tree and its file data.
+func CheckTree(tree *snapshot.Tree) (*Snapshot, error) {
+	if tree == nil {
+		return nil, fmt.Errorf("missing projected tree")
+	}
 	analysis := &snapshotAnalysis{
 		tree:      tree,
 		families:  schemaFamilies(tree),

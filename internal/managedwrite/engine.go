@@ -130,7 +130,7 @@ func (e *Engine) commit(ctx context.Context, input commitInput) (result *Result,
 		}
 	}
 	if !initialization {
-		audit, err := store.AuditAccepted(ctx)
+		audit, err := store.AuditSummary(ctx)
 		if err != nil {
 			return nil, classify(PhaseAudited, err)
 		}

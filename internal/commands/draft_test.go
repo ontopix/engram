@@ -249,7 +249,7 @@ func TestMoveRefusesChangedAcceptedTipAtPublication(t *testing.T) {
 		t.Fatalf("open draft: %v", failure.Error)
 	}
 	locker.expectedTip = audit.Tip
-	plan, _, err := draft.PlanMove(ctx, root, "topics/why-files.md", "topics/renamed.md", draft.MoveOptions{Accepted: audit.Snapshots[audit.Tip]})
+	plan, _, err := draft.PlanMove(ctx, root, "topics/why-files.md", "topics/renamed.md", draft.MoveOptions{Accepted: audit.Snapshot})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -15,3 +15,7 @@ const (
 		";annex-git/v1@" + acceptedAuditGitRevision + "@sha256:" + acceptedAuditGitSHA256 +
 		";annex-routines/v2@" + acceptedAuditRoutinesRevision + "@sha256:" + acceptedAuditRoutinesSHA256
 )
+
+// AuditRules identifies the semantics of a checked transition. A caller
+// reusing a sealed result must independently reestablish its exact inputs.
+const AuditRules = acceptedAuditRuleSetIdentity

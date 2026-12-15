@@ -36,7 +36,7 @@ func CheckAcceptedHistory(ctx context.Context, selectedPath string) (checker.Res
 				validation.Target = checker.TargetManagedStore
 				return validation, nil
 			}
-			audit, err := store.AuditAccepted(ctx)
+			audit, err := store.AuditSummary(ctx)
 			if err != nil {
 				return checker.Result{}, err
 			}

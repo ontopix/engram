@@ -127,6 +127,49 @@ func AuditLineage(ctx context.Context, reader Reader, tip OID) (*Audit, error) {
 }
 
 func auditLineage(ctx context.Context, reader Reader, tip OID) (*Audit, error) {
+	return walkLineage(ctx, reader, tip, nil)
+}
+
+// VisitLineage lends each projection to visit in tip-to-root order, then
+// releases it. Returned metadata must not be used as a materialized audit.
+func (r *Repository) VisitLineage(ctx context.Context, visit func(AuditedCommit) error) (*Audit, error) {
+	if r == nil || r.Head == nil || visit == nil {
+		return nil, &Error{Kind: FailureRepository, Op: "visit-lineage"}
+	}
+	var raw *Audit
+	err := r.WithBatch(ctx, func(batch Reader) error {
+		var err error
+		reader := &walkReader{batch, make(map[OID]Object), 128 << 20}
+		raw, err = walkLineage(ctx, reader, *r.Head, visit)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+// Reuse immutable tree and blob bytes only for one traversal. A later
+// operation must detect missing, replaced or unavailable objects anew.
+type walkReader struct {
+	source  Reader
+	objects map[OID]Object
+	left    int
+}
+
+func (r *walkReader) ReadObject(ctx context.Context, id OID) (Object, error) {
+	if obj, ok := r.objects[id]; ok {
+		return obj, ctx.Err()
+	}
+	obj, err := r.source.ReadObject(ctx, id)
+	if err == nil && obj.Type != TypeCommit && len(r.objects) < 65536 && len(obj.Data) <= r.left {
+		r.objects[id] = obj
+		r.left -= len(obj.Data)
+	}
+	return obj, err
+}
+
+func walkLineage(ctx context.Context, reader Reader, tip OID, visit func(AuditedCommit) error) (*Audit, error) {
 	audit := &Audit{Tip: tip}
 	seen := make(map[OID]struct{})
 	findings := make(map[string]*Finding)
@@ -189,6 +232,13 @@ func auditLineage(ctx context.Context, reader Reader, tip OID) (*Audit, error) {
 			}
 		}
 
+		if visit != nil {
+			last := &audit.Commits[len(audit.Commits)-1]
+			if err := visit(*last); err != nil {
+				return nil, err
+			}
+			last.Snapshot = nil
+		}
 		if len(commit.Parents) == 0 {
 			break
 		}
