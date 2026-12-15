@@ -1,10 +1,15 @@
 # E4 local signature adapter
 
-Synthetic [draft.2](../../../docs/proposals/encrypted-transport.md) experiment
-for macOS ARM64. No CLI, network, key storage, installation or publishing
-authority. The only exported constructor requires `-tags=ed25519lab`.
-Untagged tests use a private allowlist of generated points. There is no
-exported substitute for the native provider.
+Experimental [draft.2](../../../docs/proposals/encrypted-transport.md) provider
+for Darwin arm64 and Linux amd64/arm64. Ordinary builds expose
+`labsign.NewNative` and `wire.SodiumLabValidator` without cgo. Only the
+integration tests need `-tags=ed25519lab`. There is no exported substitute
+for the native validator. The package grants no CLI, network, key storage,
+installation or publishing authority.
+
+Install the [point helper](../../../tools/ed25519check/README.md) and
+[age v1.4.0](../ageprovider/EXPERIMENT.md) outside Git. Supply the physical
+paths and the separately approved helper digest through a trusted host.
 
 ## Acceptance domain
 
@@ -14,8 +19,14 @@ first 32 bytes **R** of every 64-byte signature must pass the same pinned
 The helper uses libsodium 1.0.22 `crypto_core_ed25519_is_valid_point`.
 Both points must have canonical encodings, lie on the curve, belong to the
 main subgroup and have no small order. The helper receives one point per
-call. A missing provider, changed pin, timeout or indeterminate verdict
+process. A missing provider, changed pin, timeout or indeterminate verdict
 blocks the operation. Only the test harness reads the external inputs.
+
+Each full audit shares one bounded set of successful point checks through
+`VerifyAdmin` and the resulting `VerifyWriters`. Repeated points still require
+the current executable to pass its path, ownership, digest and native image
+checks. A fresh audit starts empty. No signature, roster, proof or decision is
+cached. Keep the audit context live through both passes.
 
 Pure Go `crypto/ed25519.Verify` checks the exact message, canonical scalar
 `0 <= S < L` and direct equation `[S]B = R + [k]A` without cofactor
@@ -25,12 +36,18 @@ identity R and mixed-order points even for some valid direct equations.
 A1 that Go alone verifies. This restriction is local to the experiment.
 It changes no public bytes or base E0 verification rules.
 
+## Scope of the existing E4 adapter
+
+The point provider accepts encoded points independently of key discovery.
+It does not read `.engram/pubkeys/`, assign roles to those keys or compute
+the inherited union. The caller resolves the union. The example below
+describes the existing draft.2 transport checks only.
+
 ## Calling from E4
 
 Supply a separately pinned administrator public key, reviewed absolute
 helper path, external SHA-256 digest and a per-point timeout of at most
-five seconds. Keep the audit context alive through writer verification.
-An example for a controller function returning an error follows.
+five seconds. This example assumes a controller function returning an error.
 
 ```go
 profile, err := labsign.NewNative(ctx, root, helper, pin, 3*time.Second)
@@ -108,7 +125,7 @@ as `ENGRAM_ED25519_LAB_HELPER` and `ENGRAM_ED25519_LAB_SHA256` for the
 tagged test process. Missing inputs fail the requested native run.
 
 ```sh
-go test -p 1 -count=1 ./internal/encrypted/labsign ./internal/encrypted/access
-go test -p 1 -count=1 -race -tags=ed25519lab ./internal/encrypted/labsign
-go vet -tags=ed25519lab ./internal/encrypted/labsign ./internal/encrypted/access
+go test -count=1 ./internal/encrypted/labsign
+go test -count=1 -race -tags=ed25519lab ./internal/encrypted/labsign
+go vet -tags=ed25519lab ./internal/encrypted/labsign
 ```

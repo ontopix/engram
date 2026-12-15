@@ -1,4 +1,4 @@
-/* Synthetic macOS lab only. Validate one public key, never a signature. */
+/* Validate one encoded Ed25519 point (A or R), never a signature. */
 #include <sodium.h>
 #include <stdio.h>
 #include <string.h>

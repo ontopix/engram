@@ -1,4 +1,4 @@
-//go:build darwin
+//go:build (darwin && arm64 && !ios) || (linux && !android && (amd64 || arm64))
 
 package ageprovider
 
@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -106,5 +107,120 @@ func TestSimulatedProcess(t *testing.T) {
 				t.Fatal("child was not reaped")
 			}
 		})
+	}
+}
+
+func TestManagedDirectory(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf := filepath.Join(base, "private", "age")
+	if err := os.MkdirAll(leaf, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if !privateDirectory(leaf) {
+		t.Fatal("private physical path rejected")
+	}
+	alias := filepath.Join(base, "alias")
+	if err := os.Symlink(filepath.Dir(leaf), alias); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"", ".", "/", "age", leaf + "/.", filepath.Join(alias, "age")} {
+		if privateDirectory(path) {
+			t.Fatal("accepted relative or aliased path")
+		}
+	}
+	for _, name := range []string{".git", "HEAD", "objects", "refs"} {
+		marker := filepath.Join(base, name)
+		if err := os.WriteFile(marker, []byte("marker"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if privateDirectory(leaf) {
+			t.Fatal("accepted Git ancestor", name)
+		}
+		if err := os.Remove(marker); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(leaf, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if privateDirectory(leaf) {
+		t.Fatal("accepted shared provider directory")
+	}
+	if err := os.Chmod(leaf, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Dir(leaf), 0777); err != nil {
+		t.Fatal(err)
+	}
+	if privateDirectory(leaf) {
+		t.Fatal("accepted writable ancestor")
+	}
+}
+
+func TestNativeExecutableReplacement(t *testing.T) {
+	src := native(t)
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range []binary{age, keygen} {
+		data, err := os.ReadFile(filepath.Join(src.dir, tool.name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, tool.name), data, 0500); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err := Open(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range []binary{age, keygen} {
+		path := filepath.Join(dir, tool.name)
+		reject := func() {
+			t.Helper()
+			out, err := p.run(t.Context(), tool, []string{"--version"}, nil, nil, 32, ErrCapability)
+			if err != ErrCapability || out != nil {
+				t.Fatal("unsafe or changed provider accepted")
+			}
+		}
+		if err := os.Chmod(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+		reject()
+		if err := os.Chmod(path, 0500); err != nil {
+			t.Fatal(err)
+		}
+		alias := path + ".alias"
+		if err := os.Link(path, alias); err != nil {
+			t.Fatal(err)
+		}
+		reject()
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(alias, path); err != nil {
+			t.Fatal(err)
+		}
+		reject()
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		bad, err := os.ReadFile(alias)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bad[len(bad)-1] ^= 1
+		if err := os.WriteFile(path, bad, 0500); err != nil {
+			t.Fatal(err)
+		}
+		reject()
 	}
 }

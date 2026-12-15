@@ -17,21 +17,9 @@ const (
 	version        = "v1.4.0"
 	timeout        = 30 * time.Second
 	maxDiagnostics = 4096
-	keyFD          = "/dev/fd/3"
 )
 
-// Pinned official Darwin arm64 executables. See EXPERIMENT.md for provenance.
-type binary struct {
-	name   string
-	size   int64
-	digest string
-}
-
-var (
-	age    = binary{"age", 6521202, "07af3c9eb6db71ff3a59ab89a08fa7af08bd80bbf4d8295b1c5fe0a61de2dc81"}
-	keygen = binary{"age-keygen", 3806626, "950cb06b5860ead929d6723d71e9aa126ff6a70f49ed3c7084a1e416dd78f152"}
-	slots  = make(chan struct{}, 2)
-)
+var slots = make(chan struct{}, 2)
 
 // Provider uses a trusted controller-owned directory, never PATH or a
 // repository setting. The zero value has no capabilities.
@@ -59,25 +47,29 @@ func Open(ctx context.Context, dir string) (*Provider, error) {
 	return p, nil
 }
 
-func (tool binary) verified(path string) bool {
+// Keep the checked descriptor open through execution. No fallback to a
+// different version, search path, platform, or user-selected digest.
+func (tool binary) verified(path string) *os.File {
 	before, err := os.Lstat(path)
-	if err != nil || !before.Mode().IsRegular() || before.Size() != tool.size ||
-		before.Mode().Perm()&0111 == 0 || before.Mode().Perm()&0022 != 0 ||
-		before.Mode()&(os.ModeSetuid|os.ModeSetgid) != 0 {
-		return false
+	if err != nil || !managedExecutable(before) || before.Size() != tool.size || tool.size <= 0 {
+		return nil
 	}
-	f, err := os.Open(path)
+	f, err := openExecutable(path)
 	if err != nil {
-		return false
+		return nil
 	}
-	defer f.Close()
 	info, err := f.Stat()
-	if err != nil || !os.SameFile(info, before) {
-		return false
+	if err != nil || !os.SameFile(info, before) || !managedExecutable(info) || info.Size() != tool.size {
+		f.Close()
+		return nil
 	}
 	h := sha256.New()
 	n, err := io.Copy(h, io.LimitReader(f, tool.size+1))
-	return err == nil && n == tool.size && hex.EncodeToString(h.Sum(nil)) == tool.digest
+	if err != nil || n != tool.size || hex.EncodeToString(h.Sum(nil)) != tool.digest {
+		f.Close()
+		return nil
+	}
+	return f
 }
 
 func (p *Provider) run(ctx context.Context, tool binary, args []string, input io.Reader, keys []byte, limit int, rejection Error) ([]byte, error) {
@@ -94,10 +86,13 @@ func (p *Provider) run(ctx context.Context, tool binary, args []string, input io
 		return nil, ErrCapability
 	}
 	path := filepath.Join(p.dir, tool.name)
-	if !tool.verified(path) {
+	image := tool.verified(path)
+	if image == nil {
 		return nil, ErrCapability
 	}
+	defer image.Close()
 	cmd := command(ctx, path, args...)
+	bindExecutable(cmd, image, keys != nil)
 	cmd.Stdin = input
 	return invoke(ctx, cmd, keys, limit, rejection)
 }
@@ -124,7 +119,7 @@ func invoke(ctx context.Context, cmd *exec.Cmd, keys []byte, limit int, rejectio
 		if err != nil {
 			return nil, ErrCapability
 		}
-		cmd.ExtraFiles = []*os.File{r}
+		cmd.ExtraFiles = append([]*os.File{r}, cmd.ExtraFiles...)
 	}
 	if err := cmd.Start(); err != nil {
 		if r != nil {

@@ -29,8 +29,8 @@ const (
 type FileKind uint8
 
 const (
-	SingleControl FileKind = iota + 1 // Directory or enrollment challenge.
-	Keyring                           // Approved members plus the offline custodian.
+	SingleControl FileKind = iota + 1 // One control recipient.
+	Keyring                           // One or more distinct control recipients.
 	Data                              // One complete package for the current epoch.
 
 	maxControl = 2 << 20

@@ -112,12 +112,15 @@ func (p Profile) VerifyAdmin(ctx context.Context, pin wire.Binding, limits wire.
 	if err != nil {
 		return nil, err
 	}
+	// One validator covers all R values, the root and the subsequent
+	// historical writer pass. A new audit starts with no accepted points.
+	validate := p.validator(ctx)
 	for _, c := range commits {
-		if err := p.checkR(ctx, c.Signature); err != nil {
+		if err := checkSignatureR(ctx, validate, c.Signature); err != nil {
 			return nil, err
 		}
 	}
-	return history.VerifyAdmin(ctx, p.root[:], p.validator(ctx))
+	return history.VerifyAdmin(ctx, p.root[:], validate)
 }
 
 // Receiver is a serial, one-stream restriction cursor. Copies share the

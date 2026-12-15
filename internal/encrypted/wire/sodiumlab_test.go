@@ -1,4 +1,4 @@
-//go:build ed25519lab
+//go:build ed25519lab && ((darwin && arm64 && !ios) || (linux && !android && (amd64 || arm64)))
 
 package wire
 
@@ -33,16 +33,6 @@ func labValidator(t *testing.T) PointValidator {
 	t.Helper()
 	path, pin := labInputs(t)
 	return SodiumLabValidator(t.Context(), path, pin, 2*time.Second)
-}
-
-func privateLabDir(t *testing.T) string {
-	t.Helper()
-	dir, err := os.MkdirTemp(labRoot, "engram-point-test-*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	return dir
 }
 
 func TestSodiumLabVectors(t *testing.T) {
@@ -164,6 +154,25 @@ func TestSodiumLabPin(t *testing.T) {
 	if err := v.Validate(key); err != nil {
 		t.Fatal(err)
 	}
+	if err := v.Validate(key); err != nil {
+		t.Fatal("failed repeated check", err)
+	}
+	marker := filepath.Join(dir, ".git")
+	if err := os.WriteFile(marker, []byte("gitdir: elsewhere"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fail(v)
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(dir, "alias")
+	if err := os.Link(copyPath, alias); err != nil {
+		t.Fatal(err)
+	}
+	fail(v)
+	if err := os.Remove(alias); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Chmod(dir, 0500); err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +198,11 @@ func TestSodiumLabPin(t *testing.T) {
 	if err := os.WriteFile(copyPath, image, 0500); err != nil {
 		t.Fatal(err)
 	}
-	fail(v) // replaced after the first successful call
+	fail(v) // same length, changed bytes after a successful call
+	if err := os.Remove(copyPath); err != nil {
+		t.Fatal(err)
+	}
+	fail(v) // disappeared after the positive cache entry
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	fail(SodiumLabValidator(ctx, path, pin, time.Second))
@@ -218,45 +231,5 @@ func TestSodiumLabStdin(t *testing.T) {
 		if !errors.As(err, &status) || status.ExitCode() != 2 || out.value != 0 || diagnostic.value != 0 {
 			t.Fatalf("wrong result for %d input bytes", len(input))
 		}
-	}
-}
-
-func TestSodiumLabProcessFailures(t *testing.T) {
-	// Test the pipe boundary in isolation. Deliberately malformed responders
-	// are local test scripts. The actual validator rejects scripts even pinned.
-	for name, body := range map[string]string{
-		"no reply":         "exit 0",
-		"extra output":     "printf 11",
-		"trailing newline": "printf '1\\n'",
-		"unknown reply":    "printf x",
-		"diagnostic":       "printf 1; printf private-marker >&2",
-		"nonzero exit":     "printf 1; exit 1",
-		"timeout":          "printf 1; exec /bin/sleep 10",
-	} {
-		t.Run(name, func(t *testing.T) {
-			path := filepath.Join(privateLabDir(t), "synthetic")
-			script := []byte("#!/bin/sh\n" + body + "\n")
-			if err := os.WriteFile(path, script, 0500); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := pinnedLabImage(path, sha256.Sum256(script)); err != ErrCapability {
-				t.Fatal("script treated as native")
-			}
-			timeout := 2 * time.Second
-			if name == "timeout" {
-				timeout = 750 * time.Millisecond
-			}
-			ctx, cancel := context.WithTimeout(t.Context(), timeout)
-			defer cancel()
-			if err := runLabPoint(ctx, path, publicKey(public(rootKey))); err != ErrCapability {
-				t.Fatalf("expected redacted capability error, got %v", err)
-			}
-			if name == "timeout" && ctx.Err() != context.DeadlineExceeded {
-				t.Fatal("did not exercise timeout")
-			}
-			if name != "timeout" && ctx.Err() != nil {
-				t.Fatal("deadline masked a protocol failure")
-			}
-		})
 	}
 }

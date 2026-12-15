@@ -34,7 +34,7 @@ func encryptedSize(plain, count int) int {
 // StanzaCount checks binary framing only. One stanza can also be data, so
 // callers must separately enforce the 2 MiB limit on signed control files
 // before reading them. Decrypt enforces this again using the supplied kind.
-// Compare the ring count against members + 1 once the directory is available.
+// Compare the count with the caller's resolved set of distinct recipients.
 func StanzaCount(ciphertext []byte) (int, error) {
 	if len(ciphertext) > maxData {
 		return 0, ErrLimit

@@ -1,4 +1,4 @@
-//go:build ed25519lab && !ios
+//go:build ed25519lab && ((darwin && arm64 && !ios) || (linux && !android && (amd64 || arm64)))
 
 package labsign
 

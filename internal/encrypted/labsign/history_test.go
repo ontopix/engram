@@ -251,3 +251,23 @@ func TestWrongSignedLinkAndTruncatedPair(t *testing.T) {
 		t.Fatal("accepted a skipped record")
 	}
 }
+
+func TestOneValidatorPerHistory(t *testing.T) {
+	ctx, s := t.Context(), fixture()
+	p := s.profile(t)
+	var starts, calls int
+	p.provider = func(ctx context.Context) wire.PointValidator {
+		starts++
+		return func(k point) error {
+			calls++
+			return s.provider(ctx)(k)
+		}
+	}
+	for i := 1; i <= 2; i++ {
+		admin := require(p.VerifyAdmin(ctx, binding, budget, s.line))
+		require(admin.VerifyWriters(ctx, s.rosters))
+		if starts != i || calls != i*(len(s.line)+1+len(s.rosters)) {
+			t.Fatalf("audit %d: validators %d, point checks %d", i, starts, calls)
+		}
+	}
+}

@@ -3,6 +3,7 @@ package ageprovider
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"io"
 	"os"
@@ -25,10 +26,11 @@ func TestNoFallback(t *testing.T) {
 	fake := filepath.Join(dir, age.name)
 	buf := make([]byte, age.size)
 	copy(buf, "#!/bin/sh\necho "+version+"\n")
-	if err := os.WriteFile(fake, buf, 0700); err != nil {
+	if err := os.WriteFile(fake, buf, 0500); err != nil {
 		t.Fatal("creating fake tool")
 	}
-	if age.verified(fake) {
+	if f := age.verified(fake); f != nil {
+		f.Close()
 		t.Fatal("verified an impostor")
 	}
 	if p, err := Open(t.Context(), dir); p != nil || err != ErrCapability {
@@ -120,5 +122,28 @@ func TestPrivateReadError(t *testing.T) {
 	out, err := new(Provider).Decrypt(t.Context(), Data, 1, id, io.NopCloser(failingReader{}))
 	if out != nil || err != ErrInput {
 		t.Fatal("leaked source error")
+	}
+}
+
+func TestReleaseTargets(t *testing.T) {
+	seen := make(map[string]bool)
+	for _, target := range [][2]string{{"darwin", "arm64"}, {"linux", "amd64"}, {"linux", "arm64"}} {
+		a, b := releaseBinaries(target[0], target[1])
+		if a.name != "age" || b.name != "age-keygen" {
+			t.Fatal("unexpected binary name")
+		}
+		for _, tool := range []binary{a, b} {
+			digest, err := hex.DecodeString(tool.digest)
+			if err != nil || len(digest) != 32 || seen[tool.digest] || tool.size <= 0 {
+				t.Fatal("invalid or reused binary pin", target)
+			}
+			seen[tool.digest] = true
+		}
+	}
+	for _, target := range [][2]string{{"darwin", "amd64"}, {"linux", "386"}, {"android", "arm64"}, {"ios", "arm64"}, {"windows", "amd64"}} {
+		a, b := releaseBinaries(target[0], target[1])
+		if a.digest != "" || b.digest != "" {
+			t.Fatal("unexpected fallback pin", target)
+		}
 	}
 }

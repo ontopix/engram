@@ -16,7 +16,7 @@ import (
 type point = [ed25519.PublicKeySize]byte
 
 // Profile pins one independent administrator key and one point provider.
-// Only the opt-in native build supplies a constructor. The zero value fails.
+// Supported native builds supply the constructor. The zero value fails.
 type Profile struct {
 	root     point
 	provider func(context.Context) wire.PointValidator
@@ -56,18 +56,26 @@ func (p Profile) validator(ctx context.Context) wire.PointValidator {
 }
 
 func (p Profile) check(ctx context.Context, k point) error {
-	err := p.validator(ctx).Validate(k[:])
+	return checkPoint(ctx, p.validator(ctx), k)
+}
+
+func (p Profile) checkR(ctx context.Context, sig []byte) error {
+	return checkSignatureR(ctx, p.validator(ctx), sig)
+}
+
+func checkPoint(ctx context.Context, validate wire.PointValidator, k point) error {
+	err := validate.Validate(k[:])
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	return err
 }
 
-func (p Profile) checkR(ctx context.Context, sig []byte) error {
+func checkSignatureR(ctx context.Context, validate wire.PointValidator, sig []byte) error {
 	if len(sig) != ed25519.SignatureSize {
 		return wire.ErrSignature
 	}
-	err := p.check(ctx, point(sig))
+	err := checkPoint(ctx, validate, point(sig))
 	if err == wire.ErrKey {
 		return wire.ErrSignature
 	}
@@ -88,11 +96,12 @@ func (p Profile) Sign(ctx context.Context, r wire.Record, key ed25519.PublicKey,
 	if adminRecord != (point(key) == p.root) {
 		return nil, nil, wire.ErrRole
 	}
-	raw, sig, err := r.Sign(ctx, key, p.validator(ctx), sign)
+	validate := p.validator(ctx)
+	raw, sig, err := r.Sign(ctx, key, validate, sign)
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := p.checkR(ctx, sig); err != nil {
+	if err := checkSignatureR(ctx, validate, sig); err != nil {
 		return nil, nil, err
 	}
 	return raw, sig, nil
@@ -147,10 +156,11 @@ func (p Profile) VerifyEvidence(ctx context.Context, pins map[evidence.Peer]ed25
 	if signer.Fingerprint != hex.EncodeToString(fp[:]) || a == p.root {
 		return wire.ErrRole
 	}
-	if err := p.check(ctx, a); err != nil {
+	validate := p.validator(ctx)
+	if err := checkPoint(ctx, validate, a); err != nil {
 		return err
 	}
-	if err := p.checkR(ctx, sig[:]); err != nil {
+	if err := checkSignatureR(ctx, validate, sig[:]); err != nil {
 		return err
 	}
 	if !ed25519.Verify(a[:], body, sig[:]) {
