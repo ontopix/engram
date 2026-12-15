@@ -107,6 +107,11 @@ func inviteIncrement(t *testing.T, f *fixture, r *Reader, cp evidence.Checkpoint
 
 func incrementSource(t *testing.T, f *fixture, label string) gitraw.OID {
 	t.Helper()
+	return incrementWithMessage(t, f, label, label)
+}
+
+func incrementWithMessage(t *testing.T, f *fixture, label, message string) gitraw.OID {
+	t.Helper()
 	path := "topics/why-files.md"
 	fd, err := os.OpenFile(filepath.Join(f.origin, path), os.O_APPEND|os.O_WRONLY, 0)
 	must(t, err)
@@ -114,7 +119,7 @@ func incrementSource(t *testing.T, f *fixture, label string) gitraw.OID {
 	must(t, err)
 	must(t, fd.Close())
 	git(t, f.origin, "add", "--", path)
-	git(t, f.origin, "commit", "-q", "--no-gpg-sign", "-m", label)
+	git(t, f.origin, "commit", "-q", "--no-gpg-sign", "-m", message)
 	tip, err := gitraw.ParseOID(gitraw.ObjectFormat(f.cfg.Binding.Inner), strings.TrimSpace(string(git(t, f.origin, "rev-parse", "HEAD"))))
 	must(t, err)
 	checkClean(t, f.origin, tip.String())
@@ -237,7 +242,7 @@ func exerciseIncrement(t *testing.T, inner, outer, fault string) {
 	t.Setenv("PATH", "/usr/bin:/bin")
 	ctx := t.Context()
 	f := fixtureFor(t, inner, outer)
-	if fault == "later" {
+	if fault == "later" || fault == "guarded-replay" {
 		f.addIndependentWriter(t)
 	}
 	// Keep the original open directory lock and give this existing writer
@@ -293,6 +298,10 @@ func exerciseIncrement(t *testing.T, inner, outer, fault string) {
 	tx, err := localbare.Open(ctx, r.bare, r.dst, r.identity)
 	must(t, err)
 	lost := &lostDataReply{Transport: tx, log: log}
+	if fault == "guarded-replay" {
+		guardAlreadySatisfiedReplay(t, &w, host, published)
+		return
+	}
 	if fault == "automatic-clock" {
 		automaticClock(t, &w, host, lost, published)
 		return
