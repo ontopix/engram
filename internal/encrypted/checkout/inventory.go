@@ -60,6 +60,7 @@ type entry struct {
 	dir, exact bool
 	mode       os.FileMode
 	data       []byte
+	content    [32]byte
 	id         gitraw.OID
 }
 
@@ -69,9 +70,14 @@ type inventoryPlan struct {
 	line    []gitraw.OID
 	tip     gitraw.OID
 	reserve int64
+	packed  bool
 }
 
 func inventory(ctx context.Context, reader gitraw.Reader, span bundle.Range, limits bundle.Limits) (*inventoryPlan, error) {
+	return inventoryLayout(ctx, reader, span, limits, false)
+}
+
+func inventoryLayout(ctx context.Context, reader gitraw.Reader, span bundle.Range, limits bundle.Limits, packed bool) (*inventoryPlan, error) {
 	if limits.SnapshotBytes > 0 {
 		objects, line, err := bundle.InspectLine(ctx, reader, span.Tip, limits)
 		if errors.Is(err, bundle.ErrLimit) {
@@ -83,7 +89,7 @@ func inventory(ctx context.Context, reader gitraw.Reader, span bundle.Range, lim
 		if span.Base.Valid() && !slices.Contains(line[:len(line)-1], span.Base) {
 			return nil, ErrInvalid
 		}
-		p := &inventoryPlan{objects: objects, entries: make(map[string]entry), line: line, tip: span.Tip}
+		p := &inventoryPlan{packed: packed, objects: objects, entries: make(map[string]entry), line: line, tip: span.Tip}
 		return p.plan(ctx, limits)
 	}
 	c := &capture{reader: reader, remaining: limits, objects: make(map[gitraw.OID]gitraw.Object)}
@@ -108,10 +114,16 @@ func inventory(ctx context.Context, reader gitraw.Reader, span bundle.Range, lim
 	return p.plan(ctx, limits)
 }
 func (p *inventoryPlan) plan(ctx context.Context, limits bundle.Limits) (*inventoryPlan, error) {
-	// Reserve loose object expansion, fanout, index and file overhead
+	// Reserve object expansion, indexes, fanout and file overhead
 	// before any plaintext is written. The host enforces physical quotas.
 	p.reserve = 4 << 20
 	for id, obj := range p.objects {
+		if p.packed {
+			// A full object, its pack frame and index entry. Directory and
+			// per-pack overhead fit in the fixed reserve above.
+			p.reserve += 2*int64(len(obj.Data)) + 256
+			continue
+		}
 		p.reserve += int64(len(obj.Data))*2 + 16384
 		dir := ".git/objects/" + id.String()[:2]
 		p.entries[dir] = entry{dir: true}

@@ -52,7 +52,7 @@ func (s *session) placeCheckout(ctx context.Context, v *bundle.Verified) error {
 	st := &s.state
 	st.Root = s.req.To
 	st.Branch = "refs/heads/main"
-	prepared, err := checkout.Stage(ctx, v, v.Range(), st.Root, st.Branch)
+	prepared, err := checkout.StageScoped(ctx, v, v.Range(), st.Root, st.Branch)
 	if err != nil {
 		return ErrConflict
 	}

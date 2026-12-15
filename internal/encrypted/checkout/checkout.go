@@ -95,6 +95,16 @@ func (p *Prepared) Receipt() Receipt {
 // destination and full local refs/heads/... name. It must own the parent
 // and serialize the operation, including journal writes and recovery.
 func Stage(ctx context.Context, received *bundle.Verified, expected bundle.Range, destination, branch string) (*Prepared, error) {
+	return stageReceived(ctx, received, expected, destination, branch, false)
+}
+
+// StageScoped uses locally reconstructed, self-contained packs for the
+// scoped CLI. It has the same custody and receipt rules as Stage.
+func StageScoped(ctx context.Context, received *bundle.Verified, expected bundle.Range, destination, branch string) (*Prepared, error) {
+	return stageReceived(ctx, received, expected, destination, branch, true)
+}
+
+func stageReceived(ctx context.Context, received *bundle.Verified, expected bundle.Range, destination, branch string, packed bool) (*Prepared, error) {
 	if ctx == nil || received == nil || received.OperationID() == "" || received.Range() != expected ||
 		!expected.Tip.Valid() || !strings.HasPrefix(branch, "refs/heads/") || len(branch) > 1024 ||
 		!utf8.ValidString(branch) || strings.ContainsAny(branch, "\x00\r\n") {
@@ -117,7 +127,7 @@ func Stage(ctx context.Context, received *bundle.Verified, expected bundle.Range
 	if !host.TrustedGit() {
 		return nil, ErrCapability
 	}
-	plan, err := inventory(ctx, received, expected, bundle.ScopedLimits())
+	plan, err := inventoryLayout(ctx, received, expected, bundle.ScopedLimits(), packed)
 	if err != nil {
 		return nil, err
 	}

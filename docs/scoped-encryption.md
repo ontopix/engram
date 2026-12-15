@@ -426,14 +426,25 @@ that this was the newest copy.
   Referencing it twice in one tree still costs twice its size in that
   snapshot. A range is bounded to five minutes. The closure admits at
   most 65,536 objects including commits. Checkout has its own bounds
-  of 32,768 filesystem entries and 512 MiB of reserved disk. Any earlier
-  limit can stop an operation.
+  of 32,768 filesystem entries and 512 MiB of reserved disk. Scoped
+  clones and recovery copies group verified history into self-contained
+  local Git packs, each at most 32 MiB. The controller builds these files
+  locally from audited objects, verifies the indexes and compares every
+  installed Git object with the verified inventory. This avoids spending
+  one filesystem entry per historical object. The object and expanded
+  byte budgets above still apply even to well-compressed packs. Any
+  earlier limit can stop an operation.
 - One outer publication can cover many inner commits. There is no separate
   channel lifetime counter for publications. A fresh acquisition still
   needs time to verify the whole chain, storage for the Git closure and
   memory for records and operation IDs. A paged fetch can use up to 1/16
   of the free space in the private scratch filesystem for temporary
   encrypted payloads. The ten-minute command deadline still applies.
+  Monitor both the number of reachable objects and their expanded
+  bytes on a trusted checkout. A commit that appends a line to a large
+  note adds a whole new blob to this budget. Committing several related
+  additions together can reduce growth. Publishing several existing
+  commits in one sync preserves all of their Git objects.
   Run the [scale rehearsal](../tools/scoped/README.md) with the intended
   data size, scope layout and writer concurrency before a larger trial.
 - The local CLI vetoes ordinary publication of marked and keyed histories.

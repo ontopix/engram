@@ -201,13 +201,17 @@ func (s *stage) inspect(ctx context.Context, plan *inventoryPlan, sync bool) ([3
 			if err != nil || int64(len(data)) != n {
 				return ErrChanged
 			}
+			digest := sha256.Sum256(data)
 			if plan != nil {
 				want := plan.entries[name]
+				if want.content != ([32]byte{}) && digest != want.content {
+					return ErrChanged
+				}
 				if (want.exact && !bytes.Equal(data, want.data)) || (want.mode != 0 && info.Mode().Perm() != want.mode) {
 					return ErrChanged
 				}
 			}
-			fmt.Fprintf(h, "%x\n", sha256.Sum256(data))
+			fmt.Fprintf(h, "%x\n", digest)
 		}
 		if sync && f.Sync() != nil {
 			return ErrCapability

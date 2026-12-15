@@ -2,6 +2,9 @@
 
 ## Unreleased — 2026-12-15
 
+- New scoped clones and pending-work review copies install locally
+  generated packs after verifying the Git closure. Large histories can
+  be restored without allocating one physical file per object.
 - The experimental CLI can back up a verified queue of accepted data
   commits offline and recover its exact Git history for separate review.
   `encrypted backup --pending` returns the archive digest required by

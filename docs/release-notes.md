@@ -15,6 +15,11 @@ Provision and verify the external providers separately on each supported
 host. An encrypted data queue can reconcile a competing update or a lost
 acknowledgement within one command. Inspect the queue after any failure.
 
+Fresh scoped checkouts put historical objects into locally generated
+Git packs. This also applies to the isolated review copy. Existing
+loose-object installations retain their receipt format. The limits on
+objects, expanded bytes and the number of working files still apply.
+
 To protect accepted data before its next sync, use a separate
 `encrypted backup --pending` and retain the digest independently.
 After restoring the writer identity and acquiring the published history,

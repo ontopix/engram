@@ -138,7 +138,7 @@ func TestInstallationCuts(t *testing.T) {
 			switch cut {
 			case "after writer":
 				// Interrupt between the physical write and its receipt.
-				installOK(t, pullflow.PrepareEncryptedWriter(ctx, root, cloneName, cloneEmail))
+				installOK(t, pullflow.PrepareScopedWriter(ctx, root, cloneName, cloneEmail))
 			case "before marker", "after marker", "before confirmation":
 				installOK(t, s.advanceInstall(ctx, v))
 			}
@@ -201,18 +201,18 @@ func TestInstallationRejectsDrift(t *testing.T) {
 			case "partial":
 				installOK(t, os.WriteFile(filepath.Join(admin, "config.lock"), []byte("partial"), 0600))
 			case "wrong writer":
-				installOK(t, pullflow.PrepareEncryptedWriter(ctx, root, "Another Writer", cloneEmail))
+				installOK(t, pullflow.PrepareScopedWriter(ctx, root, "Another Writer", cloneEmail))
 			case "in-place config":
 				path := filepath.Join(admin, "config")
 				replace(path)
-				installOK(t, pullflow.PrepareEncryptedWriter(ctx, root, cloneName, cloneEmail))
+				installOK(t, pullflow.PrepareScopedWriter(ctx, root, cloneName, cloneEmail))
 				data, err := os.ReadFile(path)
 				installOK(t, err)
 				installOK(t, os.Rename(filepath.Join(filepath.Dir(root), "original"), path))
 				installOK(t, os.Chmod(path, 0600))
 				installOK(t, os.WriteFile(path, data, 0600))
 			case "extra hook", "replaced file":
-				installOK(t, pullflow.PrepareEncryptedWriter(ctx, root, cloneName, cloneEmail))
+				installOK(t, pullflow.PrepareScopedWriter(ctx, root, cloneName, cloneEmail))
 				if change == "extra hook" {
 					installOK(t, os.WriteFile(filepath.Join(admin, "hooks/other"), []byte("extra"), 0700))
 				} else {

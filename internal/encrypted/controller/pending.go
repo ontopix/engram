@@ -261,7 +261,7 @@ func (s *session) installReview(ctx context.Context, review reviewCopy, tip gitr
 	const branch = "refs/heads/recovered"
 	path := filepath.Join(tmp, "review")
 	v := review.history
-	p, err := checkout.Stage(ctx, v, v.Range(), path, branch)
+	p, err := checkout.StageScoped(ctx, v, v.Range(), path, branch)
 	if err != nil {
 		return ErrConflict
 	}

@@ -39,12 +39,19 @@ authority to synchronize. Keep the checkout isolated from product workflows.
 
 The raw lineage walker reads a bounded copy of the complete verified
 closure, including pre-base objects of incremental ranges. A fresh private
-sibling uses an empty Git template. Git writes loose objects with filters
-disabled, reads the index directly from the tip and creates a single local
-ref. Exclusive filesystem creates reproduce regular files and executable
+sibling uses an empty Git template. The E4 laboratory uses loose objects.
+The scoped CLI uses `StageScoped` and locally constructs full-object Git
+packs from the audited closure. It groups objects with a 24 MiB target,
+checks each pack against the physical file limit and validates the index
+with the system Git. Incoming pack bytes never become the local database.
+The allowlist includes the exact generated pack names, their SHA-256
+digests and their indexes. The first receipt seals both the packs and
+the index bytes. Existing receipts for loose checkouts remain verifiable.
+Git reads the working index from the tip with filters disabled and creates
+a single local ref. Exclusive filesystem creates reproduce regular files and executable
 bits from the tree. Empty subtrees that cannot round-trip through the
 index, aliases, links, special files and unsupported capabilities fail
-closed. No repack, borrowed database or historical hook is needed.
+closed. No borrowed database or historical hook is needed.
 
 An allowlist covers every directory and file including Git administration.
 The audit checks local configuration, all object frames (including any

@@ -39,13 +39,23 @@ It never connects to GitHub. All identities and copies are disposable.
 ```sh
 python3 -I -B tools/scoped/scale.py /absolute/path/to/engram --commits 28 --extra-files 440
 python3 -I -B tools/scoped/scale.py /absolute/path/to/engram --commits 10000 --exercise-writers
+python3 -I -B tools/scoped/scale.py /absolute/path/to/engram --commits 70 --churn-files 500
 ```
 
 The first invocation spreads the same payload size over more files.
-Both invocations publish and clone the full history, add one small
+All three invocations publish and clone the full history, add one small
 increment outside the extra scope, require growth under 64 KiB in the
 decoded outer object inventory and compare the resulting tips and bytes.
 The measured growth includes record framing and keyring overhead.
+
+The last exercise replaces 500 small root files per generated commit.
+Over 34,000 historical objects must fit in a checkout with fewer than
+32,768 physical entries. It verifies the complete restored object set,
+the local packs, a subsequent publication and restoration of both the
+published history and the same work from an earlier pending archive. This
+exercises the installation limit independently of the size of one snapshot.
+The workload is bounded to 1,000 changing files and 60,000 generated file
+versions. Other object, time and transfer budgets still apply.
 
 The writer exercise makes two concurrent local commits against the same
 base, races the encrypted pushes and requires exactly one winner. It

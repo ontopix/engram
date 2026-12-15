@@ -295,7 +295,7 @@ func (s *session) advanceInstall(ctx context.Context, v *bundle.Verified) error 
 			return ErrPending
 		}
 		if now == i.Before {
-			if pullflow.PrepareEncryptedWriter(ctx, st.Root, i.Name, i.Email) != nil {
+			if pullflow.PrepareScopedWriter(ctx, st.Root, i.Name, i.Email) != nil {
 				return ErrPending
 			}
 			now, err = inspect()

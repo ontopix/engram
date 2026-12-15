@@ -94,12 +94,18 @@ func (p *inventoryPlan) write(ctx context.Context, dir, branch string) error {
 	if !host.TrustedGit() || gitpresent.Configure(ctx, dir) != nil {
 		return failure(ctx, ErrCapability)
 	}
-	pack, err := bundle.ObjectPack(ctx, p.tip.Format(), p.objects)
-	if err != nil {
-		return failure(ctx, ErrInvalid)
-	}
-	if _, err = run(ctx, dir, pack, 0, "unpack-objects", "-q"); err != nil {
-		return err
+	if p.packed {
+		if err := p.writePacks(ctx, dir); err != nil {
+			return err
+		}
+	} else {
+		pack, err := bundle.ObjectPack(ctx, p.tip.Format(), p.objects)
+		if err != nil {
+			return failure(ctx, ErrInvalid)
+		}
+		if _, err = run(ctx, dir, pack, 0, "unpack-objects", "-q"); err != nil {
+			return err
+		}
 	}
 	if _, err := run(ctx, dir, nil, 0, "read-tree", p.tip.String()); err != nil {
 		return err

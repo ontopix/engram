@@ -17,7 +17,7 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
-def exercise(root, binary, count, writers, extra_files):
+def exercise(root, binary, count, writers, extra_files, churn_files=0):
     env = dict(PATH="/usr/bin:/bin", HOME=str(root), TMPDIR=str(root),
                XDG_CONFIG_HOME=str(root / "config"), XDG_DATA_HOME=str(root / "data"),
                GIT_CONFIG_NOSYSTEM="1", GIT_ALLOW_PROTOCOL="file", GIT_TERMINAL_PROMPT="0", LC_ALL="C")
@@ -80,7 +80,7 @@ def exercise(root, binary, count, writers, extra_files):
 
     def extend(repo, target):
         # Generate the fixture in a separate bare Git database. Only the
-        # new closure is unpacked. No pack or other ref enters the checkout.
+        # new closure enters the checkout. Keep large fixtures in one pack.
         current = int(git(repo, "rev-list", "--count", "HEAD"))
         require(target > current, "count")
         old = git(repo, "rev-parse", "HEAD").strip()
@@ -94,10 +94,17 @@ def exercise(root, binary, count, writers, extra_files):
                 if n == current + 1:
                     payload.extend(b"from " + old + b"\n")
                 payload.extend(b"M 100644 inline progress.txt\ndata 9\n%08d\n\n" % n)
+                for index in range(churn_files):
+                    value = b"%08d/%04d\n" % (n, index)
+                    payload.extend(b"M 100644 inline churn-%04d.txt\ndata %d\n" % (index, len(value)))
+                    payload.extend(value + b"\n")
             git(scratch, "fast-import", "--quiet", data=payload)
             tip = git(scratch, "rev-parse", "refs/heads/load").strip()
             pack = git(scratch, "pack-objects", "--stdout", "--revs", data=tip + b"\n^" + old + b"\n")
-            git(repo, "unpack-objects", "-q", data=pack)
+            if churn_files:
+                git(repo, "index-pack", "--stdin", "--no-rev-index", data=pack)
+            else:
+                git(repo, "unpack-objects", "-q", data=pack)
             git(repo, "update-ref", ref, tip, old)
             git(repo, "read-tree", "--reset", "-u", "HEAD")
         require(int(git(repo, "rev-list", "--count", "HEAD")) == target, "fixture history")
@@ -109,12 +116,25 @@ def exercise(root, binary, count, writers, extra_files):
         return len(raw)
 
     extend(a, count)
+    objects = git(a, "rev-list", "--objects", "--no-object-names", "HEAD").splitlines()
+    print("verified source object count", len(objects), flush=True)
     pin = enc("a", "push", "--store", a, "--remote", remote, "--ref", ref, "--new-empty")["pin"]
     initial = inventory()
     access = ["--remote", remote, "--ref", ref, "--pin", pin, "--root-key", root / "a.pub"]
     enc("b", "clone", *access, "--to", b, "--name", "B", "--email", "b@example.invalid")
     require(git(b, "rev-parse", "HEAD") == git(a, "rev-parse", "HEAD"), "clone history")
+    if churn_files:
+        require(git(b, "rev-list", "--objects", "--no-object-names", "HEAD").splitlines() == objects,
+                "restored closure differs")
+        git(b, "fsck", "--full", "--strict")
+        packs = list((b / ".git/objects/pack").glob("*.pack"))
+        print("restored packs", len(packs), flush=True)
+        require(packs and not list((b / ".git/objects").glob("??/*")), "expected compact checkout")
     extend(b, count + 1)
+    if churn_files:
+        enc("b", "backup", "--out", root / "writer.enc")
+        saved = enc("b", "backup", "--pending", "--out", root / "unpublished.enc")
+        require(saved["pending_commits"] == 1, "unexpected pending count")
     final = enc("b", "push")["pin"]
     require(final != pin, "no advance")
     growth = inventory() - initial
@@ -131,6 +151,23 @@ def exercise(root, binary, count, writers, extra_files):
         require((repo / "notes/static.bin").read_bytes() == attachment, "changed attachment")
         require(git(repo, "status", "--porcelain") == b"", "dirty clone")
     require(git(a, "rev-parse", "HEAD") == git(b, "rev-parse", "HEAD"), "different tips")
+    if churn_files:
+        # A backup can contain work that reached the destination later.
+        # Neither restoration nor a review of that work should republish it.
+        keys["fresh"] = keys["b"]
+        (root / "fresh").mkdir(0o700)
+        fresh, review = root / "recovered", root / "review"
+        enc("fresh", "restore", "--in", root / "writer.enc")
+        result = enc("fresh", "clone", *access, "--to", fresh)
+        require(result["pin"] == final, "incomplete recovery")
+        enc("fresh", "restore", "--pending", "--in", root / "unpublished.enc",
+            "--expect-backup", saved["backup_sha256"], "--to", review)
+        for directory in (fresh, review):
+            require(git(directory, "rev-list", "--objects", "HEAD") ==
+                    git(b, "rev-list", "--objects", "HEAD"), "wrong review history")
+            git(directory, "fsck", "--full", "--strict")
+        require(git(remote / "outer.git", "rev-parse", ref).decode().strip() == final,
+                "unexpected publication during recovery")
     if writers:
         def accept(who, repo, message, membership=False):
             cli("-s", repo, "add", "--all")
@@ -192,8 +229,10 @@ if __name__ == "__main__":
     parser.add_argument("--commits", type=int, default=28)
     parser.add_argument("--exercise-writers", action="store_true")
     parser.add_argument("--extra-files", type=int, default=0)
+    parser.add_argument("--churn-files", type=int, default=0)
     args = parser.parse_args()
+    require(0 <= args.churn_files <= 1000 and args.churn_files * args.commits <= 60000, "invalid churn")
     require(0 <= args.extra_files <= 1000, "invalid file count")
     require(3 <= args.commits <= 10000 and args.binary.is_absolute(), "invalid arguments")
     with tempfile.TemporaryDirectory(dir=Path("/tmp").resolve(), prefix="engram-scale-") as directory:
-        exercise(Path(directory), args.binary, args.commits, args.exercise_writers, args.extra_files)
+        exercise(Path(directory), args.binary, args.commits, args.exercise_writers, args.extra_files, args.churn_files)

@@ -30,6 +30,18 @@ import (
 // This changes the installation receipt's preimage. Never retry a partial
 // installation (ErrRecovery) or use this to repair an existing writer.
 func PrepareEncryptedWriter(ctx context.Context, root, name, email string) error {
+	return prepareEncryptedWriter(ctx, root, name, email, localrepo.Inspect)
+}
+
+// PrepareScopedWriter requires the same verified installation receipt. Only
+// this profile admits locally reconstructed packs with validated indexes.
+func PrepareScopedWriter(ctx context.Context, root, name, email string) error {
+	return prepareEncryptedWriter(ctx, root, name, email, localrepo.InspectScoped)
+}
+
+type checkoutInspection func(context.Context, string) []byte
+
+func prepareEncryptedWriter(ctx context.Context, root, name, email string, inspect checkoutInspection) error {
 	if ctx == nil || ctx.Err() != nil || !localrepo.PrivateDirectory(filepath.Dir(root)) ||
 		!localrepo.PrivateDirectory(root) || !encryptedIdentity(name) || !encryptedIdentity(email) {
 		return managedwrite.ErrGuard
@@ -44,13 +56,13 @@ func PrepareEncryptedWriter(ctx context.Context, root, name, email string) error
 	if syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
 		return managedwrite.ErrGuard
 	}
-	before := localrepo.Inspect(ctx, root)
+	before := inspect(ctx, root)
 	after := encryptedWriterConfig(ctx, before, name, email)
 	if after == nil {
 		return managedwrite.ErrGuard
 	}
 	repo := freshEncryptedReader(ctx, root)
-	if repo == nil || !bytes.Equal(localrepo.Inspect(ctx, root), before) {
+	if repo == nil || !bytes.Equal(inspect(ctx, root), before) {
 		return managedwrite.ErrGuard
 	}
 	held, err := dir.Stat()
@@ -58,7 +70,7 @@ func PrepareEncryptedWriter(ctx context.Context, root, name, email string) error
 	if err != nil || statErr != nil || !os.SameFile(held, current) || ctx.Err() != nil {
 		return managedwrite.ErrGuard
 	}
-	return enableEncryptedWriter(ctx, repo, before, after)
+	return enableEncryptedWriter(ctx, repo, before, after, inspect)
 }
 
 func encryptedIdentity(s string) bool {
@@ -184,7 +196,7 @@ func freshEncryptedReader(ctx context.Context, root string) *gitraw.Repository {
 // hooksPath overrides, and removing the override first would expose a
 // writable checkout without its guard. Activate both changes with one
 // config rename, then verify the effective guard with the shared inspector.
-func enableEncryptedWriter(ctx context.Context, r *gitraw.Repository, before, after []byte) error {
+func enableEncryptedWriter(ctx context.Context, r *gitraw.Repository, before, after []byte, inspect checkoutInspection) error {
 	config := filepath.Join(r.GitDir, "config")
 	lock := config + ".lock"
 	if createControllerFile(lock, after) != nil {
@@ -209,7 +221,7 @@ func enableEncryptedWriter(ctx context.Context, r *gitraw.Repository, before, af
 		return ErrRecovery
 	}
 	state, err := guard.Inspect(ctx, r)
-	if err != nil || state != guard.Unchanged || !bytes.Equal(localrepo.Inspect(ctx, r.Root), after) {
+	if err != nil || state != guard.Unchanged || !bytes.Equal(inspect(ctx, r.Root), after) {
 		return ErrRecovery
 	}
 	return nil

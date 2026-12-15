@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"os"
 	"path/filepath"
 
 	"github.com/ontopix/engram/internal/encrypted/bundle"
@@ -67,10 +68,16 @@ func VerifyInstalled(ctx context.Context, destination, branch string, expected b
 	if err != nil {
 		return failure(ctx, ErrCapability)
 	}
+	// The matching receipt authenticated the entire Git directory before
+	// discovery. Honor existing loose installations across an upgrade.
+	packs, err := os.ReadDir(filepath.Join(destination, ".git", "objects", "pack"))
+	if err != nil {
+		return ErrChanged
+	}
 	var plan *inventoryPlan
 	err = repo.WithBatch(ctx, func(reader gitraw.Reader) error {
 		var err error
-		plan, err = inventory(ctx, reader, expected, bundle.ScopedLimits())
+		plan, err = inventoryLayout(ctx, reader, expected, bundle.ScopedLimits(), len(packs) > 0)
 		return err
 	})
 	if err != nil {

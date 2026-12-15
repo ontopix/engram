@@ -43,8 +43,8 @@ func Inspect(ctx context.Context, root string) []byte {
 }
 
 // InspectScoped also accepts a restored local checkout with self-contained,
-// verified packs. Keep installation receipts and the older laboratory
-// transport on their original loose-object profile.
+// verified packs. The older laboratory transport uses Inspect and
+// keeps its original loose-object profile.
 func InspectScoped(ctx context.Context, root string) []byte {
 	return inspect(ctx, root, true)
 }
