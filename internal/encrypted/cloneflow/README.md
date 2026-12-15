@@ -42,6 +42,11 @@ go test -p 1 -timeout 45m -count=1 -tags=ed25519lab -race -v \
   ./internal/encrypted/cloneflow
 ```
 
+For a focused run of the multi-writer and restore scenarios, use
+`-run '^(TestMembershipWriterRoles|TestRevocationRace|TestWriterReplayRace|TestRestore.*AtUnchangedTip)$'`.
+Each test has its own disposable store. The writer lifecycle spans seven
+policy changes and can take several minutes.
+
 ## What crosses each boundary
 
 1. The source is a locked disposable managed repository with three commits.
@@ -130,6 +135,22 @@ terminal result and a later independent comparison before abandoning
 each release. The activation uses a third epoch key. The test probes
 the new directory and first data record with both discarded keys.
 
+The [writer lifecycle](roles_test.go) admits a reader, removes it, rotates
+again and admits a new identity in epoch three. Promotion, signing-key
+replacement and demotion each have an independent authorization and
+policy. The original data remains at D1. The writer prepares a private
+increment under each applicable grant, including negative checks with
+obsolete keys. These candidates never leave the preparer.
+
+The [revocation race](revocation_race_test.go) captures one real encrypted
+pack under the first epoch. If the upload wins, the administrator verifies
+the new data before reviewing the removal. If the authorization wins, a
+[signed barrier](revocation_race_receiver_test.go) prevents the outstanding
+transfer from advancing the old parent. The laboratory supplies this
+receiver guarantee. A Git rejection alone cannot provide it. In either
+order the removed reader can open the captured upload with its old key.
+It cannot open the next increment encrypted under the new key.
+
 ## E5 restricted custody
 
 The [custody experiment](custody_test.go) clears the ordinary identities,
@@ -191,6 +212,17 @@ freshness requests remain disabled in this adapter.
    distinct from the latest observation. The bridge returns local
    integration evidence to the host without changing the observation.
 
+The [writer replay cases](writer_replay_test.go) use two independently
+invited writers and a deterministic order of accepted updates. Each
+writer has a managed copy with its own local identity, guard and hook
+registry. The second writer publishes first. The first writer replays
+disjoint local work or retains a conflict for a separate decision.
+While a conflict is active, neither the original branch tip nor the
+private replay tip can start a publication. The host approves the action,
+target, acquisition generation, replay receipt and index digest before
+execution. A changed index, swapped action or substituted receipt must
+leave the replay files, index, references and working draft intact.
+
 ## E7 shared reads and protected publication
 
 The [installed reader](shared_reader_test.go) has D2 locally when the
@@ -231,10 +263,37 @@ object ID invalidates a guarded request. A [divergent replay](protected_replay_t
 also consults the durable hold when another writer has independently
 published a byte-identical tree.
 
+## Controller restoration with the same remote head
+
+The [restoration rehearsal](restore_test.go) compares independent receipts
+for five journals covering acquisition, administration, data transfers,
+decisions and checkout grants. Both exercises keep the same Git tips.
+
+* A rejected data transfer remains unresolved. It prevents the writer
+  pause from completing. The restore must preserve evidence of the
+  freeze, possible exposure, held range and withdrawn grant.
+* In a separate store with no data transfer in flight, an approved
+  enrollment has consumed a proof. A private fault fixture presents
+  the signed authorization to the verifier and interrupts the scan.
+  The earlier backup lacks both the spent proof and the restriction.
+
+An independent audit of D1 succeeds after restoration. A missing or
+inconsistent local receipt still quarantines the binding. The positive
+control restores every synthetic slot, the signing capability and the
+clock. Rolling the independent witness back too makes the old state look
+consistent. Known restoration must disable live use independently.
+The inventory comparison models a check at a quiescent boundary. It
+does not provide an external witness service or a reinstatement procedure.
+
 ## Evidence and limits
 
 | Test | Scope |
 | --- | --- |
+| `TestMembershipWriterRoles` | Reopen the original history in epoch three and exercise writer permissions, historical exclusions and equal-tip checks. |
+| `TestRevocationRace` | Compare authorization-first and data-first outcomes and probe the captured and rotated ciphertexts. |
+| `TestWriterReplayRace` | Replay disjoint changes, resolve a retained conflict or abort and restore both original local commits. |
+| `TestRestoreJointControllerAtUnchangedTip` | Reject old images, replaced local slots and incomplete evidence after an uncertain transfer. |
+| `TestRestoreUnpublishedAdmissionAtUnchangedTip` | Detect missing restrictions and spent proofs before an administrative update has been published. |
 | `TestGuardedIncrementReplacedRef`, `TestGuardedIncrementReplacedAfterPreparation` | Substitute a same-name, same-tip branch before observation or handoff. Preserve the hold and reject the operation. |
 | `TestAutomaticGateClockRegression` | Advance the permission clock beyond the next host sample. Preserve the maximum and the unknown disposition without sending. |
 | `TestGuardedAlreadySatisfiedReplay` | Two writers produce the same tree with different commit IDs. Reject replay before object import and preserve the original index, ref and decision. |
