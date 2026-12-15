@@ -69,6 +69,11 @@ func prunedIndexPaths(entries map[string]IndexEntry) []string {
 				pruned = append(pruned, name)
 				break
 			}
+			// The pubkeys walker rejects any subdirectory, including one
+			// named .engram. Its descendants must stay unobserved.
+			if component == "pubkeys" && path.Base(directory) == ".engram" {
+				break
+			}
 			if directory == "." {
 				directory = component
 			} else {
@@ -88,7 +93,7 @@ func indexPrunedWithoutCoreFinding(directory, name string, mode gitraw.TreeMode)
 	}
 	if strings.HasSuffix(directory, "/.engram") || directory == ".engram" {
 		switch name {
-		case "root.yaml", "schemas":
+		case "root.yaml", "schemas", "pubkeys":
 			return false
 		case "hooks", "routines", "cache":
 			return directory == ".engram" && name == "cache" && mode == gitraw.ModeDirectory

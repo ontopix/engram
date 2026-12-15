@@ -1321,3 +1321,64 @@ func hasChange(changes []changeset.Change, name string) bool {
 	}
 	return false
 }
+
+func TestInitializeIncludesExistingPubkeys(t *testing.T) {
+	root := existingPortableTarget(t)
+	data, err := os.ReadFile(filepath.Join("..", "snapshot", "testdata", "alice.pub"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := []string{".engram/pubkeys/alice.pub", "topics/.engram/pubkeys/local.pub"}
+	for _, name := range names {
+		target := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	initializer := newInitializer(t)
+	for _, dryRun := range []bool{true, false} {
+		result, err := initializer.Run(t.Context(), root, Options{DryRun: dryRun, Identity: testIdentity()})
+		if err != nil || result.Validation.HasErrors() || (result.Accepted.Commit == nil) != dryRun {
+			t.Fatalf("dry_run=%v: result=%#v, error=%v", dryRun, result, err)
+		}
+		for _, name := range names {
+			if !hasChange(result.Files, name) {
+				t.Fatalf("dry_run=%v: missing %s", dryRun, name)
+			}
+			assertBytes(t, filepath.Join(root, filepath.FromSlash(name)), data)
+		}
+	}
+	store, err := managedread.Open(t.Context(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accepted, err := store.Accepted(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		if !bytes.Equal(accepted.Snapshot.Tree.Files[name].Data, data) {
+			t.Fatalf("initial commit lost %s", name)
+		}
+	}
+	assertNoLifecycle(t, root)
+}
+
+func TestInitializeRejectsInvalidPubkeyDirectory(t *testing.T) {
+	root := existingPortableTarget(t)
+	if err := os.MkdirAll(filepath.Join(root, ".engram", "pubkeys", "nested"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	result, err := newInitializer(t).Run(t.Context(), root, Options{Identity: testIdentity()})
+	if err != nil || result.Validation.Status != checker.StatusIndeterminate || result.Accepted.Commit != nil ||
+		len(result.Validation.Findings) != 1 || result.Validation.Findings[0].Code != "E111" || result.Validation.Findings[0].Path != ".engram/pubkeys" {
+		t.Fatalf("result = %#v, error = %v", result, err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, ".git")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unexpected repository: %v", err)
+	}
+	assertNoLifecycle(t, root)
+}

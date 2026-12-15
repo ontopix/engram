@@ -144,6 +144,11 @@ func (e *Engine) commit(ctx context.Context, input commitInput) (result *Result,
 	}
 
 	var capturedIndexCleanup func() error
+	defer func() {
+		if capturedIndexCleanup != nil {
+			resultErr = errors.Join(resultErr, capturedIndexCleanup())
+		}
+	}()
 	var initial *managedread.SnapshotView
 	var reconciliationInitial *managedread.SnapshotView
 	if input.candidate == nil {
@@ -152,11 +157,6 @@ func (e *Engine) commit(ctx context.Context, input commitInput) (result *Result,
 			return nil, classify(PhaseCaptured, err)
 		}
 		capturedIndexCleanup = cleanup
-		defer func() {
-			if capturedIndexCleanup != nil {
-				resultErr = errors.Join(resultErr, capturedIndexCleanup())
-			}
-		}()
 		initial, err = store.StagedFromIndex(ctx, indexPath)
 		if err != nil {
 			return nil, classify(PhaseCaptured, err)
@@ -182,6 +182,18 @@ func (e *Engine) commit(ctx context.Context, input commitInput) (result *Result,
 				return nil, err
 			}
 		}
+		initial = &managedread.SnapshotView{Snapshot: input.candidate, Modes: input.modes}
+	}
+
+	// Materializing only admitted files would erase rejected boundaries.
+	// Check the original projection before sealing or testing for a no-op.
+	if !changeset.PreflightOK(initial.Snapshot.Tree) {
+		validation, _ := checker.CheckTransition(base.Snapshot, initial.Snapshot, initialization)
+		rejected := resultForAudit(observation, validation, input.dryRun)
+		rejected.Initialization = initialization
+		return rejected, &Error{Kind: FailureValidation, Phase: PhasePrepared, Validation: &validation, Err: ErrValidation}
+	}
+	if input.candidate != nil {
 		sealed, modes, cleanup, err := sealCandidate(input.candidate, input.modes, observation.repository.Root, e.TempRoot)
 		if err != nil {
 			return nil, classify(PhaseCaptured, err)

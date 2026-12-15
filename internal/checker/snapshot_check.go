@@ -78,7 +78,7 @@ type snapshotAnalysis struct {
 
 func (a *snapshotAnalysis) run() error {
 	for _, issue := range a.tree.Issues {
-		a.findings.add(issue.Code, issue.Path, routineLayoutDetail(a.tree, issue))
+		a.findings.add(issue.Code, issue.Path, layoutDetail(a.tree, issue))
 	}
 	a.checkMapsPresent()
 	a.checkAdvisoryNames()
@@ -86,6 +86,9 @@ func (a *snapshotAnalysis) run() error {
 	if err := a.checkManifest(); err != nil {
 		return err
 	}
+	// Integrate pubkeys.Build here, once per snapshot. Use a.tree.Files
+	// with snapshot.RolePubkey and preserve the original paths and bytes.
+	// Add declaration findings to a.findings, never to traversal issues.
 	a.collectRoutines()
 	a.checkRetiredRoutines()
 	a.parseDocuments()
@@ -134,9 +137,10 @@ func (a *snapshotAnalysis) checkAdvisoryNames() {
 
 func (a *snapshotAnalysis) checkText() {
 	for name, file := range a.tree.Files {
-		// Assets, opaque routine support files, and retired declarations
-		// are never decoded.
-		if file.Role == snapshot.RoleAsset || file.Role == snapshot.RoleRoutineSupport || file.Role == snapshot.RoleRetiredRoutine {
+		// Public key declarations have their own exact byte grammar.
+		// The other excluded files are opaque.
+		switch file.Role {
+		case snapshot.RoleAsset, snapshot.RoleRoutineSupport, snapshot.RoleRetiredRoutine, snapshot.RolePubkey:
 			continue
 		}
 		if err := documentprofile.ValidateText(file.Data); err != nil {
@@ -336,9 +340,14 @@ func routineDirectoryOf(logicalPath string) (string, bool) {
 	return "", false
 }
 
-// routineLayoutDetail explains a traversal finding in a routine tree. The
-// text is diagnostic only: identity stays the issue's code and path.
-func routineLayoutDetail(tree *snapshot.Tree, issue snapshot.Issue) string {
+// layoutDetail explains a traversal finding without changing its identity.
+func layoutDetail(tree *snapshot.Tree, issue snapshot.Issue) string {
+	if issue.Code == "E111" {
+		if tree.Boundaries[issue.Path] != snapshot.KindDirectory {
+			return "pubkeys boundary is not a real directory"
+		}
+		return "pubkeys admits only direct regular files named <name>.pub with <name> matching [a-z0-9][a-z0-9_-]{0,62}"
+	}
 	if issue.Code != "E309" {
 		return ""
 	}

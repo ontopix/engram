@@ -1041,3 +1041,76 @@ func replaceOnce(t *testing.T, name, old, replacement string) {
 		t.Fatal(err)
 	}
 }
+
+func TestPubkeysSurviveManagedProjections(t *testing.T) {
+	root := newGitRepository(t, gitraw.SHA1, true)
+	data, err := os.ReadFile(filepath.Join("..", "snapshot", "testdata", "alice.pub"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := []string{".engram/pubkeys/alice.pub", "topics/.engram/pubkeys/local_alias.pub"}
+	for _, name := range names {
+		writeFile(t, filepath.Join(root, filepath.FromSlash(name)), data, 0o644)
+	}
+	commitAll(t, root, "add public declarations")
+	store := openStore(t, root)
+	check := func(s *checker.Snapshot) {
+		t.Helper()
+		if s == nil || s.Validation.HasErrors() {
+			t.Fatalf("invalid projection: %#v", s)
+		}
+		for _, name := range names {
+			if file := s.Tree.Files[name]; file.Role != snapshot.RolePubkey || !bytes.Equal(file.Data, data) {
+				t.Fatalf("missing or changed declaration %s", name)
+			}
+		}
+	}
+	for _, project := range []func(context.Context) (*SnapshotView, error){store.Working, store.Staged, store.Accepted} {
+		view, err := project(t.Context())
+		if err != nil || len(view.unprojected) != 0 {
+			t.Fatalf("projection = %#v, %v", view, err)
+		}
+		check(view.Snapshot)
+	}
+	current, err := store.InspectAcceptedState(t.Context())
+	if err != nil || current.Validation.HasErrors() {
+		t.Fatalf("accepted state = %v, %v", current.Validation, err)
+	}
+	check(current.Snapshot)
+	audit, err := store.AuditAccepted(t.Context())
+	if err != nil || audit.Validation.HasErrors() {
+		t.Fatalf("history = %v, %v", audit.Validation, err)
+	}
+	check(audit.Snapshots[audit.Tip])
+}
+
+func TestPubkeyLayoutErrorsRemainCoreFindings(t *testing.T) {
+	const dir = "topics/.engram/pubkeys"
+	root := newGitRepository(t, gitraw.SHA1, true)
+	tip := strings.TrimSpace(runGit(t, root, nil, "rev-parse", "HEAD"))
+	blob := strings.TrimSpace(runGit(t, root, nil, "rev-parse", "HEAD:README.md"))
+	for _, entry := range []string{
+		"160000," + tip + "," + dir + "/module.pub",
+		"120000," + blob + "," + dir + "/link.pub",
+		"100644," + blob + "," + dir + "/.engram/unknown/file",
+	} {
+		runGit(t, root, nil, "update-index", "--add", "--cacheinfo", entry)
+	}
+	check := func(result checker.Result) {
+		t.Helper()
+		if !hasFinding(result.Findings, "E111", dir) || !hasFinding(result.Findings, "E103", dir+"/link.pub") || hasFinding(result.Findings, "E603", ".") {
+			t.Fatalf("findings = %#v", result.Findings)
+		}
+	}
+	validation, changes, err := openStore(t, root).CheckStaged(t.Context())
+	if err != nil || validation.Status != checker.StatusIndeterminate || changes != nil {
+		t.Fatalf("staged = %v, %v, %v", validation, changes, err)
+	}
+	check(validation)
+	runGit(t, root, nil, "commit", "--no-gpg-sign", "-m", "malformed declarations")
+	audit, err := openStore(t, root).AuditAccepted(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(audit.Validation)
+}

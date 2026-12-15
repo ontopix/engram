@@ -521,6 +521,11 @@ func existsLogical(name string, view *managedread.SnapshotView) bool {
 	if _, exists := view.Snapshot.Tree.Files[name]; exists {
 		return true
 	}
+	// Configuration directories are absent from the content directory list.
+	// Re-selecting a directory of already staged declarations is a no-op.
+	if path.Base(name) == "pubkeys" && path.Base(path.Dir(name)) == ".engram" {
+		return view.Snapshot.Tree.Boundaries[name] == snapshot.KindDirectory
+	}
 	for _, directory := range view.Snapshot.Tree.Directories {
 		if directory == name {
 			return true
