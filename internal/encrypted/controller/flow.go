@@ -74,13 +74,20 @@ func (s *session) run(ctx context.Context) (Result, error) {
 	}
 	rs := make(rings)
 	defer rs.clear()
-	received, _, err := s.full(ctx, h, rs, len(h)-1)
+	received, view, err := s.full(ctx, h, rs, len(h)-1)
 	if err != nil {
 		return Result{}, err
 	}
+	s.previous, s.baseline = received, view
 	if req.Action != "encrypted.push" {
 		if err = s.integrate(ctx, h.last(), received); err != nil {
 			return Result{}, err
+		}
+		if !s.reusedTip {
+			s.state.Checked = verifiedPrefix(h.last(), received, rs)
+			if err = s.save(); err != nil {
+				return Result{}, err
+			}
 		}
 		if req.Action == "encrypted.pull" {
 			return s.status("integrated"), nil
@@ -142,6 +149,7 @@ func (s *session) acquire(ctx context.Context) (Result, error) {
 	if err = s.pin(h.last()); err != nil {
 		return Result{}, err
 	}
+	s.state.Checked = verifiedPrefix(h.last(), v, rs)
 	return s.install(ctx, v)
 }
 
@@ -166,11 +174,26 @@ func (s *session) publish(ctx context.Context, h history, received *bundle.Verif
 		}
 		base = received.Range().Tip
 		if tip == base {
+			// A cold read may have recovered remote bytes absent locally.
+			// Do not claim equality based on the commit name alone.
+			if s.req.Action == "encrypted.push" && !s.reusedTip {
+				if err = received.CheckLocal(ctx, s.state.Root); err != nil {
+					return Result{}, err
+				}
+				s.state.Checked = verifiedPrefix(h.last(), received, prior)
+				if err = s.save(); err != nil {
+					return Result{}, err
+				}
+			}
 			return s.status("up-to-date"), nil
 		}
 	}
-	// Export validates the entire linear history, even on an increment.
-	v, err := s.codec.Export(ctx, s.state.Root, base, tip)
+	var v *bundle.Verified
+	if initial {
+		v, err = s.codec.Export(ctx, s.state.Root, base, tip)
+	} else {
+		v, err = s.codec.ExportAfter(ctx, s.state.Root, received, tip)
+	}
 	if err != nil {
 		return Result{}, err
 	}
@@ -231,6 +254,8 @@ func (s *session) publish(ctx context.Context, h history, received *bundle.Verif
 	}
 	s.state.Pin = id
 	s.state.Digest = digest
+	s.candidate.Outer, s.candidate.Digest = id, digest
+	s.state.Checked = s.candidate
 	s.state.Pending = nil
 	if err = s.save(); err != nil {
 		return Result{}, ErrPending

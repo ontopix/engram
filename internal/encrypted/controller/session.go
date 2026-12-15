@@ -40,19 +40,24 @@ type checkpoint struct {
 	Install                        *installation
 	Replay                         *retainedReplay `json:",omitempty"`
 	OuterSHA256                    bool            `json:",omitempty"`
+	Checked                        *checkedPrefix  `json:",omitempty"`
 }
 
 type session struct {
-	req     Request
-	master  []byte
-	store   *securestate.Store
-	state   checkpoint
-	old     []byte
-	age     *ageprovider.Provider
-	keys    *keyvault.Keys
-	profile labsign.Profile
-	codec   bundle.Codec
-	client  outergit.Client
+	reusedTip bool
+	req       Request
+	master    []byte
+	store     *securestate.Store
+	state     checkpoint
+	old       []byte
+	age       *ageprovider.Provider
+	keys      *keyvault.Keys
+	profile   labsign.Profile
+	codec     bundle.Codec
+	client    outergit.Client
+	previous  *bundle.Verified
+	baseline  *image
+	candidate *checkedPrefix
 }
 
 func (s *session) member() signer { return signing(public(s.keys.Public)) }
@@ -221,7 +226,7 @@ func private(ctx context.Context, req Request, master []byte) (Result, error) {
 		return Result{}, ErrCapability
 	}
 	defer os.RemoveAll(scratch)
-	s.codec = bundle.Codec{Scratch: scratch, Limits: bundle.SyntheticLimits()}
+	s.codec = bundle.Codec{Scratch: scratch, Limits: bundle.ScopedLimits()}
 	res, err := s.run(ctx)
 	switch {
 	case errors.Is(err, bundle.ErrLimit), errors.Is(err, ageprovider.ErrLimit), errors.Is(err, outergit.ErrLimit):

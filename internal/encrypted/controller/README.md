@@ -101,11 +101,25 @@ use padded standard Base64.
   private identity here. Full readers verify the expected inventories
   and decrypted file bytes against each corresponding Git snapshot
   before carrying chapters forward.
-- A non-root data body contains `Channel`, `Number`, `Scope` and `Files`.
+- A full non-root body contains `Channel`, `Number`, `Scope` and `Files`.
   `Files` maps full relative paths to byte strings in lexical path order.
   Each entry belongs to its nearest scope. No Git objects or preparation
   programs are executed during export. A subtree reader authenticates
   the publisher's projection and cannot independently audit hidden data.
+- An incremental non-root body contains `Channel`, `Number`, `Scope`,
+  `Base`, `Put` and `Delete` in that order. `Base` is lowercase SHA-256
+  hex over the canonical **full** non-root body of the same scope in
+  the preceding publication, including that earlier number. `Put` is
+  a map of new and changed files using the same encoding as `Files`.
+  `Delete` is an ascending list of existing paths without duplicates or
+  overlap with `Put`. Unchanged scopes carry an empty map and empty list.
+  The first chapter of a scope, including each descendant of a newly
+  added ancestor, requires a full body. Apply chapters by scope path,
+  even when the box index changes. Discard vanished scopes at each step.
+  Reject any invalid base, redundant replacement, unsafe path or missing
+  prerequisite before exposing files. A reconstructed directory body
+  admits 65,536 files and 64 MiB of raw paths plus contents. Subtree
+  reconstruction allows 128 MiB across the selected chapter.
 - The root data body uses the existing
   [bundle encoding](../bundle/data.go). The policy digest is SHA-256
   of the compact JSON encoding of `Roots`. The writer digest is SHA-256
@@ -119,3 +133,16 @@ Outer Git object IDs locate publications. An inner commit preserves the
 original store history. Ed25519 keys, the initial pin and the signed
 payload hashes authenticate the association. An accepted local commit
 alone cannot authorize an encrypted publication.
+
+## Local verification checkpoint
+
+The authenticated home stores the observation pin separately from the
+last verified prefix. That prefix binds the outer commit and record
+digest, policy and writer binding, inner range, rule revisions, unique
+operation IDs and SHA-256 inventory of all reachable objects. Each active
+scope also commits to the canonical ordered history of its key chapters.
+Compare every overlapping history before reusing a prefix. A new scope
+must begin on an actual layout boundary. A publication attempt becomes
+reusable only after exact readback. A verified incoming line can be reused
+after local integration or completed installation. Retained replay,
+installation and uncertain publication continue to take precedence.

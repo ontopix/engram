@@ -190,6 +190,7 @@ func (s *session) seal(ctx context.Context, r record, m *image, v *bundle.Verifi
 	scopes := m.keys.Scopes()
 	boxes := make([]box, len(scopes))
 	sections := make([]section, len(scopes))
+	s.candidate = &checkedPrefix{Chapters: make(map[string]string)}
 	used := 4
 	for i, scope := range scopes {
 		secret, recipient, err := s.age.Generate(ctx)
@@ -214,11 +215,15 @@ func (s *session) seal(ctx context.Context, r record, m *image, v *bundle.Verifi
 			if err != nil {
 				return outergit.Envelope{}, err
 			}
+			s.candidate.Proof, err = v.OutgoingReceipt(r.binding(), sealed.OperationID(), s.previous)
+			if err != nil {
+				return outergit.Envelope{}, err
+			}
 			for _, p := range sealed.Parts {
 				data = append(data, p.Data...)
 			}
 		} else {
-			plain, err := json.Marshal(projection{r.Channel, r.Number, scope, m.byScope[scope]})
+			plain, err := encodeProjection(projection{r.Channel, r.Number, scope, m.byScope[scope]}, deltaBase(scope, scopes, s.baseline))
 			if err != nil || len(plain) > 64<<20 {
 				return outergit.Envelope{}, ErrLimit
 			}
@@ -248,6 +253,7 @@ func (s *session) seal(ctx context.Context, r record, m *image, v *bundle.Verifi
 			}
 		}
 		kr.History = append(kr.History, ch)
+		s.candidate.Chapters[scope] = chapterDigest(kr.History)
 		wrapped, err := s.wrap(ctx, kr, m.keys.Effective(scope))
 		if err != nil {
 			return outergit.Envelope{}, err
@@ -314,14 +320,21 @@ func (s *session) full(ctx context.Context, h history, rs rings, at int) (*bundl
 		}
 		rs[r.Scope] = r
 	}
-	var current, selected *bundle.Verified
-	var view, atView *image
-	for i, p := range h {
+	start, current, view := s.resume(ctx, h, rs, at)
+	s.reusedTip = start == len(h)
+	var selected *bundle.Verified
+	var atView *image
+	if start == at+1 {
+		selected, atView = current, view
+	}
+	for i := start; i < len(h); i++ {
+		p := h[i]
+		previous := view
 		current, view, err = s.openRange(ctx, p, root.History[i].Sections[0].Secret, current)
 		if err != nil {
 			return nil, nil, err
 		}
-		if err = s.validateChapters(ctx, h, rs, view, i); err != nil {
+		if err = s.validateIncrement(ctx, h, rs, view, previous, i); err != nil {
 			return nil, nil, err
 		}
 		if i == at {
@@ -350,6 +363,9 @@ func sameFiles(a, b map[string][]byte) bool {
 // descendant that no longer has a separate scope. Each box is decrypted
 // once per revision, even if several ancestors refer to it.
 func (s *session) validateChapters(ctx context.Context, h history, rs rings, view *image, at int) error {
+	return s.validateIncrement(ctx, h, rs, view, nil, at)
+}
+func (s *session) validateIncrement(ctx context.Context, h history, rs rings, view, previous *image, at int) error {
 	scopes := view.keys.Scopes()
 	checked := map[int][]byte{}
 	if at == len(h)-1 && len(rs) != len(scopes) {
@@ -389,7 +405,7 @@ func (s *session) validateChapters(ctx context.Context, h history, rs rings, vie
 				}
 				continue
 			}
-			files, err := s.openSection(ctx, h[at], sec)
+			files, err := s.openSection(ctx, h[at], sec, deltaBase(name, scopes, previous))
 			if err != nil || !sameFiles(files, view.byScope[name]) {
 				return ErrTrust
 			}
@@ -402,7 +418,7 @@ func (s *session) validateChapters(ctx context.Context, h history, rs rings, vie
 	return nil
 }
 
-func (s *session) openSection(ctx context.Context, p publication, sec section) (map[string][]byte, error) {
+func (s *session) openSection(ctx context.Context, p publication, sec section, base map[string][]byte) (map[string][]byte, error) {
 	if sec.Box <= 0 || sec.Box >= len(p.boxes) {
 		return nil, ErrTrust
 	}
@@ -412,16 +428,7 @@ func (s *session) openSection(ctx context.Context, p publication, sec section) (
 		return nil, ErrTrust
 	}
 	defer clear(plain)
-	var proj projection
-	if !canonical(plain, &proj) || proj.Channel != p.Channel || proj.Number != p.Number || proj.Scope != sec.Scope || len(proj.Files) == 0 {
-		return nil, ErrTrust
-	}
-	for name := range proj.Files {
-		if !strings.HasPrefix(name, proj.Scope+"/") || !safeFile(name) {
-			return nil, ErrTrust
-		}
-	}
-	return proj.Files, nil
+	return decodeProjection(plain, p.Channel, p.Number, sec.Scope, base)
 }
 
 func (s *session) projection(ctx context.Context, h history, r *ring, at int) (map[string][]byte, error) {
@@ -429,12 +436,30 @@ func (s *session) projection(ctx context.Context, h history, r *ring, at int) (m
 	if j < 0 {
 		return nil, ErrAccess
 	}
-	files := make(map[string][]byte)
-	for _, sec := range r.History[j].Sections {
-		subset, err := s.openSection(ctx, h[at], sec)
-		if err != nil {
-			return nil, err
+	previous := make(map[string]map[string][]byte)
+	for _, ch := range r.History[:j+1] {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
+		next := make(map[string]map[string][]byte)
+		left := 128 << 20
+		for _, sec := range ch.Sections {
+			subset, err := s.openSection(ctx, h[ch.Number-1], sec, previous[sec.Scope])
+			if err != nil {
+				return nil, err
+			}
+			for path, data := range subset {
+				left -= len(path) + len(data)
+				if left < 0 {
+					return nil, ErrLimit
+				}
+			}
+			next[sec.Scope] = subset
+		}
+		previous = next
+	}
+	files := make(map[string][]byte)
+	for _, subset := range previous {
 		for name, data := range subset {
 			if _, exists := files[name]; exists {
 				return nil, ErrTrust
