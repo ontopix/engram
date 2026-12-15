@@ -102,6 +102,9 @@ const (
 // Target is an independent host expectation. Original always names the
 // accepted branch tip before integration, even while HEAD is private.
 type Target struct {
+	// Scoped identifies the single-record scoped profile. Its sequence
+	// counts data publications directly, without draft.2 A/P entries.
+	Scoped       bool
 	Root, Branch string
 	Original     gitraw.OID
 	Checkpoint   evidence.Checkpoint
@@ -180,18 +183,26 @@ func id(s string, n int) bool {
 
 func (t Target) valid(v *bundle.Verified) bool {
 	c := t.Checkpoint
+	sequence := !t.Scoped && c.Sequence >= 3 && c.Epoch > 0 && c.Epoch <= 4096 && c.Epoch <= c.Revision && c.Revision <= (c.Sequence-1)/2
+	if t.Scoped {
+		sequence = c.Sequence >= 1 && c.Revision == c.Sequence && c.Epoch == c.Sequence
+	}
 	return v != nil && v.OperationID() != "" && v.OperationID() == t.OperationID && v.Range() == t.Span &&
 		t.Span.Tip.Valid() && t.Original.Valid() && t.Original.Format() == t.Span.Format() &&
 		filepath.IsAbs(t.Root) && filepath.Clean(t.Root) == t.Root && branch(t.Branch) && !strings.HasPrefix(t.Branch, "refs/heads/engram-pull/") &&
 		c.Tip == t.Span.Tip.String() && c.Inner == string(t.Span.Format()) && c.Target == "" && c.Deadline == 0 &&
-		c.Sequence >= 3 && c.Epoch > 0 && c.Epoch <= 4096 && c.Epoch <= c.Revision && c.Revision <= (c.Sequence-1)/2 &&
+		sequence &&
 		(c.Record != c.Policy || c.Revision > 1) && branch(c.Ref) && id(c.Commit, gitraw.ObjectFormat(c.Outer).HexWidth()) &&
 		id(c.Channel, 32) && id(c.Root, 64) && id(c.Destination, 64) && id(c.Record, 64) && id(c.Policy, 64)
 }
 
 func (t Target) binding() [32]byte {
 	// OID has private fields. Encode its canonical spelling explicitly.
-	data, _ := json.Marshal([]any{"offlinepull/draft.2", t.Root, t.Branch, t.Original.String(), t.Checkpoint,
+	profile := "offlinepull/draft.2"
+	if t.Scoped {
+		profile = "offlinepull/scoped-v1"
+	}
+	data, _ := json.Marshal([]any{profile, t.Root, t.Branch, t.Original.String(), t.Checkpoint,
 		t.OperationID, t.Span.Base.String(), t.Span.Length, t.Span.Digest})
 	return sha256.Sum256(data)
 }

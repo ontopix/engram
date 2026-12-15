@@ -166,9 +166,9 @@ func (c Client) observe(ctx context.Context, floor string, begin BeginReceive) (
 	return base.line[len(base.line)-1].ID, nil
 }
 
-// Create explicitly proposes A1 against verified absence.
+// Create explicitly proposes A1 or scoped genesis against verified absence.
 func (c Client) Create(ctx context.Context, a Envelope, prepare Prepare) (Evidence, error) {
-	if a.Kind != Authorize {
+	if a.Kind != Authorize && !IsScoped(a) {
 		return Evidence{Dispatch: BeforeHandoff}, ErrInvalid
 	}
 	return c.publish(ctx, "", prepare, []Envelope{a})
@@ -213,7 +213,7 @@ func (c Client) publish(ctx context.Context, expected string, prepare Prepare, n
 			return evidence, err
 		}
 	}
-	if len(base.line) == 1 {
+	if len(base.line) == 1 && !IsScoped(base.line[0].Envelope) {
 		if len(next) != 2 || next[0].Kind != Policy || next[1].Kind != Data {
 			return evidence, ErrInvalid
 		}

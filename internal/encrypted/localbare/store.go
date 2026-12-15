@@ -141,6 +141,25 @@ func (s store) lock(ctx context.Context) (*os.File, error) {
 	return nil, failure(ctx, outergit.ErrUnavailable)
 }
 
+// IdentifyPersistent samples a physical pin for a new reader only. The
+// reader still needs an independent authenticated commit before trusting
+// any history. Bound readers must reopen with the original physical pin.
+func IdentifyPersistent(ctx context.Context, dir string, b outergit.Binding) (Identity, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	s := store{dir: dir, binding: b, mode: persistent}
+	lock, err := s.lock(ctx)
+	if err != nil {
+		return Identity{}, err
+	}
+	defer lock.Close()
+	state, err := s.inspect(ctx, lock, nil)
+	if err != nil || state.tip == "" {
+		return Identity{}, outergit.ErrChanged
+	}
+	return state.identity, nil
+}
+
 func create(ctx context.Context, dir string, b outergit.Binding, m mode) (Identity, error) {
 	s := store{dir: dir, binding: b, mode: m}
 	lock, err := s.lock(ctx)

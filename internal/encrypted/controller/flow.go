@@ -1,0 +1,276 @@
+//go:build (darwin && arm64 && !ios) || (linux && !android && (amd64 || arm64))
+
+package controller
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/ontopix/engram/internal/encrypted/bundle"
+	"github.com/ontopix/engram/internal/encrypted/checkout"
+	"github.com/ontopix/engram/internal/encrypted/outergit"
+	"github.com/ontopix/engram/internal/gitraw"
+)
+
+func hasRoot(h history, k signer) bool { return len(h) > 0 && slices.Contains(h.last().Roots, k) }
+
+func (s *session) run(ctx context.Context) (Result, error) {
+	req := s.req
+	if s.state.Install != nil || s.state.Pending != nil {
+		if req.Action != "encrypted.recover" {
+			return Result{}, ErrPending
+		}
+		return s.recover(ctx)
+	}
+	switch req.Action {
+	case "encrypted.clone", "encrypted.export":
+		return s.acquire(ctx)
+	case "encrypted.push":
+		if req.NewEmpty {
+			if s.old != nil || !strings.HasPrefix(req.Ref, "refs/heads/") {
+				return Result{}, ErrConflict
+			}
+			root, err := filepath.Abs(req.Store)
+			if err != nil {
+				return Result{}, ErrConflict
+			}
+			s.state = checkpoint{Root: root, Remote: req.Remote, Ref: req.Ref, Anchor: s.member()}
+			return s.publish(ctx, nil, nil, nil)
+		}
+	case "encrypted.sync", "encrypted.pull":
+	case "encrypted.recover":
+		return s.status("idle"), nil
+	default:
+		return Result{}, ErrConflict
+	}
+	if s.state.Pin == "" || s.state.Root == "" {
+		return Result{}, ErrConflict
+	}
+	if _, err := s.accepted(ctx, false); err != nil {
+		return Result{}, err
+	}
+	if err := s.connect(ctx, false); err != nil {
+		return Result{}, err
+	}
+	h, err := s.observe(ctx, s.state.Pin)
+	if err != nil {
+		return Result{}, err
+	}
+	if err = s.pin(h.last()); err != nil {
+		return Result{}, err
+	}
+	rs := make(rings)
+	defer rs.clear()
+	received, _, err := s.full(ctx, h, rs, len(h)-1)
+	if err != nil {
+		return Result{}, err
+	}
+	if req.Action != "encrypted.push" {
+		if err = s.integrate(ctx, h.last(), received); err != nil {
+			return Result{}, err
+		}
+		if req.Action == "encrypted.pull" {
+			return s.status("integrated"), nil
+		}
+	}
+	return s.publish(ctx, h, received, rs)
+}
+
+func (s *session) acquire(ctx context.Context) (Result, error) {
+	req := s.req
+	if req.Action == "encrypted.clone" && s.state.Root != "" {
+		return Result{}, ErrConflict
+	}
+	if _, err := checkout.DestinationID(req.To); err != nil {
+		return Result{}, ErrConflict
+	}
+	if _, err := os.Lstat(req.To); !os.IsNotExist(err) {
+		return Result{}, ErrConflict
+	}
+	if !identifier(req.Pin, 40) || !strings.HasPrefix(req.Ref, "refs/heads/") {
+		return Result{}, ErrTrust
+	}
+	anchor, err := s.anchor()
+	if err != nil {
+		return Result{}, err
+	}
+	if s.old == nil {
+		s.state = checkpoint{Remote: req.Remote, Ref: req.Ref, Anchor: anchor}
+	} else if s.state.Anchor != anchor || s.state.Remote != req.Remote || s.state.Ref != req.Ref {
+		return Result{}, ErrTrust
+	}
+	if err = s.connect(ctx, false); err != nil {
+		return Result{}, err
+	}
+	h, err := s.observe(ctx, req.Pin)
+	if err != nil {
+		return Result{}, err
+	}
+	// A previously bound client must not forget a signed revocation just
+	// because the newly observed tip cannot be decrypted.
+	if s.old != nil {
+		if err = s.pin(h.last()); err != nil {
+			return Result{}, err
+		}
+	}
+	if req.Action == "encrypted.export" {
+		return s.export(ctx, h)
+	}
+	rs := make(rings)
+	defer rs.clear()
+	v, _, err := s.full(ctx, h, rs, len(h)-1)
+	if err != nil {
+		return Result{}, err
+	}
+	if err = s.pin(h.last()); err != nil {
+		return Result{}, err
+	}
+	return s.install(ctx, v)
+}
+
+func (s *session) publish(ctx context.Context, h history, received *bundle.Verified, prior rings) (Result, error) {
+	initial := len(h) == 0
+	lock, err := s.lease(ctx)
+	if err != nil {
+		return Result{}, err
+	}
+	defer lock.Release()
+	tip, err := s.accepted(ctx, initial)
+	if err != nil {
+		return Result{}, err
+	}
+	var base gitraw.OID
+	if !initial {
+		if !hasRoot(h, s.member()) {
+			return Result{}, ErrAccess
+		}
+		base = received.Range().Tip
+		if tip == base {
+			return s.status("up-to-date"), nil
+		}
+	}
+	// Export validates the entire linear history, even on an increment.
+	v, err := s.codec.Export(ctx, s.state.Root, base, tip)
+	if err != nil {
+		return Result{}, err
+	}
+	view, err := materialize(ctx, v)
+	if err != nil {
+		return Result{}, err
+	}
+	r, err := h.next(s.binding(), s.member(), view.keys)
+	if err != nil {
+		return Result{}, err
+	}
+	e, err := s.seal(ctx, r, view, v, prior)
+	if err != nil {
+		return Result{}, err
+	}
+	id, err := outergit.CommitID(s.binding().Format, r.Parent, e)
+	if err != nil {
+		return Result{}, err
+	}
+	digest := hash(append(bytes.Clone(e.Record), e.Signature...))
+	if initial {
+		if err = s.connect(ctx, true); err != nil {
+			return Result{}, err
+		}
+	}
+	// The controller records a unique candidate before the transport is
+	// allowed to receive a single pack byte. A timeout is not a negative ack.
+	prepare := func(ctx context.Context, u outergit.Update) error {
+		if u.Binding != s.binding() || u.Tip != id || u.Expected != r.Parent || u.Intermediate != "" || u.Kind != outergit.Data || s.state.Pending != nil {
+			return ErrTrust
+		}
+		current, err := s.accepted(ctx, initial)
+		if err != nil || current != tip {
+			return ErrConflict
+		}
+		if initial {
+			if err = s.mark(ctx); err != nil {
+				return err
+			}
+		}
+		s.state.Pending = &flight{r.Parent, id, digest, tip.String()}
+		return s.save()
+	}
+	var proof outergit.Evidence
+	if initial {
+		proof, err = s.client.Create(ctx, e, prepare)
+	} else {
+		proof, err = s.client.Advance(ctx, r.Parent, prepare, e)
+	}
+	if s.state.Pending != nil && (err != nil || !proof.ExactReadback) {
+		return Result{}, ErrPending
+	}
+	if err != nil {
+		return Result{}, err
+	}
+	if s.state.Pending == nil || proof.Tip != id {
+		return Result{}, ErrTrust
+	}
+	s.state.Pin = id
+	s.state.Digest = digest
+	s.state.Pending = nil
+	if err = s.save(); err != nil {
+		return Result{}, ErrPending
+	}
+	return s.status("published"), nil
+}
+
+// Reconcile only the original signed update; never synthesize an
+// acknowledgement from the current inner tree, retry or force a ref.
+func (s *session) recover(ctx context.Context) (Result, error) {
+	f := s.state.Pending
+	floor := s.state.Pin
+	if f != nil {
+		if !s.bound(ctx) || floor != f.Parent {
+			return Result{}, ErrTrust
+		}
+		if floor == "" {
+			floor = f.Candidate
+		}
+	}
+	if err := s.connect(ctx, false); err != nil {
+		return Result{}, err
+	}
+	h, err := s.observe(ctx, floor)
+	if err != nil {
+		return Result{}, ErrPending
+	}
+	if f != nil {
+		index := h.index(f.Candidate)
+		if index < 0 {
+			// The dedicated transport accepts one direct child only. A
+			// different signed child proves exclusion on this single CAS view.
+			i := h.index(f.Parent)
+			if i < 0 || i+1 >= len(h) || h[i+1].Parent != f.Parent {
+				return Result{}, ErrPending
+			}
+		} else if h[index].digest != f.Digest || h[index].Parent != f.Parent || h[index].Author != s.member() {
+			return Result{}, ErrTrust
+		}
+		s.state.Pending = nil
+		if err = s.pin(h.last()); err != nil {
+			return Result{}, err
+		}
+		if index < 0 {
+			return s.status("superseded"), nil
+		}
+		return s.status("confirmed"), nil
+	}
+	if s.state.Install == nil || h.last().id != floor {
+		return Result{}, ErrPending
+	}
+	rs := make(rings)
+	defer rs.clear()
+	v, _, err := s.full(ctx, h, rs, len(h)-1)
+	if err != nil {
+		return Result{}, err
+	}
+	return s.finishInstall(ctx, v, "", "")
+}

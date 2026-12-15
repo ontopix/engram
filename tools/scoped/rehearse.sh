@@ -2,6 +2,8 @@
 # Exercise the supplied Engram CLI against a disposable local directory.
 set -euo pipefail
 umask 077
+ulimit -c 0
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 unset CDPATH
 
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
@@ -92,7 +94,9 @@ if action == "push":
     if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", pin):
         sys.exit("push did not return a full outer commit ID")
     print(pin)
-if action == "export":
+if action == "export" and not Path("child").exists():
+    sys.exit("missing export")
+if action == "export" and not Path("checked-child").exists():
     # Every file in C's export must come from the same relative path in notes.
     dest = Path("child")
     if dest.is_symlink() or not dest.is_dir():
@@ -104,6 +108,7 @@ if action == "export":
         if not path.is_dir() and (not path.is_file() or not original.is_file()
                                   or path.read_bytes() != original.read_bytes()):
             sys.exit("unexpected file or content in export")
+    Path("checked-child").touch()
 PY
 }
 
@@ -209,4 +214,54 @@ next_pin=$(encrypted ok b push)
 encrypted ok a pull
 [[ $(git_local -C "$source_store" rev-parse HEAD) == "$after" ]] || fail "A did not integrate B's commit"
 cmp "$peer/notes/from-b.md" "$source_store/notes/from-b.md"
-printf '%s\n' 'PASS: inherited keys, scoped export, three trust denials and B-to-A synchronization'
+printf '%s\n' 'Verifying backup and a late root admission'
+encrypted ok b backup --out "$lab/b.backup"
+mkdir -m 700 "$lab/home-restored"
+cp b.unlock restored.unlock
+encrypted ok restored restore --in "$lab/b.backup"
+encrypted ok restored public --out "$lab/restored.pub"
+cmp b.pub restored.pub
+mkdir -m 700 "$lab/home-d"
+dd if=/dev/urandom of=d.unlock bs=32 count=1 2>/dev/null
+encrypted ok d identity --out "$lab/d.pub"
+encrypted denied d clone "${access[@]}" --to "$lab/early"
+[[ ! -e $lab/early ]] || fail "premature admission"
+cp d.pub "$source_store/.engram/pubkeys/"
+accept "$source_store" "Introduce a late root key"
+admission=$(encrypted ok a push)
+[[ $admission != "$next_pin" ]] || fail "unchanged admission"
+encrypted ok d clone "${access[@]}" --to "$lab/late"
+git_local -C "$lab/late" cat-file -e "$before^{commit}"
+cmp "$lab/late/notes/from-b.md" "$peer/notes/from-b.md"
+encrypted ok c export "${access[@]}" --path notes --revision "$pin" --to "$lab/old-notes"
+[[ ! -e old-notes/from-b.md ]] || fail "export did not honor revision"
+cmp old-notes/inside.md child/inside.md
+
+printf '%s\n' 'Checking removal and newly published content'
+mv "$source_store/.engram/pubkeys/d.pub" removed-d.pub
+mv "$source_store/notes/.engram/pubkeys/c.pub" removed-c.pub
+cli --quiet -s "$source_store" new note@v1 notes/later.md --description "Synthetic post-removal canary."
+accept "$source_store" "Remove two public keys"
+last=$(encrypted ok a push)
+[[ $last != "$admission" ]] || fail "unchanged removal"
+encrypted denied d pull
+deny_child export removed --path notes
+[[ ! -e late/notes/later.md ]] || fail "removed key integrated new content"
+encrypted ok b sync
+cmp "$source_store/notes/later.md" "$peer/notes/later.md"
+
+# Inspect decompressed objects, including unreachable objects in the bare store.
+git_local --git-dir="$remote/outer.git" cat-file --batch-all-objects --batch >objects.bin
+python3 -I - "$before" "$after" <<'PY'
+from pathlib import Path
+import sys
+data = Path('objects.bin').read_bytes()
+if b'engram-scoped/v1' not in data:
+    sys.exit('wrong outer inventory')
+for marker in [*sys.argv[1:], "Synthetic parent marker", "Synthetic post-removal canary",
+               "inside.md", "outside.md", "from-b.md", "engram-pubkey-v1",
+               "Add a note from B", "a@example.test", "b@example.test", "AGE-SECRET-KEY-PQ-1"]:
+    if marker.encode() in data:
+        sys.exit('plaintext in external Git objects')
+PY
+printf '%s\n' 'PASS: scoped export, two writers, history, admission, removal and private Git inventory'

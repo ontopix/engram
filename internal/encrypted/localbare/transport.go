@@ -155,6 +155,10 @@ func validate(ctx context.Context, u outergit.Update, frames []byte) error {
 		Verify: func(_ context.Context, _ outergit.Binding, line []outergit.Entry) error {
 			last := line[len(line)-1]
 			switch {
+			case outergit.IsScoped(last.Envelope):
+				if u.Intermediate == "" && u.Kind == outergit.Data && last.Parent == u.Expected {
+					return nil
+				}
 			case u.Expected == "":
 				if len(line) == 1 && u.Intermediate == "" && u.Kind == outergit.Authorize {
 					return nil

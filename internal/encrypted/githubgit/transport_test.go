@@ -316,3 +316,33 @@ func TestReceiveKeepsRestrictionBeforeBadSuffix(t *testing.T) {
 		t.Fatal("lost earlier restriction or accepted illegal line", err)
 	}
 }
+
+// Use the real smart v0 exchange and pack decoder, substituting only a
+// disposable local service for the SSH channel. Crypto is tested separately.
+func TestScopedPublicationUnits(t *testing.T) {
+	ctx := t.Context()
+	r := fixture(t)
+	c := client(r.transport(true))
+	scoped := func(label string) outergit.Envelope {
+		return envelope(outergit.Data, outergit.ScopedProfile+"\n"+label)
+	}
+	first, err := c.Create(ctx, scoped("genesis"), allow)
+	if err != nil || !first.ExactReadback || first.Intermediate != "" {
+		t.Fatal("genesis", err)
+	}
+	c = client(r.transport(false))
+	second, err := c.Advance(ctx, first.Tip, allow, scoped("second"))
+	if err != nil || !second.ExactReadback || second.Expected != first.Tip {
+		t.Fatal("advance", err)
+	}
+	denied := func(context.Context, outergit.Update) error { t.Fatal("crossed dispatch boundary"); return nil }
+	if _, err = c.Advance(ctx, first.Tip, denied, scoped("stale")); err == nil {
+		t.Fatal("accepted stale parent")
+	}
+	if _, err = c.Advance(ctx, second.Tip, denied, envelope(outergit.Data, "legacy")); err == nil {
+		t.Fatal("accepted mixed formats")
+	}
+	if id, err := c.Observe(ctx, first.Tip); err != nil || id != second.Tip {
+		t.Fatal("readback", err)
+	}
+}

@@ -12,6 +12,15 @@ import (
 // Kind denotes the Git layout. The verifier must match it to the signed kind.
 type Kind string
 
+// ScopedProfile uses one self-contained signed data record per update.
+// The prefix distinguishes it from the two-stage draft.2 protocol. This
+// discriminator is framing only. The caller must validate the signed line.
+const ScopedProfile = "engram-scoped/v1"
+
+func IsScoped(e Envelope) bool {
+	return e.Kind == Data && bytes.HasPrefix(e.Record, []byte(ScopedProfile+"\n"))
+}
+
 const (
 	Authorize Kind = "authorize"
 	Policy    Kind = "policy"
@@ -87,12 +96,16 @@ func checkLine(line []Entry) error {
 	if len(line) > maxCommits {
 		return ErrLimit
 	}
-	if len(line) == 0 || line[0].Kind != Authorize || len(line) == 2 ||
-		(len(line) >= 3 && (line[1].Kind != Policy || line[2].Kind != Data)) {
+	scoped := len(line) > 0 && IsScoped(line[0].Envelope)
+	if !scoped && (len(line) == 0 || line[0].Kind != Authorize || len(line) == 2 ||
+		(len(line) >= 3 && (line[1].Kind != Policy || line[2].Kind != Data))) {
 		return ErrInvalid
 	}
 	remaining := maxBytes
 	for i, entry := range line {
+		if IsScoped(entry.Envelope) != scoped {
+			return ErrInvalid
+		}
 		n, err := entry.size()
 		if err != nil {
 			return err

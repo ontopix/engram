@@ -1,0 +1,245 @@
+//go:build (darwin && arm64 && !ios) || (linux && !android && (amd64 || arm64))
+
+package controller
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/ontopix/engram/internal/encrypted/ageprovider"
+	"github.com/ontopix/engram/internal/encrypted/bundle"
+	"github.com/ontopix/engram/internal/encrypted/labsign"
+	"github.com/ontopix/engram/internal/encrypted/outergit"
+	"github.com/ontopix/engram/internal/pubkeys"
+)
+
+// The outer repository has one format and a fixed layout. No file names,
+// inner object IDs, author names, messages or private scope labels appear
+// here. Verification keys and the number and sizes of boxes are observable.
+type signer struct {
+	Pair string
+	Key  [ed25519.PublicKeySize]byte
+}
+
+func signing(k pubkeys.Key) signer {
+	return signer{k.Fingerprint(), [ed25519.PublicKeySize]byte(k.Signing)}
+}
+
+func writers(tree *pubkeys.Tree) []signer {
+	out := make([]signer, 0)
+	for _, k := range tree.Effective("") {
+		out = append(out, signing(k))
+	}
+	return out
+}
+
+type record struct {
+	Channel, Destination, Ref string
+	Number                    int
+	Parent, Previous          string
+	Author                    signer
+	Roots                     []signer
+	Payload                   string
+}
+
+const prefix = outergit.ScopedProfile + "\n"
+const (
+	chunkSize = 32 << 20
+	maxPacket = 96 << 20
+	maxBoxes  = 256
+)
+
+func (r record) binding() bundle.Binding {
+	policy, _ := json.Marshal(r.Roots)
+	return bundle.Binding{Channel: r.Channel, Policy: hash(policy), Writer: hash(r.Author.Key[:])}
+}
+
+type box struct {
+	ring, data []byte
+}
+type publication struct {
+	record
+	boxes      []box
+	id, digest string
+}
+type history []publication
+
+func (h history) last() publication {
+	if len(h) > 0 {
+		return h[len(h)-1]
+	}
+	return publication{}
+}
+func (h history) index(id string) int {
+	for i := range h {
+		if h[i].id == id {
+			return i
+		}
+	}
+	return -1
+}
+
+func (h history) next(b outergit.Binding, author signer, tree *pubkeys.Tree) (record, error) {
+	last := h.last()
+	r := record{Channel: last.Channel, Destination: hex.EncodeToString(b.Destination[:]), Ref: b.Ref,
+		Number: len(h) + 1, Parent: last.id, Previous: last.digest, Author: author, Roots: writers(tree)}
+	if len(r.Roots) == 0 {
+		return record{}, ErrAccess
+	}
+	permitted := last.Roots
+	if len(h) == 0 {
+		var id [16]byte
+		rand.Read(id[:])
+		r.Channel = hex.EncodeToString(id[:])
+		permitted = r.Roots
+	}
+	if !slices.Contains(permitted, author) {
+		return record{}, ErrAccess
+	}
+	return r, nil
+}
+
+// Encode lengths as four-byte big-endian integers. The signature covers
+// this exact framing, including order and count, before decryption.
+func (s *session) sign(r record, boxes []box) (outergit.Envelope, error) {
+	if len(boxes) < 1 || len(boxes) > maxBoxes {
+		return outergit.Envelope{}, ErrLimit
+	}
+	packet := binary.BigEndian.AppendUint32(nil, uint32(len(boxes)))
+	for _, b := range boxes {
+		for _, p := range [][]byte{b.ring, b.data} {
+			if len(p) == 0 || len(p) > maxPacket-len(packet)-4 {
+				return outergit.Envelope{}, ErrLimit
+			}
+			packet = binary.BigEndian.AppendUint32(packet, uint32(len(p)))
+			packet = append(packet, p...)
+		}
+	}
+	r.Payload = hash(packet)
+	body, err := json.Marshal(r)
+	if err != nil {
+		return outergit.Envelope{}, ErrTrust
+	}
+	raw := append([]byte(prefix), body...)
+	e := outergit.Envelope{Kind: outergit.Data, Record: raw, Signature: ed25519.Sign(s.keys.Writer, labsign.ControlDigest(raw)), Payloads: map[string][]byte{}}
+	for len(packet) > 0 {
+		n := min(len(packet), chunkSize)
+		e.Payloads[part(len(e.Payloads))] = packet[:n:n]
+		packet = packet[n:]
+	}
+	return e, nil
+}
+
+func part(i int) string { return fmt.Sprintf("parts/%08d", i) }
+
+func decodePacket(raw []byte) ([]box, error) {
+	if len(raw) < 4 || len(raw) > maxPacket {
+		return nil, ErrLimit
+	}
+	count := binary.BigEndian.Uint32(raw)
+	raw = raw[4:]
+	if count < 1 || count > maxBoxes {
+		return nil, ErrLimit
+	}
+	boxes := make([]box, count)
+	for i := range boxes {
+		for j, dst := range [](*[]byte){&boxes[i].ring, &boxes[i].data} {
+			if len(raw) < 4 {
+				return nil, ErrTrust
+			}
+			n := int(binary.BigEndian.Uint32(raw))
+			raw = raw[4:]
+			if n < 1 || n > len(raw) || j == 0 && n > 2<<20 || j == 1 && n > 64<<20 {
+				return nil, ErrLimit
+			}
+			*dst = raw[:n:n]
+			raw = raw[n:]
+			stanzas, err := ageprovider.StanzaCount(*dst)
+			if err != nil || stanzas < 1 || stanzas > 256 || j == 1 && stanzas != 1 {
+				return nil, ErrTrust
+			}
+		}
+	}
+	if len(raw) != 0 {
+		return nil, ErrTrust
+	}
+	return boxes, nil
+}
+
+func canonical(data []byte, out any) bool {
+	if json.Unmarshal(data, out) != nil {
+		return false
+	}
+	again, err := json.Marshal(out)
+	return err == nil && bytes.Equal(data, again)
+}
+func identifier(x string, size int) bool {
+	return len(x) == size && strings.Trim(x, "0123456789abcdef") == "" && strings.Trim(x, "0") != ""
+}
+
+// Authenticate against the PREVIOUS root set. At genesis the signer is
+// compared to the independently supplied .pub pair, never just a key in
+// the incoming record. SHA-256 links complement the Git parent links.
+func (s *session) verify(ctx context.Context, b outergit.Binding, line []outergit.Entry) (history, error) {
+	if len(line) == 0 || b != s.binding() {
+		return nil, ErrTrust
+	}
+	out := make(history, 0, len(line))
+	validated := map[[32]byte]bool{}
+	for i, e := range line {
+		prev := out.last()
+		var r record
+		if !outergit.IsScoped(e.Envelope) || !canonical(e.Record[len(prefix):], &r) ||
+			r.Number != i+1 || r.Ref != b.Ref || r.Destination != hex.EncodeToString(b.Destination[:]) ||
+			!identifier(r.Channel, 32) || r.Parent != prev.id || r.Parent != e.Parent || r.Previous != prev.digest ||
+			len(r.Roots) < 1 || len(r.Roots) > 256 {
+			return nil, ErrTrust
+		}
+		if i == 0 {
+			if r.Author != s.state.Anchor || !slices.Contains(r.Roots, r.Author) {
+				return nil, ErrTrust
+			}
+		} else if r.Channel != prev.Channel || !slices.Contains(prev.Roots, r.Author) {
+			return nil, ErrTrust
+		}
+		if s.profile.VerifyControl(ctx, r.Author.Key[:], e.Record, e.Signature) != nil {
+			return nil, ErrTrust
+		}
+		seen := map[[32]byte]bool{}
+		for j, k := range r.Roots {
+			if !identifier(k.Pair, 64) || j > 0 && r.Roots[j-1].Pair >= k.Pair || seen[k.Key] {
+				return nil, ErrTrust
+			}
+			if !validated[k.Key] && s.profile.ValidatePublic(ctx, k.Key[:]) != nil {
+				return nil, ErrTrust
+			}
+			validated[k.Key] = true
+			seen[k.Key] = true
+		}
+		var raw []byte
+		for j := range len(e.Payloads) {
+			raw = append(raw, e.Payloads[part(j)]...)
+		}
+		if hash(raw) != r.Payload {
+			return nil, ErrTrust
+		}
+		boxes, err := decodePacket(raw)
+		if err != nil {
+			return nil, err
+		}
+		if n, err := ageprovider.StanzaCount(boxes[0].ring); err != nil || n != len(r.Roots) {
+			return nil, ErrTrust
+		}
+		digest := hash(append(bytes.Clone(e.Record), e.Signature...))
+		out = append(out, publication{r, boxes, e.ID, digest})
+	}
+	return out, nil
+}

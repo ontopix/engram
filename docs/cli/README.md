@@ -1629,8 +1629,8 @@ engram encrypted backup --home DIR --out FILE
 engram encrypted restore --home DIR --in FILE
 engram encrypted keys --store PATH [--path DIRECTORY]
 engram encrypted push --home DIR [--store PATH --remote REMOTE --ref REF --new-empty]
-engram encrypted clone --home DIR --remote REMOTE --ref REF --pin PIN --to PATH [--name NAME --email EMAIL]
-engram encrypted export --home DIR --remote REMOTE --ref REF --pin PIN --to PATH [--path DIRECTORY] [--revision OID]
+engram encrypted clone --home DIR --remote REMOTE --ref REF --pin PIN --to PATH [--root-key FILE] [--name NAME --email EMAIL]
+engram encrypted export --home DIR --remote REMOTE --ref REF --pin PIN --to PATH [--root-key FILE] [--path DIRECTORY] [--revision OID]
 engram encrypted pull --home DIR
 engram encrypted sync --home DIR
 engram encrypted status --home DIR

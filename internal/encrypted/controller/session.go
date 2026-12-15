@@ -1,0 +1,231 @@
+//go:build (darwin && arm64 && !ios) || (linux && !android && (amd64 || arm64))
+
+package controller
+
+import (
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/ontopix/engram/internal/encrypted/ageprovider"
+	"github.com/ontopix/engram/internal/encrypted/bundle"
+	"github.com/ontopix/engram/internal/encrypted/checkout"
+	"github.com/ontopix/engram/internal/encrypted/checkout/host"
+	"github.com/ontopix/engram/internal/encrypted/keyvault"
+	"github.com/ontopix/engram/internal/encrypted/labsign"
+	"github.com/ontopix/engram/internal/encrypted/localbare"
+	"github.com/ontopix/engram/internal/encrypted/outergit"
+	"github.com/ontopix/engram/internal/encrypted/securestate"
+	"github.com/ontopix/engram/internal/pubkeys"
+)
+
+const stateName = "scoped-v1.state"
+
+type flight struct {
+	Parent, Candidate, Digest, Inner string
+}
+
+// Persist both pins. Git identity is sufficient to locate a checkpoint,
+// but it is never a substitute for the independently provisioned signer.
+type checkpoint struct {
+	Remote, Ref                    string
+	Anchor                         signer
+	Physical                       localbare.Identity
+	Root, Branch, Marker, Checkout string
+	Pin, Digest                    string
+	Pending                        *flight
+	Install                        *checkout.Receipt
+}
+
+type session struct {
+	req     Request
+	master  []byte
+	store   *securestate.Store
+	state   checkpoint
+	old     []byte
+	age     *ageprovider.Provider
+	keys    *keyvault.Keys
+	profile labsign.Profile
+	codec   bundle.Codec
+	client  outergit.Client
+}
+
+func (s *session) member() signer { return signing(public(s.keys.Public)) }
+func public(p keyvault.Public) pubkeys.Key {
+	return pubkeys.Key{Recipient: p.Recipient, Signing: p.Writer}
+}
+
+func (s *session) status(st string) Result {
+	r := result(st)
+	r.Pin = s.state.Pin
+	r.Fingerprint = s.member().Pair
+	r.Recovery = s.state.Pending != nil || s.state.Install != nil
+	return r
+}
+
+func (s *session) purpose() string { return outergit.ScopedProfile + "/" + s.member().Pair }
+
+func (s *session) load() error {
+	b, err := s.store.Read(stateName)
+	if err != nil {
+		return ErrConflict
+	}
+	if b == nil {
+		return nil
+	}
+	plain, err := keyvault.Unseal(s.master, s.purpose(), b)
+	if err != nil {
+		return ErrTrust
+	}
+	defer clear(plain)
+	if !canonical(plain, &s.state) || s.state.Remote == "" || s.state.Ref == "" || s.state.Anchor.Pair == "" {
+		return ErrTrust
+	}
+	s.old = b
+	return nil
+}
+
+func (s *session) save() error {
+	plain, err := json.Marshal(s.state)
+	if err != nil {
+		return ErrConflict
+	}
+	defer clear(plain)
+	sealed, err := keyvault.Seal(s.master, s.purpose(), plain)
+	if err != nil {
+		return ErrCapability
+	}
+	if s.store.Replace(stateName, s.old, sealed) != nil {
+		return ErrPending
+	}
+	s.old = sealed
+	return nil
+}
+
+func (s *session) anchor() (signer, error) {
+	if s.req.RootKey == "" {
+		if s.old != nil {
+			return s.state.Anchor, nil
+		}
+		return s.member(), nil
+	}
+	data, err := securestate.ReadPrivate(s.req.RootKey)
+	if err != nil {
+		return signer{}, ErrTrust
+	}
+	key, err := pubkeys.Parse(data)
+	if err != nil {
+		return signer{}, ErrTrust
+	}
+	return signing(key), nil
+}
+
+func private(ctx context.Context, req Request, master []byte) (Result, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	state, err := securestate.Open(ctx, req.Home)
+	if err != nil {
+		return Result{}, ErrCapability
+	}
+	defer state.Close()
+	age, err := ageprovider.Open(ctx, os.Getenv("ENGRAM_AGE_DIR"))
+	if err != nil {
+		return Result{}, ErrCapability
+	}
+	vault := filepath.Join(req.Home, "identity")
+	switch req.Action {
+	case "encrypted.identity", "encrypted.restore":
+		if b, e := state.Read(stateName); e != nil || b != nil {
+			return Result{}, ErrConflict
+		}
+		var p keyvault.Public
+		if req.Action == "encrypted.identity" {
+			p, err = keyvault.Create(ctx, vault, master, age, "member")
+		} else {
+			var backup []byte
+			backup, err = securestate.ReadPrivate(req.In)
+			if err == nil {
+				p, err = keyvault.Restore(ctx, vault, master, age, backup)
+			}
+		}
+		if err != nil || p.Role != "member" {
+			return Result{}, ErrTrust
+		}
+		k := public(p)
+		out := result("restored")
+		if req.Action == "encrypted.identity" {
+			if securestate.WritePrivate(req.Out, k.Bytes()) != nil {
+				return Result{}, ErrConflict
+			}
+			out.State = "created"
+		}
+		out.Fingerprint = k.Fingerprint()
+		return out, nil
+	}
+	keys, err := keyvault.Open(ctx, vault, master, age)
+	if err != nil {
+		return Result{}, ErrTrust
+	}
+	defer keys.Destroy()
+	if keys.Public.Role != "member" {
+		return Result{}, ErrTrust
+	}
+	s := &session{req: req, master: master, store: state, age: age, keys: keys}
+	switch req.Action {
+	case "encrypted.public":
+		if securestate.WritePrivate(req.Out, public(keys.Public).Bytes()) != nil {
+			return Result{}, ErrConflict
+		}
+		return s.status("public"), nil
+	case "encrypted.backup":
+		data, err := keyvault.Backup(ctx, vault, master, age)
+		if err != nil || securestate.WritePrivate(req.Out, data) != nil {
+			return Result{}, ErrConflict
+		}
+		return s.status("backed-up"), nil
+	}
+	if err = s.load(); err != nil {
+		return Result{}, err
+	}
+	if req.Action == "encrypted.status" {
+		st := "unbound"
+		if s.old != nil {
+			st = "bound"
+		}
+		if s.state.Pending != nil || s.state.Install != nil {
+			st = "pending"
+		}
+		return s.status(st), nil
+	}
+	if !host.TrustedGit() {
+		return Result{}, ErrCapability
+	}
+	pk, err := hex.DecodeString(os.Getenv("ENGRAM_ED25519_SHA256"))
+	if err != nil || len(pk) != 32 {
+		return Result{}, ErrCapability
+	}
+	s.profile, err = labsign.NewNative(ctx, keys.Public.Writer, os.Getenv("ENGRAM_ED25519_HELPER"), [32]byte(pk), 5*time.Second)
+	if err != nil {
+		return Result{}, ErrCapability
+	}
+	scratch, err := os.MkdirTemp(req.Home, "quarantine-")
+	if err != nil {
+		return Result{}, ErrCapability
+	}
+	defer os.RemoveAll(scratch)
+	s.codec = bundle.Codec{Scratch: scratch, Limits: bundle.SyntheticLimits()}
+	res, err := s.run(ctx)
+	switch {
+	case errors.Is(err, bundle.ErrLimit), errors.Is(err, ageprovider.ErrLimit), errors.Is(err, outergit.ErrLimit):
+		return Result{}, ErrLimit
+	case errors.Is(err, outergit.ErrChanged), errors.Is(err, bundle.ErrHistory):
+		return Result{}, ErrConflict
+	case errors.Is(err, outergit.ErrUnavailable), errors.Is(err, bundle.ErrCapability), errors.Is(err, ageprovider.ErrCapability):
+		return Result{}, ErrCapability
+	}
+	return res, err
+}
