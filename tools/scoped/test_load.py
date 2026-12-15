@@ -73,6 +73,35 @@ class TrialTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 load.Trial.sync(trial, 1, [], drain=True)
 
+    def test_queue_exclusion_pulls_before_retrying_the_original_batch(self):
+        trial = load.Trial.__new__(load.Trial)
+        trial.stores, trial.env = ["trial"], {}
+        tip = b"b" * 40
+        ready = {"state": "ready", "commits": 1}
+        drained = {"state": "drained", "batches": 1, "queue": {"state": "empty", "commits": 0}}
+        for retries, change, q, expected, ops in [
+                (1, b"", ready, "ack", "pull status sync"),
+                (1, b"", {"state": "blocked"}, "retry/queue", "pull status"),
+                (1, b"changed", ready, "retry/keys", "pull"),
+                (0, b"", ready, "conflict/superseded", "")]:
+            trial.args = argparse.Namespace(retries=retries)
+            trial.enc = Mock(side_effect=[RuntimeError("sync/conflict"), {"state": "pending"},
+                                          {"state": "superseded"}, {"state": "integrated"},
+                                          {"queue": q}, drained])
+            with patch("load.subprocess.run", side_effect=[
+                    subprocess.CompletedProcess([], 0, stdout=data) for data in (tip, change)]) as run:
+                try:
+                    result = trial.sync(0, [], drain=True)
+                except RuntimeError as err:
+                    result = str(err)
+                self.assertEqual(result, expected)
+                self.assertEqual([c.args[1] for c in trial.enc.call_args_list],
+                                 "sync status recover".split() + ops.split())
+                if retries:
+                    self.assertIn(tip.decode() + "..HEAD", run.call_args.args[0])
+                else:
+                    run.assert_not_called()
+
     def test_settle_before_retry_and_stop_on_replay_or_uncertainty(self):
         for states, expected, operations in [
                 (["pending", "confirmed"], "ack", "sync status recover"),

@@ -150,6 +150,26 @@ class Trial:
         return dict(version=version["cli_version"], build=version["build"], git=version["git"]["version"],
                     sha256=hashlib.sha256(self.args.binary.read_bytes()).hexdigest())
 
+    def integrate_winner(self, i, calls):
+        # A recovered exclusion authenticates the winning reference but
+        # does not integrate its contents. This disposable workload owns
+        # every writer and never authorizes a change of audience.
+        def local(*args):
+            p = subprocess.run(["git", "--no-lazy-fetch", "--no-replace-objects",
+                                "-c", "core.hooksPath=/dev/null", *args],
+                               env=self.env, cwd=self.stores[i], capture_output=True, timeout=120)
+            require(not p.returncode, "retry/history")
+            return p.stdout.decode("ascii").strip()
+
+        before = local("rev-parse", "--verify", "HEAD")
+        require(re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", before), "retry/head")
+        require(self.enc(i, "pull", calls=calls)["state"] == "integrated", "retry/pull")
+        changed = local("rev-list", "--full-history", "--max-count=1", before + "..HEAD",
+                        "--", ":(glob)**/.engram/pubkeys/**")
+        require(not changed, "retry/keys")
+        q = self.enc(i, "status", "--queue", calls=calls)["queue"]
+        require(q["state"] == "ready" and q["commits"] > 0, "retry/queue")
+
     def sync(self, i, calls, *, drain=False):
         for attempt in range(self.args.retries + 1):
             try:
@@ -170,6 +190,8 @@ class Trial:
                     return "ack"
             if state not in ("bound", "superseded") or attempt == self.args.retries:
                 return "conflict/" + state
+            if drain and state == "superseded":
+                self.integrate_winner(i, calls)
 
     def accept(self, row):
         i, marker, calls = row["agent"], row["marker"], row["calls"]

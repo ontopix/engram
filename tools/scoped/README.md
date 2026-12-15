@@ -119,6 +119,10 @@ python3 -I -B tools/scoped/load.py "$OLD" --github OWNER/NEW-REPO --agents 10 --
   later slots. On sync conflict the harness checks status, reconciles
   pending publication and counts a confirmed result. It retries the same
   commit only when bound without pending work or after confirmed exclusion.
+  For a superseded queued transfer with a retry left, the synthetic
+  writer explicitly pulls the winning history, rejects any intervening
+  changes under `.engram/pubkeys/` and checks the accepted queue before
+  retrying. It never creates a replacement note.
   The default is one extra attempt. Use `--retries 0` to disable it.
   A retained replay or uncertain recovery stops that writer.
 - The clock starts after seeding and cloning. The trial waits for work

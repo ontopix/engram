@@ -317,6 +317,12 @@ to group point checks within each command.
   of the original signed commit or a competing child on the same conditional
   branch. An unchanged parent leaves the attempt pending. Never blindly
   repeat the transfer. Reconciliation assumes a single service view.
+  A `superseded` result means another writer won. It does not integrate
+  their version. Keep the existing commit, review the winning history
+  with an explicit encrypted pull and check `encrypted status --queue`
+  again. Check for any new access declarations before publishing.
+  A `checkpoint` block can also follow a confirmed transfer when the
+  verified local base still trails the observed publication.
 - A failed installation with a protected receipt requires a matching
   installed checkout. Recovery checks the reader receipt, original writer
   identity, prepared configuration and physical marker phase by phase.
