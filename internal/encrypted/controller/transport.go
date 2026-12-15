@@ -15,7 +15,11 @@ import (
 )
 
 func (s *session) binding() outergit.Binding {
-	return outergit.Binding{Destination: sha256.Sum256([]byte(s.state.Remote)), Ref: s.state.Ref, Format: gitraw.SHA1}
+	format := gitraw.SHA1
+	if s.state.OuterSHA256 {
+		format = gitraw.SHA256
+	}
+	return outergit.Binding{Destination: sha256.Sum256([]byte(s.state.Remote)), Ref: s.state.Ref, Format: format}
 }
 
 func (s *session) connect(ctx context.Context, create bool) error {

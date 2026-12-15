@@ -109,24 +109,7 @@ func ApproveKeys(ctx context.Context, home, root string, master []byte, init boo
 		before = declarations(current.Snapshot.Tree)
 		after = declarations(staged.Snapshot.Tree)
 	}
-	old, err := pubkeys.Build(before)
-	if err != nil {
-		return nil, ErrTrust
-	}
-	next, err := pubkeys.Build(after)
-	if err != nil {
-		return nil, ErrTrust
-	}
-	authority := writers(old)
-	if len(authority) == 0 {
-		// A fresh store has no accepted key. The operator must explicitly
-		// unlock an independently provisioned root identity for bootstrap.
-		if s.old != nil {
-			return nil, ErrTrust
-		}
-		authority = writers(next)
-	}
-	if !slices.Contains(authority, s.member()) || len(writers(next)) == 0 {
+	if !canAuthorize(before, after, s.member(), s.old != nil) {
 		return nil, ErrAccess
 	}
 	var consumed atomic.Bool
@@ -139,4 +122,22 @@ func ApproveKeys(ctx context.Context, home, root string, master []byte, init boo
 		}
 		return ctx.Err()
 	}, nil
+}
+
+func canAuthorize(before, after map[string][]byte, operator signer, bound bool) bool {
+	old, err := pubkeys.Build(before)
+	if err != nil {
+		return false
+	}
+	next, err := pubkeys.Build(after)
+	if err != nil || len(next.Effective("")) == 0 {
+		return false
+	}
+	// Only a completely undeclared, unbound store may bootstrap from
+	// the independently unlocked operator. A child-only base is already
+	// configured and has no root that can authorize a promotion.
+	if len(before) == 0 {
+		return !bound && slices.Contains(writers(next), operator)
+	}
+	return slices.Contains(writers(old), operator)
 }

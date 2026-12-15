@@ -39,6 +39,7 @@ type checkpoint struct {
 	Pending                        *flight
 	Install                        *installation
 	Replay                         *retainedReplay `json:",omitempty"`
+	OuterSHA256                    bool            `json:",omitempty"`
 }
 
 type session struct {

@@ -3,6 +3,7 @@
 package pullflow
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"fmt"
@@ -22,6 +23,7 @@ import (
 	"github.com/ontopix/engram/internal/managedread"
 	"github.com/ontopix/engram/internal/managedwrite"
 	"github.com/ontopix/engram/internal/rendezvous"
+	"github.com/ontopix/engram/internal/snapshot"
 	"github.com/ontopix/engram/internal/syncstate"
 )
 
@@ -151,6 +153,31 @@ func labReady(ctx context.Context, store *managedread.Store, original managedrea
 	return nil
 }
 
+// A key change was authorized against its original base only. Never
+// transform it automatically or admit a replacement in a resolution.
+func sameDeclarations(a, b *checker.Snapshot) bool {
+	if a == nil || b == nil || a.Tree == nil || b.Tree == nil {
+		return false
+	}
+	n := 0
+	for name, f := range a.Tree.Files {
+		if f.Role != snapshot.RolePubkey {
+			continue
+		}
+		g, ok := b.Tree.Files[name]
+		if !ok || g.Role != snapshot.RolePubkey || !bytes.Equal(f.Data, g.Data) {
+			return false
+		}
+		n++
+	}
+	for _, f := range b.Tree.Files {
+		if f.Role == snapshot.RolePubkey {
+			n--
+		}
+	}
+	return n == 0
+}
+
 func labNoPrograms(s *checker.Snapshot) bool {
 	if s == nil {
 		return false
@@ -218,7 +245,13 @@ func (l EncryptedLab) ApplyLab(ctx context.Context, store *managedread.Store, ac
 	divergent := common < len(local.Raw.Commits) && common < len(raw.Commits)
 	var sources []gitraw.OID
 	if divergent {
+		previous := local.Snapshots[base.String()]
 		for _, commit := range local.Raw.Commits[common:] {
+			current := local.Snapshots[commit.ID.String()]
+			if action != "abort" && !sameDeclarations(previous, current) {
+				return "", 0, nil, retained, ErrReplayChanged
+			}
+			previous = current
 			sources = append(sources, commit.ID)
 		}
 	} else if action != "integrate" {
@@ -240,6 +273,10 @@ func (l EncryptedLab) ApplyLab(ctx context.Context, store *managedread.Store, ac
 			if action == "continue" {
 				staged, err := store.Staged(ctx)
 				if err != nil || !labNoPrograms(staged.Snapshot) {
+					return managedwrite.ErrGuard
+				}
+				current, err := store.Accepted(ctx)
+				if err != nil || !sameDeclarations(current.Snapshot, staged.Snapshot) {
 					return managedwrite.ErrGuard
 				}
 			}

@@ -68,6 +68,11 @@ func replayEdit(t *testing.T, root, text string) {
 // No transport is installed. Reload the sealed checkpoint for every request.
 func replayFixture(t *testing.T, related bool) (*session, publication, *bundle.Verified) {
 	t.Helper()
+	return replayFixtureChange(t, related, false)
+}
+
+func replayFixtureChange(t *testing.T, related, keyChange bool) (*session, publication, *bundle.Verified) {
+	t.Helper()
 	ctx := t.Context()
 	t.Setenv("PATH", "/usr/bin:/bin")
 	t.Setenv("HOME", replayDir(t))
@@ -102,7 +107,13 @@ func replayFixture(t *testing.T, related bool) (*session, publication, *bundle.V
 	} else {
 		initialize(root, "independent")
 	}
-	replayEdit(t, root, "Local")
+	if keyChange {
+		const name = ".engram/pubkeys/bob.pub"
+		replayOK(t, os.WriteFile(filepath.Join(root, name), sampleKey(t, "bob").Bytes(), 0600))
+		replayGit(t, root, "add", "--", name)
+	} else {
+		replayEdit(t, root, "Local")
+	}
 	replayGit(t, root, "commit", "-qm", "local")
 	repo, err := gitraw.Discover(ctx, root)
 	replayOK(t, err)
@@ -152,6 +163,21 @@ func reloadReplay(t *testing.T, s *session) {
 	t.Helper()
 	s.state, s.old = checkpoint{}, nil
 	replayOK(t, s.load())
+}
+
+func TestScopedReplayRejectsKeyChangesBeforeMovingHead(t *testing.T) {
+	s, p, v := replayFixtureChange(t, true, true)
+	before := replayGit(t, s.state.Root, "rev-parse", "HEAD")
+	index := replayRead(t, s.state.Root, ".git/index")
+	if err := s.integrate(t.Context(), p, v); err != ErrConflict {
+		t.Fatal("expected blocked key replay", err)
+	}
+	reloadReplay(t, s)
+	current, err := s.accepted(t.Context(), false)
+	if err != nil || current.String() != before || s.state.Replay != nil ||
+		!bytes.Equal(index, replayRead(t, s.state.Root, ".git/index")) {
+		t.Fatal("refusal must precede any replay or index change", err)
+	}
 }
 
 func TestScopedReplayUnrelated(t *testing.T) {

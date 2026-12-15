@@ -100,7 +100,7 @@ func (s *session) acquire(ctx context.Context) (Result, error) {
 	if _, err := os.Lstat(req.To); !os.IsNotExist(err) {
 		return Result{}, ErrConflict
 	}
-	if !identifier(req.Pin, 40) || !strings.HasPrefix(req.Ref, "refs/heads/") {
+	if !strings.HasPrefix(req.Ref, "refs/heads/") {
 		return Result{}, ErrTrust
 	}
 	anchor, err := s.anchor()
@@ -108,8 +108,12 @@ func (s *session) acquire(ctx context.Context) (Result, error) {
 		return Result{}, err
 	}
 	if s.old == nil {
-		s.state = checkpoint{Remote: req.Remote, Ref: req.Ref, Anchor: anchor}
+		s.state = checkpoint{Remote: req.Remote, Ref: req.Ref, Anchor: anchor,
+			OuterSHA256: filepath.IsAbs(req.Remote) && len(req.Pin) == gitraw.SHA256.HexWidth()}
 	} else if s.state.Anchor != anchor || s.state.Remote != req.Remote || s.state.Ref != req.Ref {
+		return Result{}, ErrTrust
+	}
+	if !identifier(req.Pin, s.binding().Format.HexWidth()) || req.Revision != "" && !identifier(req.Revision, s.binding().Format.HexWidth()) {
 		return Result{}, ErrTrust
 	}
 	if err = s.connect(ctx, false); err != nil {
@@ -151,6 +155,9 @@ func (s *session) publish(ctx context.Context, h history, received *bundle.Verif
 	tip, err := s.accepted(ctx, initial)
 	if err != nil {
 		return Result{}, err
+	}
+	if initial {
+		s.state.OuterSHA256 = filepath.IsAbs(s.state.Remote) && tip.Format() == gitraw.SHA256
 	}
 	var base gitraw.OID
 	if !initial {

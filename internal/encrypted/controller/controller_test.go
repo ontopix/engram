@@ -37,6 +37,12 @@ func sampleKey(t *testing.T, name string) pubkeys.Key {
 
 func TestPublicResolution(t *testing.T) {
 	a, b := sampleKey(t, "alice"), sampleKey(t, "bob")
+	onlyChild := map[string][]byte{"notes/.engram/pubkeys/b.pub": b.Bytes()}
+	promoted := map[string][]byte{".engram/pubkeys/b.pub": b.Bytes()}
+	if canAuthorize(onlyChild, promoted, signing(b), false) || canAuthorize(nil, promoted, signing(b), true) ||
+		!canAuthorize(nil, promoted, signing(b), false) || canAuthorize(nil, promoted, signing(a), false) {
+		t.Fatal("only independent, unbound bootstrap of a completely undeclared store is allowed")
+	}
 	dir := t.TempDir()
 	write := func(name string, k pubkeys.Key) {
 		full := filepath.Join(dir, name)
