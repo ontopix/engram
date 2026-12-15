@@ -141,6 +141,11 @@ type Adapter interface {
 	) (state string, replayed int, conflicts []string, retained [32]byte, err error)
 }
 
+type scopedAdapter interface {
+	ApplyScoped(context.Context, *managedread.Store, string, managedread.GitState, *bundle.Line, [32]byte, [32]byte,
+		func(gitraw.OID, []gitraw.OID, bool, func() error) error) (string, int, []string, [32]byte, error)
+}
+
 type Bridge struct {
 	Local            Adapter
 	Authorize, Guard Check
@@ -235,6 +240,9 @@ func (b Bridge) run(ctx context.Context, action Action, t Target, received *bund
 		return Result{}, ErrInvalid
 	}
 	limits := bundle.SyntheticLimits()
+	if t.Scoped {
+		limits = bundle.ScopedLimits()
+	}
 	ctx, cancel := context.WithTimeout(ctx, limits.Timeout)
 	defer cancel()
 	dir := filepath.Join(t.Root, ".git")
@@ -264,19 +272,37 @@ func (b Bridge) run(ctx context.Context, action Action, t Target, received *bund
 	}
 	capture := inventory{source: received, left: limits, objects: make(map[gitraw.OID]gitraw.Object)}
 	var raw *gitraw.Audit
-	if received == nil {
-		e = repo.WithBatch(ctx, func(reader gitraw.Reader) error {
-			capture.source = reader
-			defer func() { capture.source = nil }()
-			var err error
-			raw, err = gitraw.AuditLineage(ctx, &capture, t.Span.Tip)
-			return err
-		})
+	adapter, ok := b.Local.(scopedAdapter)
+	var line *bundle.Line
+	if t.Scoped && ok {
+		if received != nil {
+			line, e = bundle.CheckedLine(ctx, received, t.Span.Tip)
+		} else {
+			e = repo.WithBatch(ctx, func(reader gitraw.Reader) error {
+				var err error
+				line, err = bundle.CheckedLine(ctx, reader, t.Span.Tip)
+				return err
+			})
+		}
+		if e != nil {
+			return Result{}, ErrAudit
+		}
+		capture.objects = line.Objects()
 	} else {
-		raw, e = gitraw.AuditLineage(ctx, &capture, t.Span.Tip)
-	}
-	if e != nil || !raw.Complete || len(raw.Findings) != 0 || len(raw.Commits) == 0 {
-		return Result{}, ErrAudit
+		if received == nil {
+			e = repo.WithBatch(ctx, func(reader gitraw.Reader) error {
+				capture.source = reader
+				defer func() { capture.source = nil }()
+				var err error
+				raw, err = gitraw.AuditLineage(ctx, &capture, t.Span.Tip)
+				return err
+			})
+		} else {
+			raw, e = gitraw.AuditLineage(ctx, &capture, t.Span.Tip)
+		}
+		if e != nil || !raw.Complete || len(raw.Findings) != 0 || len(raw.Commits) == 0 {
+			return Result{}, ErrAudit
+		}
 	}
 	if received == nil && capture.digest(t) != expected {
 		return Result{}, ErrAudit
@@ -341,7 +367,15 @@ func (b Bridge) run(ctx context.Context, action Action, t Target, received *bund
 	}
 	ref, oid := t.Branch, t.Original.String()
 	original := managedread.GitState{Ref: &ref, Commit: &oid}
-	state, n, paths, retained, e := b.Local.ApplyLab(ctx, store, string(action), original, raw, t.binding(), replay, gate)
+	var state string
+	var n int
+	var paths []string
+	var retained [32]byte
+	if line != nil {
+		state, n, paths, retained, e = adapter.ApplyScoped(ctx, store, string(action), original, line, t.binding(), replay, gate)
+	} else {
+		state, n, paths, retained, e = b.Local.ApplyLab(ctx, store, string(action), original, raw, t.binding(), replay, gate)
+	}
 	if e != nil {
 		for _, known := range []error{ErrAuthority, ErrGuard, ErrAudit, ErrBlocked, ErrUncertain} {
 			if errors.Is(e, known) {

@@ -35,7 +35,9 @@ func VerifyInstalled(ctx context.Context, destination, branch string, expected b
 	if ctx == nil || !receipt.valid() || !expected.Tip.Valid() || len(branch) > 1024 || len(destination) > 1024 {
 		return ErrInvalid
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	// A large verified range may require tens of thousands of durable
+	// loose writes or a cold audit. Keep the range deadline for this phase.
+	ctx, cancel := context.WithTimeout(ctx, bundle.ScopedLimits().Timeout)
 	defer cancel()
 	if ctx.Err() != nil {
 		return failure(ctx, ErrCanceled)
@@ -68,7 +70,7 @@ func VerifyInstalled(ctx context.Context, destination, branch string, expected b
 	var plan *inventoryPlan
 	err = repo.WithBatch(ctx, func(reader gitraw.Reader) error {
 		var err error
-		plan, err = inventory(ctx, reader, expected, bundle.SyntheticLimits())
+		plan, err = inventory(ctx, reader, expected, bundle.ScopedLimits())
 		return err
 	})
 	if err != nil {

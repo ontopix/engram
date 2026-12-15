@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ontopix/engram/internal/checker"
+	"github.com/ontopix/engram/internal/encrypted/bundle"
 	"github.com/ontopix/engram/internal/encrypted/checkout/host"
 	"github.com/ontopix/engram/internal/gitpresent"
 	"github.com/ontopix/engram/internal/gitraw"
@@ -93,14 +94,12 @@ func (p *inventoryPlan) write(ctx context.Context, dir, branch string) error {
 	if !host.TrustedGit() || gitpresent.Configure(ctx, dir) != nil {
 		return failure(ctx, ErrCapability)
 	}
-	for id, obj := range p.objects {
-		out, err := run(ctx, dir, obj.Data, 65, "hash-object", "--no-filters", "-w", "-t", string(obj.Type), "--stdin")
-		if err != nil {
-			return err
-		}
-		if string(out) != id.String()+"\n" {
-			return ErrInvalid
-		}
+	pack, err := bundle.ObjectPack(ctx, p.tip.Format(), p.objects)
+	if err != nil {
+		return failure(ctx, ErrInvalid)
+	}
+	if _, err = run(ctx, dir, pack, 0, "unpack-objects", "-q"); err != nil {
+		return err
 	}
 	if _, err := run(ctx, dir, nil, 0, "read-tree", p.tip.String()); err != nil {
 		return err
@@ -255,17 +254,11 @@ func (p *inventoryPlan) audit(ctx context.Context, dir, branch string) error {
 		repo.HeadRef != branch || repo.Head == nil || *repo.Head != p.tip || repo.Format != p.tip.Format() {
 		return ErrInvalid
 	}
-	a, err := store.AuditAccepted(ctx)
-	if err != nil || a.Tip != p.tip.String() || !a.Raw.Complete || len(a.Raw.Findings) != 0 ||
-		a.Validation.Status != checker.StatusComplete || a.Validation.HasErrors() ||
-		len(a.Snapshots) != len(p.line) || len(a.Audits) != len(p.line) {
+	// compareObjects matched every byte of the verified closure. Audit
+	// the checkout-specific presentation without retaining old snapshots.
+	a, err := store.InspectAcceptedState(ctx)
+	if err != nil || a.Tip != p.tip || a.Validation.Status != checker.StatusComplete || a.Validation.HasErrors() {
 		return failure(ctx, ErrInvalid)
-	}
-	for i, audit := range a.Audits {
-		if audit.Candidate != p.line[i].String() || audit.Validation.Status != checker.StatusComplete ||
-			audit.Validation.HasErrors() {
-			return ErrInvalid
-		}
 	}
 	return nil
 }

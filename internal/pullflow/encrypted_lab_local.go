@@ -14,6 +14,7 @@ import (
 
 	"github.com/ontopix/engram/internal/advisorylock"
 	"github.com/ontopix/engram/internal/checker"
+	"github.com/ontopix/engram/internal/encrypted/bundle"
 	"github.com/ontopix/engram/internal/encrypted/offlinepull/localrepo"
 	"github.com/ontopix/engram/internal/gitraw"
 	"github.com/ontopix/engram/internal/guard"
@@ -193,6 +194,12 @@ func (l EncryptedLab) ApplyLab(ctx context.Context, store *managedread.Store, ac
 	raw *gitraw.Audit, binding, replay [32]byte,
 	gate func(common gitraw.OID, sources []gitraw.OID, importMissing bool, recheck func() error) error,
 ) (state string, replayed int, conflicts []string, retained [32]byte, err error) {
+	return l.applyLab(ctx, store, action, original, raw, binding, replay, gate, nil)
+}
+
+func (l EncryptedLab) applyLab(ctx context.Context, store *managedread.Store, action string, original managedread.GitState, raw *gitraw.Audit, binding, replay [32]byte,
+	gate func(gitraw.OID, []gitraw.OID, bool, func() error) error, line *bundle.Line,
+) (state string, replayed int, conflicts []string, retained [32]byte, err error) {
 	if ctx == nil || store == nil || store.Repository() == nil || store.Repository().Head == nil ||
 		gate == nil || original.Ref == nil || original.Commit == nil || raw == nil || !raw.Tip.Valid() ||
 		raw.Tip.Format() != store.Repository().Format || binding == [32]byte{} ||
@@ -207,29 +214,40 @@ func (l EncryptedLab) ApplyLab(ctx context.Context, store *managedread.Store, ac
 	if err = ready(); err != nil {
 		return
 	}
-	local, e := store.AuditAccepted(ctx)
-	if e != nil || requireCompleteLocal(local) != nil || local.Tip != r.Head.String() ||
-		local.Validation.Status != checker.StatusComplete || local.Validation.HasErrors() {
-		return "", 0, nil, retained, ErrUnrelated
-	}
-	verified, e := managedread.ValidateLineage(ctx, raw)
-	incoming := (*lineageAudit)(verified)
-	if e != nil || !p.labIncoming(ctx, r, incoming) {
-		return "", 0, nil, retained, ErrUnrelated
-	}
-	if action != "integrate" {
-		if commonPrefix(local, incoming) != len(raw.Commits) {
-			return "", 0, nil, retained, ErrReplayChanged
-		}
-		oid, e := gitraw.ParseOID(r.Format, *original.Commit)
+	var local *managedread.AcceptedAudit
+	var incoming *lineageAudit
+	var branch *bundle.Line
+	var e error
+	if line != nil {
+		branch, local, incoming, e = p.checkedBranches(ctx, store, original, line, action != "integrate")
 		if e != nil {
-			return "", 0, nil, retained, ErrReplayChanged
+			return "", 0, nil, retained, e
 		}
-		prior, e := auditIncoming(ctx, r, oid)
-		if e != nil || !p.labIncoming(ctx, r, prior) {
-			return "", 0, nil, retained, ErrReplayChanged
+	} else {
+		local, e = store.AuditAccepted(ctx)
+		if e != nil || requireCompleteLocal(local) != nil || local.Tip != r.Head.String() ||
+			local.Validation.Status != checker.StatusComplete || local.Validation.HasErrors() {
+			return "", 0, nil, retained, ErrUnrelated
 		}
-		local = (*managedread.AcceptedAudit)(prior)
+		verified, e := managedread.ValidateLineage(ctx, raw)
+		incoming = (*lineageAudit)(verified)
+		if e != nil || !p.labIncoming(ctx, r, incoming) {
+			return "", 0, nil, retained, ErrUnrelated
+		}
+		if action != "integrate" {
+			if commonPrefix(local, incoming) != len(raw.Commits) {
+				return "", 0, nil, retained, ErrReplayChanged
+			}
+			oid, e := gitraw.ParseOID(r.Format, *original.Commit)
+			if e != nil {
+				return "", 0, nil, retained, ErrReplayChanged
+			}
+			prior, e := auditIncoming(ctx, r, oid)
+			if e != nil || !p.labIncoming(ctx, r, prior) {
+				return "", 0, nil, retained, ErrReplayChanged
+			}
+			local = (*managedread.AcceptedAudit)(prior)
+		}
 	}
 	common := commonPrefix(local, incoming)
 	if common == 0 {
@@ -245,9 +263,24 @@ func (l EncryptedLab) ApplyLab(ctx context.Context, store *managedread.Store, ac
 	divergent := common < len(local.Raw.Commits) && common < len(raw.Commits)
 	var sources []gitraw.OID
 	if divergent {
-		previous := local.Snapshots[base.String()]
+		load := func(id gitraw.OID) (*checker.Snapshot, error) {
+			if branch != nil {
+				return branch.Snapshot(ctx, id)
+			}
+			return local.Snapshots[id.String()], nil
+		}
+		previous, loadErr := load(base)
+		if loadErr != nil {
+			return "", 0, nil, retained, ErrReplayChanged
+		}
 		for _, commit := range local.Raw.Commits[common:] {
-			current := local.Snapshots[commit.ID.String()]
+			current, loadErr := load(commit.ID)
+			if loadErr != nil {
+				return "", 0, nil, retained, ErrReplayChanged
+			}
+			if branch != nil && action != "abort" && !labNoPrograms(current) {
+				return "", 0, nil, retained, managedwrite.ErrGuard
+			}
 			if action != "abort" && !sameDeclarations(previous, current) {
 				return "", 0, nil, retained, ErrReplayChanged
 			}
@@ -266,7 +299,7 @@ func (l EncryptedLab) ApplyLab(ctx context.Context, store *managedread.Store, ac
 				return managedwrite.ErrGuard
 			}
 			for _, id := range sources {
-				if !labNoPrograms(local.Snapshots[id.String()]) {
+				if branch == nil && !labNoPrograms(local.Snapshots[id.String()]) {
 					return managedwrite.ErrGuard
 				}
 			}
@@ -289,9 +322,18 @@ func (l EncryptedLab) ApplyLab(ctx context.Context, store *managedread.Store, ac
 	if err = gate(base, sources, move, recheck); err != nil {
 		return
 	}
-	installed, e := auditIncoming(ctx, r, raw.Tip)
-	if e != nil || !p.labIncoming(ctx, r, installed) || !slices.Equal(historyIDs(raw), historyIDs(installed.Raw)) {
-		return "", 0, nil, retained, ErrUnrelated
+	installed := incoming
+	if line != nil {
+		// The gate imported only the missing objects. Compare the complete
+		// installed closure against the checked bytes before the final gate.
+		if line.CheckLocal(ctx, r) != nil || !p.scopedAttributes(ctx, r, installed) {
+			return "", 0, nil, retained, ErrUnrelated
+		}
+	} else {
+		installed, e = auditIncoming(ctx, r, raw.Tip)
+		if e != nil || !p.labIncoming(ctx, r, installed) || !slices.Equal(historyIDs(raw), historyIDs(installed.Raw)) {
+			return "", 0, nil, retained, ErrUnrelated
+		}
 	}
 	var start *Result
 	var report *ReplayReport

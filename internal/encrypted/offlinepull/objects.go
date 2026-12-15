@@ -105,15 +105,27 @@ func (c *inventory) compare(ctx context.Context, repo *gitraw.Repository, import
 	if err := check(); err != nil {
 		return err
 	}
+	batch := make(map[gitraw.OID]gitraw.Object, len(missing))
 	for _, obj := range missing {
-		name, err := git(ctx, repo.Root, obj.Data, "hash-object", "--no-filters", "-w", "-t", string(obj.Type), "--stdin")
-		if err != nil || string(name) != obj.OID.String()+"\n" {
-			return ErrUncertain
+		batch[obj.OID] = obj
+	}
+	pack, err := bundle.ObjectPack(ctx, repo.Format, batch)
+	if err != nil {
+		return ErrAudit
+	}
+	if out, err := git(ctx, repo.Root, pack, "unpack-objects", "-q"); err != nil || len(out) != 0 {
+		return ErrUncertain
+	}
+	if err = repo.WithBatch(ctx, func(reader gitraw.Reader) error {
+		for _, obj := range missing {
+			got, err := reader.ReadObject(ctx, obj.OID)
+			if err != nil || !same(got, obj) {
+				return ErrUncertain
+			}
 		}
-		got, err := repo.ReadObject(ctx, obj.OID)
-		if err != nil || !same(got, obj) {
-			return ErrUncertain
-		}
+		return nil
+	}); err != nil {
+		return ErrUncertain
 	}
 	return nil
 }

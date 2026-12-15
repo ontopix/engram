@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -71,6 +72,20 @@ type inventoryPlan struct {
 }
 
 func inventory(ctx context.Context, reader gitraw.Reader, span bundle.Range, limits bundle.Limits) (*inventoryPlan, error) {
+	if limits.SnapshotBytes > 0 {
+		objects, line, err := bundle.InspectLine(ctx, reader, span.Tip, limits)
+		if errors.Is(err, bundle.ErrLimit) {
+			return nil, ErrLimit
+		}
+		if err != nil || len(line) == 0 {
+			return nil, failure(ctx, ErrInvalid)
+		}
+		if span.Base.Valid() && !slices.Contains(line[:len(line)-1], span.Base) {
+			return nil, ErrInvalid
+		}
+		p := &inventoryPlan{objects: objects, entries: make(map[string]entry), line: line, tip: span.Tip}
+		return p.plan(ctx, limits)
+	}
 	c := &capture{reader: reader, remaining: limits, objects: make(map[gitraw.OID]gitraw.Object)}
 	raw, err := gitraw.AuditLineage(ctx, c, span.Tip)
 	if errors.Is(err, ErrLimit) {
@@ -90,6 +105,9 @@ func inventory(ctx context.Context, reader gitraw.Reader, span bundle.Range, lim
 	if !base {
 		return nil, ErrInvalid
 	}
+	return p.plan(ctx, limits)
+}
+func (p *inventoryPlan) plan(ctx context.Context, limits bundle.Limits) (*inventoryPlan, error) {
 	// Reserve loose object expansion, fanout, index and file overhead
 	// before any plaintext is written. The host enforces physical quotas.
 	p.reserve = 4 << 20
@@ -99,7 +117,11 @@ func inventory(ctx context.Context, reader gitraw.Reader, span bundle.Range, lim
 		p.entries[dir] = entry{dir: true}
 		p.entries[dir+"/"+id.String()[2:]] = entry{}
 	}
-	if err := p.tree(ctx, ".", raw.Commits[len(raw.Commits)-1].Commit.Tree, 0); err != nil {
+	tip, err := gitraw.ParseCommit(p.tip.Format(), p.objects[p.tip].Data)
+	if err != nil {
+		return nil, ErrInvalid
+	}
+	if err := p.tree(ctx, ".", tip.Tree, 0); err != nil {
 		return nil, err
 	}
 	if p.reserve > min(limits.DiskBytes, maxDisk) {

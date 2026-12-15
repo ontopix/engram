@@ -49,8 +49,10 @@ closed. No repack, borrowed database or historical hook is needed.
 An allowlist covers every directory and file including Git administration.
 The audit checks local configuration, all object frames (including any
 unreachable objects), the full index listing, file bytes and modes, HEAD,
-the exact ref and repository topology. `managedread.AuditAccepted` checks
-the complete on-disk history, transitions and writable presentation.
+the exact ref and repository topology. Every installed object is
+compared with the transition-verified inventory. Recovery without a
+live inventory rebuilds it with the rolling history validator. The
+current presentation is checked independently at the expected tip.
 A SHA-256 digest binds the destination, physical parent, private sibling
 name, every entry's physical identity, permissions and contents before
 and after the audit. Installation rechecks that evidence without invoking
@@ -105,10 +107,12 @@ same handle. Once the move wins, the parent sync runs even if canceled.
   removes enumerated entries individually. Deletion cannot guarantee
   physical erasure.
 
-The fixed laboratory budget uses `bundle.SyntheticLimits()` for reads,
-objects, commits and expanded bytes, plus a 512 MiB logical disk ceiling,
+Checkout uses `bundle.ScopedLimits()` for per-snapshot reads, unique
+objects, commits and expansion, plus a 512 MiB logical disk ceiling,
 32 MiB per physical file, 32,768 entries, 128 levels and 1,024 bytes per
-relative path. Each operation has a one-minute timeout. Failed preparation
+relative path. Preparation and verification of the installed range
+have a five-minute deadline each. Shorter caller deadlines still apply.
+The other checkout operations have a one-minute timeout. Failed preparation
 gets a separate bounded cleanup attempt. In-memory validation, external
 Git and filesystem I/O also need host CPU, memory, disk and time controls.
 The sync barriers assume filesystem support and do not establish hardware

@@ -100,7 +100,9 @@ func Stage(ctx context.Context, received *bundle.Verified, expected bundle.Range
 		!utf8.ValidString(branch) || strings.ContainsAny(branch, "\x00\r\n") {
 		return nil, ErrInvalid
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	// A large verified range may require tens of thousands of durable
+	// loose writes or a cold audit. Keep the range deadline for this phase.
+	ctx, cancel := context.WithTimeout(ctx, bundle.ScopedLimits().Timeout)
 	defer cancel()
 	if ctx.Err() != nil {
 		return nil, failure(ctx, ErrCanceled)
@@ -115,7 +117,7 @@ func Stage(ctx context.Context, received *bundle.Verified, expected bundle.Range
 	if !host.TrustedGit() {
 		return nil, ErrCapability
 	}
-	plan, err := inventory(ctx, received, expected, bundle.SyntheticLimits())
+	plan, err := inventory(ctx, received, expected, bundle.ScopedLimits())
 	if err != nil {
 		return nil, err
 	}

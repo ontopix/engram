@@ -11,11 +11,11 @@ import (
 	"slices"
 	"strings"
 	"syscall"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/ontopix/engram/internal/checker"
+	"github.com/ontopix/engram/internal/encrypted/bundle"
 	"github.com/ontopix/engram/internal/encrypted/offlinepull/localrepo"
 	"github.com/ontopix/engram/internal/gitraw"
 	"github.com/ontopix/engram/internal/guard"
@@ -34,7 +34,7 @@ func PrepareEncryptedWriter(ctx context.Context, root, name, email string) error
 		!localrepo.PrivateDirectory(root) || !encryptedIdentity(name) || !encryptedIdentity(email) {
 		return managedwrite.ErrGuard
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, bundle.ScopedLimits().Timeout)
 	defer cancel()
 	dir, err := os.Open(root)
 	if err != nil {
@@ -157,9 +157,15 @@ func freshEncryptedReader(ctx context.Context, root string) *gitraw.Repository {
 	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
 		return nil
 	}
-	a, err := store.AuditAccepted(ctx)
-	if err != nil || requireCompleteLocal(a) != nil || a.Tip != r.Head.String() || len(a.Raw.Findings) != 0 ||
-		a.Validation.Status != checker.StatusComplete || a.Validation.HasErrors() || !labNoPrograms(a.Snapshots[a.Tip]) {
+	err = r.WithBatch(ctx, func(reader gitraw.Reader) error {
+		_, _, err := bundle.InspectLine(ctx, reader, *r.Head, bundle.ScopedLimits())
+		return err
+	})
+	if err != nil {
+		return nil
+	}
+	a, err := store.InspectAcceptedState(ctx)
+	if err != nil || a.Tip != *r.Head || a.Validation.Status != checker.StatusComplete || a.Validation.HasErrors() || !labNoPrograms(a.Snapshot) {
 		return nil
 	}
 	status, err := store.Status(ctx)
@@ -168,7 +174,7 @@ func freshEncryptedReader(ctx context.Context, root string) *gitraw.Repository {
 	}
 	out := runGitCommand(ctx, localrepo.Git, root, []string{"PATH=/usr/bin:/bin"}, nil,
 		"status", "--porcelain=v1", "-z", "--ignored", "--untracked-files=all", "--ignore-submodules=all")
-	if !out.started || out.status != 0 || out.err != nil || len(out.stdout) != 0 || verifyRepository(ctx, r, a.Tip) != nil {
+	if !out.started || out.status != 0 || out.err != nil || len(out.stdout) != 0 || verifyRepository(ctx, r, r.Head.String()) != nil {
 		return nil
 	}
 	return r
