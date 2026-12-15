@@ -135,16 +135,34 @@ def exercise(tr, note):
     refused(1)
     queue(1, "blocked", None, "checkpoint")
     assert git(peer, "rev-parse", "HEAD") == before and count() == 5
-    tr.enc(1, "pull")
+    # Even an explicit reconciliation pull cannot authorize an automated
+    # retry over the intervening key edits. The trial reviews them here.
+    try:
+        tr.integrate_winner(1, [])
+    except RuntimeError as err:
+        assert str(err) == "retry/keys", err
+    else:
+        raise AssertionError("missed the reverted declaration")
+    assert count() == 5
     queue(1, "ready", 1)
     assert tr.enc(1, "sync", "--drain")["state"] == "drained"
     assert count() == 6
+
+    # After an ordinary competing change the same helper must integrate
+    # the winner without recreating or publishing the waiting note.
+    accept(0, "still-queued")
+    tr.integrate_winner(0, [])
+    assert count() == 6 and (root / "ordinary.md").read_text() == note("ordinary")
+    queue(0, "ready", 1)
+    assert tr.enc(0, "sync", "--drain")["state"] == "drained"
+    assert count() == 7
+    print("Explicit winner integration and key history checks passed", flush=True)
 
     fresh = tr.stores[2]
     tr.enc(2, "clone", *tr.access, "--to", fresh)
     tr.cli(2, "check", "-s", fresh, "check", "--history")
     git(fresh, "fsck", "--strict")
-    for marker in ["offline-0", "offline-1", "offline-2", "from-peer", "watched", "ordinary"]:
+    for marker in ["offline-0", "offline-1", "offline-2", "from-peer", "watched", "ordinary", "still-queued"]:
         name = marker + ".md"
         assert (fresh / name).read_text() == note(marker)
         assert len(git(fresh, "log", "--format=%H", "--", name).splitlines()) == 1
