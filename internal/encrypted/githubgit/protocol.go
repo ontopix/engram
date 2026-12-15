@@ -21,7 +21,7 @@ func (w rejectDiagnostic) Write([]byte) (int, error) {
 	return 0, outergit.ErrUnavailable
 }
 
-func (t *transport) exchange(ctx context.Context, verb string, use func(io.Reader, io.Writer) error) error {
+func (t *transport) exchange(ctx context.Context, verb string, allowStatusFlush bool, use func(io.Reader, io.Writer) error) error {
 	call, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd, err := t.command(call, verb)
@@ -50,8 +50,11 @@ func (t *transport) exchange(ctx context.Context, verb string, use func(io.Reade
 	err = use(out, in)
 	closeErr := in.Close()
 	if err == nil {
-		var tail [1]byte
-		if n, end := out.Read(tail[:]); n != 0 || end != io.EOF || closeErr != nil {
+		// GitHub can terminate a successful report-status with a second
+		// flush. Only a fully verified update may consume it. A fifth byte
+		// proves surplus output without buffering an unbounded response.
+		tail, end := io.ReadAll(io.LimitReader(out, 5))
+		if end != nil || closeErr != nil || len(tail) != 0 && (!allowStatusFlush || string(tail) != "0000") {
 			err = outergit.ErrUnavailable
 		}
 	}
@@ -168,7 +171,7 @@ func (t *transport) discover(r io.Reader, writing bool) (listing, error) {
 func (t *transport) readRemote(ctx context.Context, want string) (string, []byte, error) {
 	var tip string
 	var pack []byte
-	err := t.exchange(ctx, "upload-pack", func(r io.Reader, w io.Writer) error {
+	err := t.exchange(ctx, "upload-pack", false, func(r io.Reader, w io.Writer) error {
 		a, err := t.discover(r, false)
 		if err != nil {
 			return err
@@ -219,7 +222,7 @@ type publication struct {
 // compares in the same receive session and carries exactly one old/new/ref
 // command. The service must still atomically enforce the supplied old ID.
 func (t *transport) writeRemote(ctx context.Context, p *publication) error {
-	return t.exchange(ctx, "receive-pack", func(r io.Reader, w io.Writer) error {
+	return t.exchange(ctx, "receive-pack", p != nil, func(r io.Reader, w io.Writer) error {
 		a, err := t.discover(r, true)
 		if err != nil {
 			return err

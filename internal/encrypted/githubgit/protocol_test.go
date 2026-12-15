@@ -129,6 +129,8 @@ func TestOneExplicitCommandAndStatus(t *testing.T) {
 		for _, reply := range []string{
 			ack, "", pkt("unpack ok") + "0000", pkt("unpack ok") + pkt("ng "+u.Ref+" "+privateText) + "0000",
 			pkt("unpack ok") + pkt("ok refs/heads/other") + "0000", ack + "0000",
+			ack + "000", ack + "0001", ack + "0000x", ack + "00000000", ack + pkt(privateText),
+			pkt("unpack ok") + "00000000",
 		} {
 			tr := &transport{binding: u.Binding, command: func(ctx context.Context, verb string) (*exec.Cmd, error) {
 				if verb != "receive-pack" {
@@ -138,8 +140,18 @@ func TestOneExplicitCommandAndStatus(t *testing.T) {
 			}}
 			p := publication{update: u, pack: pack}
 			err := tr.writeRemote(t.Context(), &p)
-			if !p.attempted || (reply == ack) != (err == nil) || (err != nil && strings.Contains(err.Error(), privateText)) {
+			success := reply == ack || reply == ack+"0000"
+			if !p.attempted || success != (err == nil) || (err != nil && strings.Contains(err.Error(), privateText)) {
 				t.Fatal("wrong CAS status", err)
+			}
+		}
+		for _, mode := range []string{"error", "diagnostic"} {
+			tr := &transport{binding: u.Binding, command: func(ctx context.Context, _ string) (*exec.Cmd, error) {
+				return peer(ctx, ad, want, ack+"0000", mode), nil
+			}}
+			p := publication{update: u, pack: pack}
+			if err := tr.writeRemote(t.Context(), &p); !p.attempted || err == nil {
+				t.Fatal("accepted a failed SSH exchange after status", mode)
 			}
 		}
 	}

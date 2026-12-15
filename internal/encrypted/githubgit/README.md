@@ -102,7 +102,11 @@ check repository identity and keep protected evidence outside Git.
   unreachable objects. Recompute the proposed commit IDs using
   `outergit.CommitID`. Send the inspected pack with one explicit
   old-ID/new-ID/ref command, using all zeros only for creation. Require
-  exact unpack and ref success. This assumes a server that enforces the
+  exact unpack and ref success. After the required status flush, accept
+  EOF or one additional GitHub flush followed by EOF. This exception
+  applies only to successful updates. Empty probes, reads and failed
+  updates retain their original framing. The client still requires
+  independent readback. This assumes a server that enforces the
   old ID atomically. The CAS covers only the named ref.
 - Per call the deadline is 60 seconds or the caller's shorter deadline.
   Limits are 8 KiB per control packet, 97.5 MiB per pack, 4,096 objects,
