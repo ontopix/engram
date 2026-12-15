@@ -13,7 +13,6 @@ import (
 
 	"github.com/ontopix/engram/internal/advisorylock"
 	"github.com/ontopix/engram/internal/encrypted/bundle"
-	"github.com/ontopix/engram/internal/encrypted/checkout"
 	"github.com/ontopix/engram/internal/encrypted/checkout/host"
 	"github.com/ontopix/engram/internal/encrypted/evidence"
 	"github.com/ontopix/engram/internal/encrypted/offlinepull"
@@ -97,43 +96,6 @@ func (s *session) accepted(ctx context.Context, initial bool) (gitraw.OID, error
 		return gitraw.OID{}, ErrConflict
 	}
 	return *repo.Head, nil
-}
-
-func (s *session) install(ctx context.Context, v *bundle.Verified) (Result, error) {
-	s.state.Root = s.req.To
-	s.state.Branch = "refs/heads/main"
-	prepared, err := checkout.Stage(ctx, v, v.Range(), s.state.Root, s.state.Branch)
-	if err != nil {
-		return Result{}, ErrConflict
-	}
-	receipt := prepared.Receipt()
-	s.state.Install = &receipt
-	if s.save() != nil {
-		_ = prepared.Abort(ctx)
-		return Result{}, ErrPending
-	}
-	if err = prepared.Install(ctx); err != nil {
-		return Result{}, ErrPending
-	}
-	return s.finishInstall(ctx, v, s.req.Name, s.req.Email)
-}
-
-func (s *session) finishInstall(ctx context.Context, v *bundle.Verified, name, email string) (Result, error) {
-	st := &s.state
-	if st.Install == nil || checkout.VerifyInstalled(ctx, st.Root, st.Branch, v.Range(), *st.Install) != nil {
-		return Result{}, ErrPending
-	}
-	if name != "" && pullflow.PrepareEncryptedWriter(ctx, st.Root, name, email) != nil {
-		return Result{}, ErrPending
-	}
-	if s.mark(ctx) != nil {
-		return Result{}, ErrPending
-	}
-	st.Install = nil
-	if err := s.save(); err != nil {
-		return Result{}, err
-	}
-	return s.status("cloned"), nil
 }
 
 func (s *session) integrate(ctx context.Context, p publication, v *bundle.Verified) error {
