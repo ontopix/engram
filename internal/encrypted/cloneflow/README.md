@@ -1,7 +1,7 @@
 # Encrypted clone, publication and shared read experiments
 
 This is the macOS ARM64 laboratory for the [E4 encrypted clone and
-subsequent E5 through E7 experiments](../../../docs/proposals/encrypted-transport-implementation-plan.md#e4--prove-a-complete-encrypted-clone).
+subsequent E5 through E8 experiments](../../../docs/proposals/encrypted-transport-implementation-plan.md#e4--prove-a-complete-encrypted-clone).
 Only the opt-in build includes this package. The test harness provides
 the local authorities, private peers, source and installation controller. All keys
 and repositories are generated for one run. There is no CLI or network
@@ -21,7 +21,7 @@ export ENGRAM_TEST_NATIVE_CROSS=1
 export ENGRAM_TEST_AGE_DIR="${verified_dir:?verified age directory required}"
 export ENGRAM_ED25519_LAB_HELPER="${helper:?reviewed checker required}"
 export ENGRAM_ED25519_LAB_SHA256="${approved_sha256:?independent pin required}"
-go test -p 1 -timeout 90m -count=1 -tags=ed25519lab -race -v ./internal/encrypted/cloneflow
+go test -p 1 -timeout 3h -count=1 -tags=ed25519lab -race -v ./internal/encrypted/cloneflow
 go test -p 1 -count=1 -tags=ed25519lab -race ./internal/encrypted/bindinggate ./internal/encrypted/decisionhold ./internal/encrypted/sharedview
 go vet -tags=ed25519lab ./internal/encrypted/...
 ```
@@ -46,6 +46,13 @@ For a focused run of the multi-writer and restore scenarios, use
 `-run '^(TestMembershipWriterRoles|TestRevocationRace|TestWriterReplayRace|TestRestore.*AtUnchangedTip)$'`.
 Each test has its own disposable store. The writer lifecycle spans seven
 policy changes and can take several minutes.
+
+The [local E8 runner](../../../tools/shared-pilot/encrypted.md) selects
+the migration, shared pilot, root replacement and budget cases separately.
+It checks for missing or skipped tests and prints a redacted result.
+For private diagnostics, substitute the desired exact test name from the
+table below in the focused command. Run the [budget sample](../../../tools/bench/encrypted.md)
+separately when collecting timings.
 
 ## What crosses each boundary
 
@@ -299,6 +306,11 @@ does not provide an external witness service or a reinstatement procedure.
 
 | Test | Scope |
 | --- | --- |
+| `TestE8CutoverPlaintext` | Restore an offline backup, reject partial evidence and transfer authority once. Both inner and outer Git format combinations are exercised. |
+| `TestPilotSharedHistory` | Race two writers, reconcile the loser, publish the replayed suffix, catch up and compare three full clones. Refuse an unenrolled fourth identity. |
+| `TestPilotDivergentViews` | Independently audit signed siblings. Persist a conflict during a service outage. Reopen the journal and refuse automatic use even after reconnection. |
+| `TestBudgetEncryptedTransport` | Measure two epochs, membership changes and one-note updates. Check bounded import failure, cancellation and absence of historical payloads in control transfers. |
+| `TestReplacementExpiredRoot` | Reissue original ranges under a restricted mandate. Require separate initial and final receipts for one or three ranges. Reopen after rejected key delivery with the recipient inventory and exposure intact. |
 | `TestMembershipWriterRoles` | Reopen the original history in epoch three and exercise writer permissions, historical exclusions and equal-tip checks. |
 | `TestRevocationRace` | Compare authorization-first and data-first outcomes and probe the captured and rotated ciphertexts. |
 | `TestWriterReplayRace` | Replay disjoint changes, resolve a retained conflict or abort and restore both original local commits. |
@@ -341,5 +353,7 @@ The [native lab signature profile](../labsign/) is narrower than draft.2.
 The experiment inherits the provider and bundle limits, including a 64 MiB
 data ceiling and a 96 MiB outer history budget. It does not qualify other
 platforms, external endpoints, long-lived key management or real data.
-End-to-end disaster recovery, general synchronization with retries and migration
-remain separate work in the [implementation plan](../../../docs/proposals/encrypted-transport-implementation-plan.md).
+The migration fixtures use synthetic operator authority and a protected
+slot simulated in memory. Multi-machine recovery, large-history migration
+and service-level measurements remain open in the
+[implementation plan](../../../docs/proposals/encrypted-transport-implementation-plan.md).

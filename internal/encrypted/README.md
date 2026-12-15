@@ -31,6 +31,7 @@ exposures and restrictions have been accounted for.
 | What survives a failed change of access? | [Policy preparation](policychange/), [administrative journal](adminjournal/), [private evidence](evidence/README.md) and [receipt recovery](receipts/). |
 | What happens after a lost reply? | [Increment preparation](datapublish/), [data journal](datajournal/), [disk storage](journalstore/README.md) and [local integration](offlinepull/). |
 | What limits the actions of each environment? | [Checkout permissions](bindinggate/), [decision holds](decisionhold/) and [private reads and exports](sharedview/). |
+| How are migrations and concurrent writers exercised? | [Local pilot and migration rehearsals](../../tools/shared-pilot/encrypted.md) and [bounded measurements](../../tools/bench/encrypted.md). |
 
 ## Scope of the evidence
 
