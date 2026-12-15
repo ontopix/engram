@@ -89,7 +89,7 @@ func (t *transport) Advertise(ctx context.Context, b outergit.Binding) (outergit
 	if b != t.binding {
 		return outergit.Advertisement{}, outergit.ErrChanged
 	}
-	tip, _, err := t.readRemote(ctx, "")
+	tip, _, err := t.readRemote(ctx, readRequest{})
 	if err != nil {
 		return outergit.Advertisement{}, err
 	}
@@ -158,14 +158,47 @@ func (t *transport) Objects(ctx context.Context, b outergit.Binding, tip string)
 }
 
 func (t *transport) download(ctx context.Context, tip string) (*batch, error) {
-	_, pack, err := t.readRemote(ctx, tip)
+	_, pack, err := t.readRemote(ctx, readRequest{want: tip})
 	if err != nil {
 		return nil, err
 	}
 	return decode(ctx, pack, tip)
 }
 
+// FetchScoped returns only the self-contained pack suffix. The outer
+// client checks its closure against the pinned base before use.
+func (t *transport) FetchScoped(ctx context.Context, b outergit.Binding, base *outergit.ScopedBase) (string, io.ReadCloser, error) {
+	if b != t.binding || base != nil && !base.BoundTo(b) {
+		return "", nil, outergit.ErrChanged
+	}
+	call, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	tip, pack, err := t.readRemote(call, readRequest{scoped: true, have: base.Tip()})
+	if err != nil {
+		return "", nil, err
+	}
+	if tip == base.Tip() {
+		return tip, nil, nil
+	}
+	data, err := decode(call, pack, "")
+	if err != nil {
+		return "", nil, err
+	}
+	return tip, &stream{ctx: ctx, r: bytes.NewReader(data.frames)}, nil
+}
+
 func (t *transport) CompareAndSwap(ctx context.Context, u outergit.Update, input io.Reader) (outergit.LocalResult, error) {
+	return t.compare(ctx, u, input, nil)
+}
+
+func (t *transport) CompareScoped(ctx context.Context, u outergit.Update, input io.Reader, prior *outergit.ScopedBase) (outergit.LocalResult, error) {
+	if !prior.BoundTo(t.binding) || prior.Tip() != u.Expected || u.Kind != outergit.Data || u.Intermediate != "" {
+		return outergit.LocalResult{Closed: true}, outergit.ErrInvalid
+	}
+	return t.compare(ctx, u, input, prior)
+}
+
+func (t *transport) compare(ctx context.Context, u outergit.Update, input io.Reader, prior *outergit.ScopedBase) (outergit.LocalResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	result := outergit.LocalResult{Closed: true}
@@ -197,7 +230,13 @@ func (t *transport) CompareAndSwap(ctx context.Context, u outergit.Update, input
 		return result, err
 	}
 	base := &batch{}
-	if u.Expected != "" {
+	if prior != nil {
+		frames, n := prior.Frames()
+		base = &batch{frames: frames, objects: make(map[string]object, n)}
+		if err := base.inspect(ctx, n); err != nil {
+			return result, err
+		}
+	} else if u.Expected != "" {
 		base, err = t.download(ctx, u.Expected)
 		if err != nil {
 			return result, err

@@ -241,7 +241,14 @@ func (s objectSet) ancestry(ctx context.Context, format gitraw.ObjectFormat, tip
 }
 
 func (s objectSet) entries(ctx context.Context, path []link, step Step) ([]Entry, error) {
-	seen := make(map[string]bool)
+	return s.entriesAfter(ctx, path, step, nil)
+}
+
+func (s objectSet) entriesAfter(ctx context.Context, path []link, step Step, prior objectSet) ([]Entry, error) {
+	seen := make(map[string]bool, len(prior))
+	for id := range prior {
+		seen[id] = true
+	}
 	line := make([]Entry, 0, len(path))
 	remaining := maxBytes
 	for _, l := range path {

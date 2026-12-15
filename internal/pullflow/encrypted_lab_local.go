@@ -209,6 +209,7 @@ func (l EncryptedLab) applyLab(ctx context.Context, store *managedread.Store, ac
 	r := store.Repository()
 	label := fmt.Sprintf("offline-lab:%x", binding)
 	p := New(managedwrite.New(hookexec.New(labTrust{l.Registry})))
+	p.LookPath = func(string) (string, error) { return localrepo.Git, nil }
 	p.run = encryptedCommand
 	ready := func() error { return labReady(ctx, store, original, label, raw.Tip.String(), replay) }
 	if err = ready(); err != nil {

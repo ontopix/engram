@@ -5,15 +5,19 @@ package controller
 import (
 	"bytes"
 	"context"
+	"errors"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/ontopix/engram/internal/encrypted/bundle"
 	"github.com/ontopix/engram/internal/encrypted/checkout"
 	"github.com/ontopix/engram/internal/encrypted/outergit"
 	"github.com/ontopix/engram/internal/gitraw"
+	"github.com/ontopix/engram/internal/pubkeys"
 )
 
 func hasRoot(h history, k signer) bool { return len(h) > 0 && slices.Contains(h.last().Roots, k) }
@@ -59,15 +63,71 @@ func (s *session) run(ctx context.Context) (Result, error) {
 	if s.state.Pin == "" || s.state.Root == "" {
 		return Result{}, ErrConflict
 	}
-	if _, err := s.accepted(ctx, false); err != nil {
-		return Result{}, err
+	var expected gitraw.OID
+	for retry := 0; ; retry++ {
+		before, err := s.accepted(ctx, false)
+		if err != nil {
+			return Result{}, err
+		}
+		if expected.Valid() && expected != before {
+			return Result{}, ErrConflict
+		}
+		s.retryTip = before
+		result, err := s.exchange(ctx, before, retry > 0)
+		if !s.canRetry(err, retry) {
+			return result, err
+		}
+		expected = s.retryTip
+		// No lease is held during backoff. A new attempt starts with a
+		// fresh authenticated observation and the same clean local head.
+		if err = backoff(ctx, retry); err != nil {
+			return Result{}, err
+		}
 	}
+}
+
+func (s *session) canRetry(err error, retry int) bool {
+	return s.req.Action == "encrypted.sync" && retry < 2 && errors.Is(err, outergit.ErrMoved) &&
+		s.state.Pending == nil && s.state.Install == nil && s.state.Replay == nil && s.retryTip.Valid()
+}
+
+func sameKeys(a, b *image) bool {
+	for path, data := range a.files {
+		if pubkeys.IsKeyPath(path) && !bytes.Equal(data, b.files[path]) {
+			return false
+		}
+	}
+	for path := range b.files {
+		if pubkeys.IsKeyPath(path) && a.files[path] == nil {
+			return false
+		}
+	}
+	return true
+}
+
+func backoff(ctx context.Context, retry int) error {
+	window := time.Second << retry
+	timer := time.NewTimer(window/4 + rand.N(window))
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func (s *session) exchange(ctx context.Context, before gitraw.OID, retrying bool) (Result, error) {
+	req := s.req
 	if err := s.connect(ctx, false); err != nil {
 		return Result{}, err
 	}
 	h, err := s.observe(ctx, s.state.Pin)
 	if err != nil {
 		return Result{}, err
+	}
+	if retrying && h.last().id == s.state.Pin {
+		return Result{}, ErrConflict
 	}
 	if err = s.pin(h.last()); err != nil {
 		return Result{}, err
@@ -78,9 +138,12 @@ func (s *session) run(ctx context.Context) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	if retrying && s.baseline != nil && !sameKeys(s.baseline, view) {
+		return Result{}, ErrConflict
+	}
 	s.previous, s.baseline = received, view
 	if req.Action != "encrypted.push" {
-		if err = s.integrate(ctx, h.last(), received); err != nil {
+		if err = s.integrateTip(ctx, h.last(), received, before); err != nil {
 			return Result{}, err
 		}
 		if !s.reusedTip {
@@ -91,6 +154,11 @@ func (s *session) run(ctx context.Context) (Result, error) {
 		}
 		if req.Action == "encrypted.pull" {
 			return s.status("integrated"), nil
+		}
+		// The integration gate already checked the exact index, checkout,
+		// authority, presentation and installed closure under the lease.
+		if s.integrated == received.Range().Tip {
+			return s.status("up-to-date"), nil
 		}
 	}
 	return s.publish(ctx, h, received, rs)
@@ -164,6 +232,9 @@ func (s *session) publish(ctx context.Context, h history, received *bundle.Verif
 	if err != nil {
 		return Result{}, err
 	}
+	if s.req.Action == "encrypted.sync" && tip != s.integrated {
+		return Result{}, ErrConflict
+	}
 	if initial {
 		s.state.OuterSHA256 = filepath.IsAbs(s.state.Remote) && tip.Format() == gitraw.SHA256
 	}
@@ -186,6 +257,15 @@ func (s *session) publish(ctx context.Context, h history, received *bundle.Verif
 				}
 			}
 			return s.status("up-to-date"), nil
+		}
+	}
+	if !initial {
+		if s.base == nil || s.base.Tip() != h.last().id {
+			return Result{}, ErrTrust
+		}
+		s.retryTip = tip
+		if err = s.client.CheckScoped(ctx, s.base); err != nil {
+			return Result{}, err
 		}
 	}
 	var v *bundle.Verified
@@ -237,21 +317,24 @@ func (s *session) publish(ctx context.Context, h history, received *bundle.Verif
 		s.state.Pending = &flight{r.Parent, id, digest, tip.String()}
 		return s.save()
 	}
-	var proof outergit.Evidence
-	if initial {
-		proof, err = s.client.Create(ctx, e, prepare)
-	} else {
-		proof, err = s.client.Advance(ctx, r.Parent, prepare, e)
+	var observed history
+	client := s.client
+	client.Verify = func(call context.Context, b outergit.Binding, entries []outergit.Entry) error {
+		var e error
+		observed, e = s.verifyIncoming(call, b, entries)
+		return e
 	}
+	proof, next, err := client.PublishScoped(ctx, s.base, e, prepare)
 	if s.state.Pending != nil && (err != nil || !proof.ExactReadback) {
 		return Result{}, ErrPending
 	}
 	if err != nil {
 		return Result{}, err
 	}
-	if s.state.Pending == nil || proof.Tip != id {
-		return Result{}, ErrTrust
+	if s.state.Pending == nil || proof.Tip != id || next.Tip() != id || observed.last().digest != digest {
+		return Result{}, ErrPending
 	}
+	s.base, s.line = next, observed
 	s.state.Pin = id
 	s.state.Digest = digest
 	s.candidate.Outer, s.candidate.Digest = id, digest

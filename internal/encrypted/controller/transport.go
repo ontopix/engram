@@ -46,27 +46,35 @@ func (s *session) connect(ctx context.Context, create bool) error {
 		return err
 	}
 	s.client = outergit.Client{Binding: b, Transport: tr, Verify: func(c context.Context, b outergit.Binding, line []outergit.Entry) error {
-		_, err := s.verify(c, b, line)
+		_, err := s.verifyIncoming(c, b, line)
 		return err
 	}}
 	return nil
 }
 
-// Capture only verified, detached values. Observe can still reject the
-// final ref recheck, in which case every temporary result is discarded.
+func (s *session) verifyIncoming(ctx context.Context, b outergit.Binding, entries []outergit.Entry) (history, error) {
+	if s.base != nil && (!s.base.BoundTo(b) || !s.base.Matches(entries) || len(s.base.Entries()) != len(s.line)) {
+		return nil, ErrTrust
+	}
+	h, err := s.verifyAfter(ctx, b, entries, s.line, false)
+	s.verifyErr = err
+	return h, err
+}
+
 func (s *session) observe(ctx context.Context, floor string) (history, error) {
-	var h history
+	s.restoreOuter(ctx)
+	h := s.line
 	client := s.client
 	client.Verify = func(c context.Context, b outergit.Binding, line []outergit.Entry) error {
 		var err error
-		h, err = s.verify(c, b, line)
+		h, err = s.verifyIncoming(c, b, line)
 		return err
 	}
-	id, err := client.Observe(ctx, floor)
+	base, err := client.ObserveScoped(ctx, floor, s.base)
 	if err != nil {
 		return nil, err
 	}
-	if len(h) == 0 || id != h.last().id {
+	if len(h) == 0 || base.Tip() != h.last().id {
 		return nil, ErrTrust
 	}
 	if s.state.Pin != "" {
@@ -75,6 +83,7 @@ func (s *session) observe(ctx context.Context, floor string) (history, error) {
 			return nil, ErrTrust
 		}
 	}
+	s.base, s.line = base, h
 	return h, nil
 }
 

@@ -304,3 +304,46 @@ func (s store) stage(ctx context.Context, lock *os.File, base catalog, u outergi
 	}
 	return nil
 }
+
+// FetchScoped reads the tip and its missing closure under the same lock.
+// The controller has already authenticated the base outside this store.
+func (s store) FetchScoped(ctx context.Context, b outergit.Binding, base *outergit.ScopedBase) (string, io.ReadCloser, error) {
+	if base != nil && !base.BoundTo(b) {
+		return "", nil, outergit.ErrChanged
+	}
+	call, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	var tip string
+	var out *batch
+	err := s.access(call, b, func(lock *os.File, state catalog) error {
+		tip = state.tip
+		if tip == "" {
+			return outergit.ErrChanged
+		}
+		if base != nil {
+			for _, e := range base.Entries() {
+				if state.files[e.ID] == nil {
+					return outergit.ErrChanged
+				}
+			}
+		}
+		if tip != base.Tip() {
+			if base.Has(tip) {
+				return outergit.ErrChanged
+			}
+			var err error
+			out, err = state.after(call, s.repo(), b.Format, base)
+			if err != nil {
+				return err
+			}
+		}
+		return s.recheck(call, lock, tip, nil)
+	})
+	if err != nil {
+		return "", nil, err
+	}
+	if out == nil {
+		return tip, nil, nil
+	}
+	return tip, &stream{ctx: ctx, r: bytes.NewReader(out.Bytes())}, nil
+}

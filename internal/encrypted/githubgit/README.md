@@ -88,16 +88,24 @@ check repository identity and keep protected evidence outside Git.
   EOF, a failed process or a flush alone never suffice. Observing an
   existing branch or consuming the creation attempt disables creation on
   that handle. Git cannot independently establish absence of hidden state.
-- Request only the exact advertised tip, with no haves, thin bases, tags
-  or shallow state. Bound compressed bytes, inflated entries and declared
+- Request only the exact advertised tip. Full reads send no `have`.
+  Scoped incremental reads send one authenticated commit as `have`
+  and require an exact `ACK` for it. If the advertised tip is unchanged,
+  finish the session without requesting a pack. Neither mode allows thin
+  bases, tags or shallow state. Bound compressed bytes, inflated entries and declared
   delta results before invoking Git. Each pack gets a new private bare
   quarantine with an explicit environment, empty templates, disabled
   hooks and protocols, and no alternates, inherited config or tracing.
   Git verifies the pack checksum and resolves internal deltas. Check
-  every object against the raw reachable graph before returning batch
-  frames. All subprocesses and temporary repositories close before use
+  the complete graph on a full read. On a scoped read the outer client
+  joins the returned frames to the sealed prefix and checks exact closure,
+  direct ancestry and the absence of duplicates before accepting the tip. All subprocesses and temporary repositories close before use
   of the returned in-memory stream.
-- On publication independently download the exact parent closure. Reject
+- Scoped publication reuses the authenticated parent closure of the
+  current observation. The generic publication path downloads the
+  exact parent closure independently. Both recheck the parent before
+  dispatch. Readback starts at the old parent so the service must
+  supply the actual candidate bytes. Reject
   deltas in the outgoing pack, repeated old objects, omissions and
   unreachable objects. Recompute the proposed commit IDs using
   `outergit.CommitID`. Send the inspected pack with one explicit

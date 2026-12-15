@@ -15,10 +15,11 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/ontopix/engram/internal/encrypted/checkout/host"
 	"github.com/ontopix/engram/internal/syncstate"
 )
 
-const Git = "/usr/bin/git"
+const Git = host.Git
 
 // PrivateDirectory requires a canonical host-owned local directory.
 func PrivateDirectory(path string) bool {
@@ -38,7 +39,7 @@ func regular(info os.FileInfo) bool {
 // Inspect returns the exact local config or nil. No repository discovery
 // before excluding includes, drivers, remotes, borrowed stores and overlays.
 func Inspect(ctx context.Context, root string) []byte {
-	if path, err := exec.LookPath("git"); err != nil || path != Git || !PrivateDirectory(root) {
+	if !host.TrustedGit() || !PrivateDirectory(root) {
 		return nil
 	}
 	dir := filepath.Join(root, ".git")

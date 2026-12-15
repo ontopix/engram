@@ -124,11 +124,19 @@ func snapshotAt(ctx context.Context, repository *gitraw.Repository, id string) (
 	if err != nil {
 		return nil, err
 	}
-	source, _, err := repository.SnapshotSource(ctx, oid)
+	var result *checker.Snapshot
+	err = repository.WithBatch(ctx, func(reader gitraw.Reader) error {
+		source, _, err := gitraw.SnapshotSource(ctx, reader, oid)
+		if err != nil {
+			return err
+		}
+		result, err = checker.CheckSource(source)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	return checker.CheckSource(source)
+	return result, nil
 }
 
 func (p *Puller) auditIncomingAttributes(ctx context.Context, git string, repository *gitraw.Repository, audit *lineageAudit) error {
@@ -221,25 +229,28 @@ func modesAt(ctx context.Context, repository *gitraw.Repository, id string) (map
 	if err != nil {
 		return nil, err
 	}
-	object, err := repository.ReadObject(ctx, oid)
-	if err != nil {
-		return nil, err
-	}
-	if object.Type != gitraw.TypeCommit {
-		return nil, fmt.Errorf("%s is not a commit", id)
-	}
-	commit, err := gitraw.ParseCommit(repository.Format, object.Data)
-	if err != nil {
-		return nil, err
-	}
 	result := make(map[string]gitraw.TreeMode)
-	if err := walkModes(ctx, repository, commit.Tree, "", result); err != nil {
+	err = repository.WithBatch(ctx, func(reader gitraw.Reader) error {
+		object, err := reader.ReadObject(ctx, oid)
+		if err != nil {
+			return err
+		}
+		if object.Type != gitraw.TypeCommit {
+			return fmt.Errorf("%s is not a commit", id)
+		}
+		commit, err := gitraw.ParseCommit(repository.Format, object.Data)
+		if err != nil {
+			return err
+		}
+		return walkModes(ctx, reader, commit.Tree, "", result)
+	})
+	if err != nil {
 		return nil, err
 	}
 	return result, nil
 }
 
-func walkModes(ctx context.Context, repository *gitraw.Repository, treeID gitraw.OID, prefix string, result map[string]gitraw.TreeMode) error {
+func walkModes(ctx context.Context, repository gitraw.Reader, treeID gitraw.OID, prefix string, result map[string]gitraw.TreeMode) error {
 	object, err := repository.ReadObject(ctx, treeID)
 	if err != nil {
 		return err
@@ -247,7 +258,7 @@ func walkModes(ctx context.Context, repository *gitraw.Repository, treeID gitraw
 	if object.Type != gitraw.TypeTree {
 		return fmt.Errorf("tree target has type %s", object.Type)
 	}
-	entries, err := gitraw.ParseTree(repository.Format, object.Data)
+	entries, err := gitraw.ParseTree(treeID.Format(), object.Data)
 	if err != nil {
 		return err
 	}

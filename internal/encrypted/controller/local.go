@@ -102,22 +102,29 @@ func (s *session) accepted(ctx context.Context, initial bool) (gitraw.OID, error
 }
 
 func (s *session) integrate(ctx context.Context, p publication, v *bundle.Verified) error {
+	return s.integrateTip(ctx, p, v, gitraw.OID{})
+}
+
+func (s *session) integrateTip(ctx context.Context, p publication, v *bundle.Verified, original gitraw.OID) error {
 	if s.state.Replay != nil || s.state.Pending != nil || s.state.Install != nil {
 		return ErrPending
 	}
 	if v == nil || s.req.Continue || s.req.Abort {
 		return ErrConflict
 	}
-	original, err := s.accepted(ctx, false)
-	if err != nil {
-		return err
+	if !original.Valid() {
+		var err error
+		original, err = s.accepted(ctx, false)
+		if err != nil {
+			return err
+		}
 	}
 	binding := evidence.Binding{Channel: p.Channel, Root: s.state.Anchor.Pair, Destination: p.Destination, Ref: p.Ref,
 		Outer: string(s.binding().Format), Inner: string(v.Range().Format())}
 	cp := evidence.Checkpoint{Binding: binding, Sequence: int64(p.Number), Revision: int64(p.Number), Epoch: int64(p.Number),
 		Record: p.digest, Policy: p.binding().Policy, Commit: p.id, Tip: v.Range().Tip.String()}
 	t := offlinepull.Target{Scoped: true, Root: s.state.Root, Branch: s.state.Branch, Original: original, Checkpoint: cp, OperationID: v.OperationID(), Span: v.Range()}
-	_, err = s.applyReplay(ctx, offlinepull.Integrate, t, v, [32]byte{})
+	_, err := s.applyReplay(ctx, offlinepull.Integrate, t, v, [32]byte{})
 	return err
 }
 
@@ -225,7 +232,9 @@ func (s *session) finishReplay(action offlinepull.Action, t offlinepull.Target, 
 	if out.Replay != [32]byte{} || out.Inventory != [32]byte{} {
 		return "", ErrConflict
 	}
-	if action != offlinepull.Integrate {
+	if action == offlinepull.Integrate {
+		s.integrated = out.Head
+	} else {
 		previous := s.state.Replay
 		s.state.Replay = nil
 		if s.save() != nil {

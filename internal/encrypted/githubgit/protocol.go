@@ -168,7 +168,14 @@ func (t *transport) discover(r io.Reader, writing bool) (listing, error) {
 	return a, nil
 }
 
-func (t *transport) readRemote(ctx context.Context, want string) (string, []byte, error) {
+// A scoped request selects the advertised tip on this same connection.
+// Only an authenticated local prefix may supply a have.
+type readRequest struct {
+	want, have string
+	scoped     bool
+}
+
+func (t *transport) readRemote(ctx context.Context, req readRequest) (string, []byte, error) {
 	var tip string
 	var pack []byte
 	err := t.exchange(ctx, "upload-pack", false, func(r io.Reader, w io.Writer) error {
@@ -177,24 +184,34 @@ func (t *transport) readRemote(ctx context.Context, want string) (string, []byte
 			return err
 		}
 		tip = a.tip
-		if want == "" {
+		if req.scoped && tip == "" {
+			return outergit.ErrChanged
+		}
+		if (!req.scoped && req.want == "") || (req.scoped && req.have == tip) {
 			if _, err := io.WriteString(w, "0000"); err != nil {
 				return outergit.ErrUnavailable
 			}
 			return nil
 		}
-		if tip != want {
+		if !req.scoped && tip != req.want {
 			return outergit.ErrChanged
 		}
 		if !a.caps["no-progress"] || !a.caps["ofs-delta"] {
 			return outergit.ErrUnavailable
 		}
-		// No haves, thin bases, tags, shallow boundaries or sidebands.
-		request := pkt("want "+tip+" no-progress ofs-delta") + "0000" + pkt("done")
+		// No thin pack, sidebands, tags or shallow boundaries. An incremental
+		// request needs an exact acknowledgment of the retained commit.
+		request := pkt("want "+tip+" no-progress ofs-delta") + "0000"
+		ackWant := "NAK"
+		if req.have != "" {
+			request += pkt("have " + req.have)
+			ackWant = "ACK " + req.have
+		}
+		request += pkt("done")
 		if _, err := io.WriteString(w, request); err != nil {
 			return outergit.ErrUnavailable
 		}
-		if ack, err := packet(r); err != nil || ack != "NAK" {
+		if ack, err := packet(r); err != nil || ack != ackWant {
 			return outergit.ErrInvalid
 		}
 		pack, err = io.ReadAll(io.LimitReader(r, maxPack+1))

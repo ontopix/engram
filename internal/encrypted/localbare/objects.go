@@ -221,6 +221,10 @@ func (b *batch) appendFile(ctx context.Context, dir, id string, info os.FileInfo
 // ref operation can leave loose objects behind. They are charged to the
 // physical budget but are not part of this response or a later candidate.
 func (c catalog) closure(ctx context.Context, dir string, format gitraw.ObjectFormat) (*batch, error) {
+	return c.after(ctx, dir, format, nil)
+}
+
+func (c catalog) after(ctx context.Context, dir string, format gitraw.ObjectFormat, base *outergit.ScopedBase) (*batch, error) {
 	out := &batch{seen: make(map[string]bool)}
 	if c.tip == "" {
 		return out, nil
@@ -229,7 +233,7 @@ func (c catalog) closure(ctx context.Context, dir string, format gitraw.ObjectFo
 	queued := map[string]bool{c.tip: true}
 	add := func(oid gitraw.OID) {
 		id := oid.String()
-		if !queued[id] {
+		if !queued[id] && !base.Has(id) {
 			queue = append(queue, id)
 			queued[id] = true
 		}

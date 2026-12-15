@@ -15,6 +15,7 @@ import (
 	"github.com/ontopix/engram/internal/encrypted/ageprovider"
 	"github.com/ontopix/engram/internal/encrypted/bundle"
 	"github.com/ontopix/engram/internal/encrypted/outergit"
+	"github.com/ontopix/engram/internal/encrypted/wire"
 	"github.com/ontopix/engram/internal/gitraw"
 	"github.com/ontopix/engram/internal/pubkeys"
 	"github.com/ontopix/engram/internal/snapshot"
@@ -119,11 +120,19 @@ func members(keys []pubkeys.Key) []string {
 
 func (s *session) wrap(ctx context.Context, r *ring, keys []pubkeys.Key) ([]byte, error) {
 	recipients := make([]string, len(keys))
+	points := make([][32]byte, len(keys))
 	for i, k := range keys {
-		if s.profile.ValidatePublic(ctx, k.Signing) != nil {
+		if len(k.Signing) != 32 {
 			return nil, ErrTrust
 		}
+		points[i] = [32]byte(k.Signing)
 		recipients[i] = k.Recipient
+	}
+	if err := s.profile.ValidatePoints(ctx, points); err != nil {
+		if err == wire.ErrCapability {
+			return nil, ErrCapability
+		}
+		return nil, ErrTrust
 	}
 	r.Members = members(keys)
 	plain, err := json.Marshal(r)

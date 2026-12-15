@@ -1678,6 +1678,13 @@ encrypted publication requires at least one key at the root.
 
 #### Publication and access
 
+An `encrypted sync` can restart up to twice, with staggered delays,
+when the advertised parent moves before handoff. Each restart requires
+a new observation, continued authority and the same clean local head.
+A pending handoff requires explicit `encrypted recover`. A retained
+content conflict requires local resolution. Neither condition triggers
+an automatic resend.
+
 For the first `push`, supply `--store`, `--remote`, `--ref`, and `--new-empty`
 together. The last flag attests that the operator independently verified a
 new, empty, dedicated destination. For a subsequent `push`, omit all four.

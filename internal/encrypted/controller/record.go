@@ -18,6 +18,7 @@ import (
 	"github.com/ontopix/engram/internal/encrypted/bundle"
 	"github.com/ontopix/engram/internal/encrypted/labsign"
 	"github.com/ontopix/engram/internal/encrypted/outergit"
+	"github.com/ontopix/engram/internal/encrypted/wire"
 	"github.com/ontopix/engram/internal/pubkeys"
 )
 
@@ -189,12 +190,24 @@ func identifier(x string, size int) bool {
 // compared to the independently supplied .pub pair, never just a key in
 // the incoming record. SHA-256 links complement the Git parent links.
 func (s *session) verify(ctx context.Context, b outergit.Binding, line []outergit.Entry) (history, error) {
-	if len(line) == 0 || b != s.binding() {
+	return s.verifyAfter(ctx, b, line, nil, false)
+}
+
+// A restored line has already been authenticated by the private cache.
+// Otherwise prior is the exact previously authenticated outer prefix.
+func (s *session) verifyAfter(ctx context.Context, b outergit.Binding, line []outergit.Entry, prior history, restored bool) (history, error) {
+	if len(line) == 0 || len(prior) > len(line) || b != s.binding() {
 		return nil, ErrTrust
 	}
-	out := make(history, 0, len(line))
+	out := slices.Clip(prior)
+	var controls []labsign.Control
+	var points [][32]byte
 	validated := map[[32]byte]bool{}
-	for i, e := range line {
+	for i := len(prior); i < len(line); i++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		e := line[i]
 		prev := out.last()
 		var r record
 		if !outergit.IsScoped(e.Envelope) || !canonical(e.Record[len(prefix):], &r) ||
@@ -210,16 +223,16 @@ func (s *session) verify(ctx context.Context, b outergit.Binding, line []outergi
 		} else if r.Channel != prev.Channel || !slices.Contains(prev.Roots, r.Author) {
 			return nil, ErrTrust
 		}
-		if s.profile.VerifyControl(ctx, r.Author.Key[:], e.Record, e.Signature) != nil {
-			return nil, ErrTrust
+		if !restored {
+			controls = append(controls, labsign.Control{Key: r.Author.Key, Body: e.Record, Signature: e.Signature})
 		}
 		seen := map[[32]byte]bool{}
 		for j, k := range r.Roots {
 			if !identifier(k.Pair, 64) || j > 0 && r.Roots[j-1].Pair >= k.Pair || seen[k.Key] {
 				return nil, ErrTrust
 			}
-			if !validated[k.Key] && s.profile.ValidatePublic(ctx, k.Key[:]) != nil {
-				return nil, ErrTrust
+			if !restored && !validated[k.Key] {
+				points = append(points, k.Key)
 			}
 			validated[k.Key] = true
 			seen[k.Key] = true
@@ -240,6 +253,14 @@ func (s *session) verify(ctx context.Context, b outergit.Binding, line []outergi
 		}
 		digest := hash(append(bytes.Clone(e.Record), e.Signature...))
 		out = append(out, publication{r, boxes, e.ID, digest})
+	}
+	if len(controls) > 0 {
+		if err := s.profile.VerifyControls(ctx, controls, points); err != nil {
+			if err == wire.ErrCapability {
+				return nil, ErrCapability
+			}
+			return nil, ErrTrust
+		}
 	}
 	return out, nil
 }

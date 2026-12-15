@@ -20,6 +20,7 @@ type point = [ed25519.PublicKeySize]byte
 type Profile struct {
 	root     point
 	provider func(context.Context) wire.PointValidator
+	batch    func(context.Context, []point) error
 }
 
 func newProfile(ctx context.Context, root ed25519.PublicKey, provider func(context.Context) wire.PointValidator) (Profile, error) {

@@ -55,9 +55,13 @@ func newStore(repository *gitraw.Repository) (*Store, error) {
 	if repository == nil {
 		return nil, &gitraw.Error{Kind: gitraw.FailureRepository, Op: "open-managed-store", Detail: "repository is unavailable"}
 	}
-	git, err := exec.LookPath("git")
-	if err != nil {
-		return nil, &gitraw.Error{Kind: gitraw.FailureCapability, Op: "locate-git", Err: err}
+	git := repository.Executable()
+	if git == "" {
+		var err error
+		git, err = exec.LookPath("git")
+		if err != nil {
+			return nil, &gitraw.Error{Kind: gitraw.FailureCapability, Op: "locate-git", Err: err}
+		}
 	}
 	return &Store{repository: repository, git: git}, nil
 }

@@ -25,6 +25,8 @@ const (
 	ErrInvalid     Failure = "invalid outer Git framing"
 	ErrLimit       Failure = "outer Git capacity exceeded"
 	ErrUnavailable Failure = "outer Git capability unavailable"
+	// ErrMoved is a stable, different advertised tip before transfer.
+	ErrMoved Failure = "outer reference advanced during operation"
 	ErrChanged     Failure = "outer destination or ancestry changed"
 	ErrUnverified  Failure = "outer verification failed"
 	ErrRestriction Failure = "outer restriction verification or persistence failed"
@@ -171,7 +173,7 @@ func (c Client) Create(ctx context.Context, a Envelope, prepare Prepare) (Eviden
 	if a.Kind != Authorize && !IsScoped(a) {
 		return Evidence{Dispatch: BeforeHandoff}, ErrInvalid
 	}
-	return c.publish(ctx, "", prepare, []Envelope{a})
+	return c.publish(ctx, "", prepare, []Envelope{a}, nil)
 }
 
 // Advance proposes one direct child or, only after A1, the P1/D1 pair.
@@ -182,14 +184,14 @@ func (c Client) Advance(ctx context.Context, expected string, prepare Prepare, n
 	if !validID(c.Format, expected) {
 		return Evidence{Dispatch: BeforeHandoff}, ErrInvalid
 	}
-	return c.publish(ctx, expected, prepare, next)
+	return c.publish(ctx, expected, prepare, next, nil)
 }
 
 // The synthetic experiment deliberately admits a smaller in-memory history
 // than the protocol maximum. No truncation, partial traversal or fallback.
 const operationTimeout = 2 * time.Minute
 
-func (c Client) publish(ctx context.Context, expected string, prepare Prepare, next []Envelope) (Evidence, error) {
+func (c Client) publish(ctx context.Context, expected string, prepare Prepare, next []Envelope, scoped *scopedUpdate) (Evidence, error) {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
 	evidence := Evidence{Dispatch: BeforeHandoff}
@@ -206,6 +208,8 @@ func (c Client) publish(ctx context.Context, expected string, prepare Prepare, n
 		if err := c.compare(ctx, ""); err != nil {
 			return evidence, err
 		}
+	} else if scoped != nil {
+		base = scoped.base.history
 	} else {
 		var err error
 		base, err = c.read(ctx, expected, true, nil)
@@ -239,11 +243,20 @@ func (c Client) publish(ctx context.Context, expected string, prepare Prepare, n
 		return evidence, err
 	}
 	evidence.Dispatch = TransferPossible
-	evidence.Local, err = c.Transport.CompareAndSwap(ctx, u, pack)
+	if t, ok := c.Transport.(scopedWriter); ok && scoped != nil && scoped.base != nil {
+		evidence.Local, err = t.CompareScoped(ctx, u, pack, scoped.base)
+	} else {
+		evidence.Local, err = c.Transport.CompareAndSwap(ctx, u, pack)
+	}
 	if err != nil || ctx.Err() != nil || !evidence.Local.Closed || !evidence.Local.CASAttempted {
 		return evidence, failureAfterDispatch(ctx)
 	}
-	if _, err := c.read(ctx, u.Tip, true, nil); err != nil {
+	if scoped != nil {
+		scoped.next, err = c.ObserveScoped(ctx, u.Tip, scoped.base)
+		if err != nil || scoped.next.Tip() != u.Tip || !sameEnvelope(scoped.next.line[len(scoped.next.line)-1].Envelope, next[0]) {
+			return evidence, failureAfterDispatch(ctx)
+		}
+	} else if _, err := c.read(ctx, u.Tip, true, nil); err != nil {
 		return evidence, failureAfterDispatch(ctx)
 	}
 	evidence.ExactReadback = true
@@ -315,6 +328,7 @@ func (c Client) compare(ctx context.Context, want string) error {
 		return err
 	}
 	if tip != want {
+		if tip!="" && want!=""{return errors.Join(ErrChanged,ErrMoved)}
 		return ErrChanged
 	}
 	return nil

@@ -18,12 +18,12 @@ first 32 bytes **R** of every 64-byte signature must pass the same pinned
 [`wire.SodiumLabValidator`](../../../tools/ed25519check/README.md).
 The helper uses libsodium 1.0.22 `crypto_core_ed25519_is_valid_point`.
 Both points must have canonical encodings, lie on the curve, belong to the
-main subgroup and have no small order. The helper receives one point per
-process. A missing provider, changed pin, timeout or indeterminate verdict
+main subgroup and have no small order. The scoped controller groups new point encodings for
+validation. Go still checks every new signature against its exact record. A missing provider, changed pin, timeout or indeterminate verdict
 blocks the operation. Only the test harness reads the external inputs.
 
-Each full audit shares one bounded set of successful point checks through
-`VerifyAdmin` and the resulting `VerifyWriters`. Repeated points still require
+A native profile shares a bounded set of successful point checks across
+the calls of one command. Create a fresh profile for each audit. Repeated points still require
 the current executable to pass its path, ownership, digest and native image
 checks. A fresh audit starts empty. No signature, roster, proof or decision is
 cached. Keep the audit context live through both passes.

@@ -141,7 +141,7 @@ func TestNativeScopedChain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := session{keys: a, age: age, profile: profile, state: checkpoint{Remote: "/synthetic", Ref: "refs/heads/main", Anchor: signing(public(a.Public))}}
+	s := session{keys: a, age: age, profile: profile, state: checkpoint{Remote: replayDir(t), Ref: "refs/heads/main", Anchor: signing(public(a.Public))}}
 	root := func(k *keyvault.Keys) *pubkeys.Tree {
 		tree, err := pubkeys.Build(map[string][]byte{".engram/pubkeys/main.pub": public(k.Public).Bytes()})
 		if err != nil {
@@ -200,6 +200,7 @@ func TestNativeScopedChain(t *testing.T) {
 	if err != nil || hasRoot(h, s.member()) {
 		t.Fatal("replacement", err)
 	}
+	t.Run("sealed outer prefix", func(t *testing.T) { testOuterCache(t, s, first, second, [32]byte(pin)) })
 	deny := func(candidate []outergit.Entry) {
 		if out, err := s.verify(ctx, s.binding(), candidate); err == nil || out != nil {
 			t.Fatal("invalid update admitted")

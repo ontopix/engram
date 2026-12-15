@@ -346,3 +346,49 @@ func TestScopedPublicationUnits(t *testing.T) {
 		t.Fatal("readback", err)
 	}
 }
+
+// Use Git's real smart services. The only replacement is the SSH process.
+func TestScopedIncrementalSessions(t *testing.T) {
+	ctx := t.Context()
+	r := fixture(t)
+	tr := r.transport(true)
+	var reads, writes int
+	tr.command = func(ctx context.Context, verb string) (*exec.Cmd, error) {
+		if verb == "upload-pack" {
+			reads++
+		} else {
+			writes++
+		}
+		return r.command(ctx, verb)
+	}
+	c := client(tr)
+	scoped := func(name string) outergit.Envelope { return envelope(outergit.Data, outergit.ScopedProfile+"\n"+name) }
+	_, base, err := c.PublishScoped(ctx, nil, scoped("genesis"), allow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads, writes = 0, 0
+	got, err := c.ObserveScoped(ctx, base.Tip(), base)
+	if err != nil || got != base || reads != 1 || writes != 0 {
+		t.Fatal("warm observation", reads, writes, err)
+	}
+	for i, name := range []string{"second", "third", "fourth"} {
+		ev, next, err := c.PublishScoped(ctx, base, scoped(name), allow)
+		if err != nil || !ev.ExactReadback || next.Tip() != ev.Tip || len(next.Entries()) != i+2 || reads != 4 || writes != 1 {
+			t.Fatal("increment", i, reads, writes, err)
+		}
+		if _, _, err = c.PublishScoped(ctx, base, scoped("stale"), func(context.Context, outergit.Update) error { t.Fatal("stale preparation"); return nil }); !errors.Is(err, outergit.ErrChanged) {
+			t.Fatal("stale parent", err)
+		}
+		reads, writes = 0, 0
+		fresh, err := c.ObserveScoped(ctx, base.Tip(), base)
+		if err != nil || fresh.Tip() != ev.Tip || reads != 2 || writes != 0 {
+			t.Fatal("read suffix", reads, writes, err)
+		}
+		base = next
+		reads = 0
+		if got, err = c.ObserveScoped(ctx, base.Tip(), base); err != nil || got != base || reads != 1 {
+			t.Fatal("warm reread", err)
+		}
+	}
+}

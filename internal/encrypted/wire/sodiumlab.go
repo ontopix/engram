@@ -7,6 +7,8 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/binary"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -30,26 +32,69 @@ const (
 // independently trusted executable SHA-256, never PATH or repository inputs.
 // No check or execution occurs until the returned validator is called.
 func SodiumLabValidator(ctx context.Context, helper string, pin [sha256.Size]byte, timeout time.Duration) PointValidator {
-	points := labPoints{accepted: make(map[publicKey]bool)}
-	return func(key publicKey) error {
-		if ctx == nil || ctx.Err() != nil || timeout <= 0 || timeout > 5*time.Second || pin == [sha256.Size]byte{} {
-			return ErrCapability
-		}
-		call, cancel := context.WithTimeout(ctx, timeout)
-		defer cancel()
-		// Never answer from the cache before checking the *current* provider.
-		image, err := pinnedLabImage(helper, pin)
-		if err != nil || call.Err() != nil {
-			return ErrCapability
-		}
-		err = points.check(key, func() error {
-			return runLabImage(call, filepath.Dir(helper), image, key)
+	return NewPointAudit(helper, pin, timeout).Validator(ctx)
+}
+
+// PointAudit shares positive point checks within one audit. A new validator
+// borrows the current call context, never a previous operation's deadline.
+type PointAudit struct {
+	helper  string
+	pin     [sha256.Size]byte
+	timeout time.Duration
+	points  labPoints
+}
+
+func NewPointAudit(helper string, pin [sha256.Size]byte, timeout time.Duration) *PointAudit {
+	return &PointAudit{helper, pin, timeout, labPoints{accepted: make(map[publicKey]bool)}}
+}
+
+func (a *PointAudit) Validator(ctx context.Context) PointValidator {
+	return func(key publicKey) error { return a.Validate(ctx, []publicKey{key}) }
+}
+
+// Validate primes the same bounded cache used by the single-point API.
+// No point is recorded until the complete batch has a clean positive reply.
+func (a *PointAudit) Validate(ctx context.Context, keys []publicKey) error {
+	if ctx == nil || ctx.Err() != nil || a.timeout <= 0 || a.timeout > 5*time.Second || a.pin == [sha256.Size]byte{} || len(keys) == 0 || len(keys) > maxLabPoints {
+		return ErrCapability
+	}
+	call, cancel := context.WithTimeout(ctx, a.timeout)
+	defer cancel()
+	image, err := pinnedLabImage(a.helper, a.pin)
+	if err != nil || call.Err() != nil {
+		return ErrCapability
+	}
+	if len(keys) == 1 {
+		return a.points.check(keys[0], func() error {
+			return runLabImage(call, filepath.Dir(a.helper), image, keys)
 		})
+	}
+	seen := make(map[publicKey]bool)
+	missing := make([]publicKey, 0, len(keys))
+	a.points.mu.Lock()
+	for _, key := range keys {
+		if !seen[key] && !a.points.accepted[key] {
+			seen[key] = true
+			missing = append(missing, key)
+		}
+	}
+	a.points.mu.Unlock()
+	if len(missing) > 0 {
+		if err := runLabImage(call, filepath.Dir(a.helper), image, missing); err != nil {
+			return err
+		}
 		if call.Err() != nil {
 			return ErrCapability
 		}
-		return err
+		a.points.mu.Lock()
+		for _, key := range missing {
+			if len(a.points.accepted) < maxLabPoints {
+				a.points.accepted[key] = true
+			}
+		}
+		a.points.mu.Unlock()
 	}
+	return nil
 }
 
 // Cache only successful point checks. Neither signatures nor authority are
@@ -80,7 +125,7 @@ func (p *labPoints) check(key publicKey, run func() error) error {
 
 // Never reopen the source path for execution. The managed directory also
 // provides private scratch space, independent of TMPDIR and the checkout.
-func runLabImage(ctx context.Context, parent string, image []byte, key publicKey) error {
+func runLabImage(ctx context.Context, parent string, image []byte, keys []publicKey) error {
 	dir, err := os.MkdirTemp(parent, ".engram-point-*")
 	if err != nil {
 		return ErrCapability
@@ -96,7 +141,25 @@ func runLabImage(ctx context.Context, parent string, image []byte, key publicKey
 	if f.Close() != nil || writeErr != nil || n != len(image) {
 		return ErrCapability
 	}
-	return runLabPoint(ctx, name, key)
+	if len(keys) == 1 {
+		return runLabPoint(ctx, name, keys[0])
+	}
+	input := binary.BigEndian.AppendUint16(nil, uint16(len(keys)))
+	for _, key := range keys {
+		input = append(input, key[:]...)
+	}
+	err = runLab(ctx, name, input, "--batch")
+	if err != errSingleOnly {
+		return err
+	}
+	// Older pinned helpers reject the option. Check every point against
+	// the same private image under the original batch deadline.
+	for _, key := range keys {
+		if err = runLabPoint(ctx, name, key); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Walk from the filesystem root. Reject symlinks, untrusted writable
@@ -167,12 +230,14 @@ func pinnedLabImage(path string, pin [sha256.Size]byte) ([]byte, error) {
 // labReply holds exactly one ASCII verdict on stdout. Any stderr, trailing
 // byte or malformed result breaks the protocol without retaining diagnostics.
 type labReply struct {
-	stderr bool
-	value  byte
+	stderr  bool
+	value   byte
+	invalid bool
 }
 
 func (w *labReply) Write(p []byte) (int, error) {
 	if w.stderr || w.value != 0 || len(p) != 1 || (p[0] != '0' && p[0] != '1') {
+		w.invalid = true
 		return 0, ErrCapability
 	}
 	w.value = p[0]
@@ -180,15 +245,30 @@ func (w *labReply) Write(p []byte) (int, error) {
 }
 
 func runLabPoint(ctx context.Context, path string, key [ed25519.PublicKeySize]byte) error {
-	var reply labReply
-	cmd := exec.CommandContext(ctx, path)
+	return runLab(ctx, path, key[:])
+}
+
+var errSingleOnly = errors.New("batch protocol unsupported")
+
+func runLab(ctx context.Context, path string, input []byte, args ...string) error {
+	var reply, diagnostic labReply
+	diagnostic.stderr = true
+	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Dir = "/"
 	cmd.Env = []string{}
-	cmd.Stdin = bytes.NewReader(key[:])
+	cmd.Stdin = bytes.NewReader(input)
 	cmd.Stdout = &reply
-	cmd.Stderr = &labReply{stderr: true}
+	cmd.Stderr = &diagnostic
 	cmd.WaitDelay = 100 * time.Millisecond
-	if err := cmd.Run(); err != nil || ctx.Err() != nil {
+	err := cmd.Run()
+	if ctx.Err() != nil || diagnostic.invalid || reply.invalid {
+		return ErrCapability
+	}
+	if err != nil {
+		var status *exec.ExitError
+		if len(args) > 0 && reply.value == 0 && errors.As(err, &status) && status.ExitCode() == 2 {
+			return errSingleOnly
+		}
 		return ErrCapability
 	}
 	switch reply.value {

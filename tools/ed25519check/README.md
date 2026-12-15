@@ -9,9 +9,17 @@ provider installs dependencies at runtime.
 
 ## What this checks
 
-The helper takes exactly 32 raw bytes of one Ed25519 point followed by EOF
-on stdin. The strict profile sends A and R separately. The helper accepts
-no arguments. A successful process returns a single ASCII
+With no arguments, the helper takes exactly one 32-byte Ed25519 point
+followed by EOF on stdin. With `--batch`, stdin starts with a two-byte
+big-endian count from 1 to 1,024, followed by that many 32-byte points
+and EOF. One ASCII verdict covers the whole request. Any invalid point
+rejects the whole batch. A helper pinned before the batch extension can
+reject the option with status 2 and empty output. In that case the
+adapter checks every point individually using the same verified private
+image and the same deadline. Rebuild and independently pin the new helper
+to use a single subprocess per batch.
+
+A successful process returns a single ASCII
 `1` for acceptance or `0` for rejection, without an LF. Invalid input exits
 with status 2. Initialization, version or output failures exit with status 3.
 The adapter treats bad process status, stderr, any other stdout, missing or
@@ -160,7 +168,7 @@ and bare repository markers are rejected. Keep detached Git storage, ACL
 grants and untrusted mounts away from this tree. The controller protects
 the path and pin from same-user interference.
 
-Supply a fresh validator per audit. Every call rechecks the managed path,
+Supply a fresh point audit per command or standalone audit. Every call rechecks the managed path,
 permissions, current SHA-256 and native format. Up to 1,024 successful
 point verdicts are retained per validator. A repeat can skip starting a
 child after these checks. Rejections and capability failures are never
@@ -169,7 +177,7 @@ executes a fresh private copy of the exact hashed bytes under the managed
 directory with an empty environment and working directory `/`. There is
 no PATH lookup, ambient temporary directory or alternative verifier.
 
-Use a positive per-point timeout of at most five seconds. Expiry cancels
+Use a positive per-request timeout of at most five seconds. Expiry cancels
 the child and blocks acceptance. Local filesystem calls are synchronous
 and cannot be interrupted by this timeout. The experiment trusts the OS,
 loader, toolchain, same-user processes and private storage. It provides

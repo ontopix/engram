@@ -15,7 +15,11 @@ import (
 // path and digest independently of the repository. The validator rechecks
 // the pinned image even for a repeated point in the same operation.
 func NewNative(ctx context.Context, root ed25519.PublicKey, helper string, pin [sha256.Size]byte, timeout time.Duration) (Profile, error) {
-	return newProfile(ctx, root, func(call context.Context) wire.PointValidator {
-		return wire.SodiumLabValidator(call, helper, pin, timeout)
-	})
+	audit := wire.NewPointAudit(helper, pin, timeout)
+	p, err := newProfile(ctx, root, audit.Validator)
+	if err != nil {
+		return Profile{}, err
+	}
+	p.batch = audit.Validate
+	return p, nil
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/ontopix/engram/internal/encrypted/localbare"
 	"github.com/ontopix/engram/internal/encrypted/outergit"
 	"github.com/ontopix/engram/internal/encrypted/securestate"
+	"github.com/ontopix/engram/internal/gitraw"
 	"github.com/ontopix/engram/internal/pubkeys"
 )
 
@@ -44,20 +45,27 @@ type checkpoint struct {
 }
 
 type session struct {
-	reusedTip bool
-	req       Request
-	master    []byte
-	store     *securestate.Store
-	state     checkpoint
-	old       []byte
-	age       *ageprovider.Provider
-	keys      *keyvault.Keys
-	profile   labsign.Profile
-	codec     bundle.Codec
-	client    outergit.Client
-	previous  *bundle.Verified
-	baseline  *image
-	candidate *checkedPrefix
+	reusedTip  bool
+	req        Request
+	master     []byte
+	store      *securestate.Store
+	state      checkpoint
+	old        []byte
+	age        *ageprovider.Provider
+	keys       *keyvault.Keys
+	profile    labsign.Profile
+	codec      bundle.Codec
+	client     outergit.Client
+	helper     [32]byte
+	base       *outergit.ScopedBase
+	line       history
+	cached     string
+	verifyErr  error
+	retryTip   gitraw.OID
+	integrated gitraw.OID
+	previous   *bundle.Verified
+	baseline   *image
+	candidate  *checkedPrefix
 }
 
 func (s *session) member() signer { return signing(public(s.keys.Public)) }
@@ -213,10 +221,12 @@ func private(ctx context.Context, req Request, master []byte) (Result, error) {
 	if !host.TrustedGit() {
 		return Result{}, ErrCapability
 	}
+	ctx = gitraw.WithSystemGit(ctx, host.Git)
 	pk, err := hex.DecodeString(os.Getenv("ENGRAM_ED25519_SHA256"))
 	if err != nil || len(pk) != 32 {
 		return Result{}, ErrCapability
 	}
+	s.helper = [32]byte(pk)
 	s.profile, err = labsign.NewNative(ctx, keys.Public.Writer, os.Getenv("ENGRAM_ED25519_HELPER"), [32]byte(pk), 5*time.Second)
 	if err != nil {
 		return Result{}, ErrCapability
@@ -228,6 +238,12 @@ func private(ctx context.Context, req Request, master []byte) (Result, error) {
 	defer os.RemoveAll(scratch)
 	s.codec = bundle.Codec{Scratch: scratch, Limits: bundle.ScopedLimits()}
 	res, err := s.run(ctx)
+	if err == nil {
+		s.cacheOuter(ctx)
+	}
+	if errors.Is(err, outergit.ErrUnverified) && errors.Is(s.verifyErr, ErrCapability) {
+		return Result{}, ErrCapability
+	}
 	switch {
 	case errors.Is(err, bundle.ErrLimit), errors.Is(err, ageprovider.ErrLimit), errors.Is(err, outergit.ErrLimit):
 		return Result{}, ErrLimit

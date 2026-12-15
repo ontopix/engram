@@ -199,15 +199,33 @@ with the signed publication, validation rules, operation IDs, inventory
 digest and commitments to the authorized key histories. Observing a new
 remote commit alone never advances this proof.
 
-For subsequent operations, the controller still authenticates the outer
-chain, current membership and key history. It reads and hashes the local
-objects again. With an exact match it can skip opening the old data
-packages and check just the new transitions, including the boundary with
-the previous snapshot. A missing proof, changed rules or an incompatible
-inventory requires a cold verification. Inconsistent local bytes block
-integration or publication. A historical export can require an earlier
-starting point. Ordinary local commits can validate history without
-access to an unlock key.
+On later commands the home can also contain disposable encrypted
+`scoped-outer-*.cache` files. They bind the full outer object inventory
+to the observed signed tip, destination, branch, initial signer, local
+identity, helper pin and validation profile. A missing, damaged or stale
+cache requires a cold observation from the retained pin. A cache alone
+can never create or advance a pin. Budget up to one more copy of the
+framed transport in the private home.
+
+With an exact cache hit, Engram still checks the live reference. An
+unchanged tip requires no pack. For a newer tip, the receiver requests
+the suffix, checks its ancestry and exact closure, authenticates every
+new record and checks membership and overlapping key history. Local
+Git objects are still read and hashed against the sealed inventory.
+An exact match lets the controller check only the new inner transitions,
+including the boundary with the previous snapshot. A missing proof,
+changed rules or incompatible inventory requires cold verification.
+Inconsistent local bytes block integration or publication.
+
+Only `encrypted sync` can restart automatically when a live reference
+changes **before** dispatch. At most two additional attempts use
+randomized, increasing delays outside the checkout lock. Each restart
+requires the same clean local head and a newly authenticated descendant.
+A retained replay, pending transfer or installation stops automatic
+retries. A newer policy still requires a full access check.
+The caller must reconcile an ambiguous handoff explicitly.
+Use an independently pinned [batch helper](../tools/ed25519check/README.md)
+to group point checks within each command.
 
 ## Recovery and limits
 
@@ -253,8 +271,9 @@ access to an unlock key.
   of 32,768 filesystem entries and 512 MiB of reserved disk. Any earlier
   limit can stop an operation.
 - One outer publication can cover many inner commits. The transport
-  still reads the outer history, and keyrings grow with the number of
-  publications. Run the [scale rehearsal](../tools/scoped/README.md)
+  retains the complete outer inventory locally, and keyrings grow with
+  the number of publications. The cumulative limits still apply to
+  the whole chain, including the cached prefix. Run the [scale rehearsal](../tools/scoped/README.md)
   before choosing a publication frequency or planning a larger trial.
 - The local CLI vetoes ordinary publication of marked and keyed histories.
   Direct Git, other tools and older clients do not enforce this veto. Keep

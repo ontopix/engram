@@ -9,7 +9,7 @@
 // or Linux amd64/arm64. The host must ensure local backing for every mount.
 // The canonical checkout must have its own .git directory, a born local
 // branch, loose objects and refs, a normal index and E4-compatible local
-// configuration. PATH must resolve git to /usr/bin/git. The host provides
+// configuration. PATH must select the trusted system Git. The host provides
 // exclusive custody, private temporary space and resource limits. No other
 // writers, configuration changes or direct replay commands may intervene.
 // The bridge creates the usual advisory lock metadata even for a no-op.

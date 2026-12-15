@@ -146,3 +146,13 @@ must begin on an actual layout boundary. A publication attempt becomes
 reusable only after exact readback. A verified incoming line can be reused
 after local integration or completed installation. Retained replay,
 installation and uncertain publication continue to take precedence.
+
+A separate optional cache holds the authenticated outer Git closure,
+sealed in bounded chunks for one identity, signer, binding, validation
+profile, provider pin and signed observation. Reuse requires an existing
+matching pin. The cached prefix is never supplied as newly received data.
+Missing or invalid chunks force a full observation without changing the
+floor. An incoming suffix must join the exact parent, introduce only
+reachable objects and authenticate against the previous root roster.
+Preparation and readback use the same old base independently. Only the
+server's exact publication can complete the durable intent.

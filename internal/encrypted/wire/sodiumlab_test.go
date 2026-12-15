@@ -233,3 +233,37 @@ func TestSodiumLabStdin(t *testing.T) {
 		}
 	}
 }
+
+func TestSodiumLabBatch(t *testing.T) {
+	path, pin := labInputs(t)
+	ctx := t.Context()
+	exe := filepath.Join(privateLabDir(t), "check")
+	if err := os.WriteFile(exe, must(pinnedLabImage(path, pin)), 0500); err != nil {
+		t.Fatal(err)
+	}
+	audit := NewPointAudit(exe, pin, 5*time.Second)
+	a, b := publicKey(public(rootKey)), publicKey(public(northKey))
+	if err := audit.Validate(ctx, []publicKey{a, b, {}}); err != ErrKey || len(audit.points.accepted) != 0 {
+		t.Fatal("partially cached invalid batch", err)
+	}
+	if err := audit.Validate(ctx, []publicKey{a, a, b}); err != nil || len(audit.points.accepted) != 2 {
+		t.Fatal("batch", err)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := audit.Validator(cancelled)(a); err != ErrCapability {
+		t.Fatal("cached cancellation ignored", err)
+	}
+	if err := audit.Validator(ctx)(b); err != nil {
+		t.Fatal("borrowed a cancelled context", err)
+	}
+	if err := os.Chmod(exe, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := audit.Validate(ctx, []publicKey{a, b}); err != ErrCapability {
+		t.Fatal("cache bypassed pin", err)
+	}
+	if err := audit.Validator(ctx)(a); err != ErrCapability {
+		t.Fatal("single cache bypassed pin", err)
+	}
+}
