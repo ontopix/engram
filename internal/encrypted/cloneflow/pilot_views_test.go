@@ -5,6 +5,8 @@ package cloneflow
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -78,6 +80,50 @@ func pilotSibling(t *testing.T, observer membershipClient, p publication, u *pil
 	return state.Observed
 }
 
+// Both journals verified a single edge from the same independently pinned
+// parent. This check is deliberately limited to that case. The host holds
+// the binding exclusively from comparison through persistence. It must not
+// ask the service to confirm its own fork before recording a conflict.
+func pilotBlockSibling(ctx context.Context, admin adminjournal.Journal, live, model clonejournal.Journal) error {
+	base := live.Pin.Minimum
+	if base != model.Pin.Minimum || base.Binding != admin.Binding || live.Dir == model.Dir {
+		return ErrTrust
+	}
+	left, err := live.Read(ctx)
+	if err != nil {
+		return err
+	}
+	right, err := model.Read(ctx)
+	if err != nil {
+		return err
+	}
+	a, b := left.Observed.Head, right.Observed.Head
+	if a.Binding != base.Binding || b.Binding != base.Binding || a.Sequence != base.Sequence+1 || b.Sequence != a.Sequence ||
+		a.Commit == b.Commit || a.Record == b.Record || left.Observed.At == 0 || right.Observed.At == 0 {
+		return ErrAudit
+	}
+	before, err := admin.Read(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = admin.Block(ctx, before.Generation, b, func(ctx context.Context, s adminjournal.State, conflict evidence.Checkpoint) error {
+		if s.Floor != base || conflict != b {
+			return ErrTrust
+		}
+		for _, view := range []struct {
+			j clonejournal.Journal
+			s clonejournal.State
+		}{{live, left}, {model, right}} {
+			current, err := view.j.Read(ctx)
+			if err != nil || current.Generation != view.s.Generation || current.Observed != view.s.Observed {
+				return ErrChanged
+			}
+		}
+		return ctx.Err()
+	})
+	return err
+}
+
 func TestPilotDivergentViews(t *testing.T) {
 	t.Setenv("PATH", "/usr/bin:/bin")
 	ctx := t.Context()
@@ -111,27 +157,45 @@ func TestPilotDivergentViews(t *testing.T) {
 	won, lost := pilotRace(t, left, right)
 	actual, _, err := live.membershipRead(ctx, won.upload.Child.Head)
 	must(t, err)
-	alternate := pilotSibling(t, model, p, lost)
-	first, second := actual.Observed.Head, alternate.Head
-	if first.Binding != second.Binding || first.Sequence != base.Sequence+1 || second.Sequence != first.Sequence ||
-		first.Record == second.Record || first.Commit == second.Commit || first.Tip == second.Tip ||
-		first.Policy != second.Policy || actual.Observed.Digest == alternate.Digest {
-		t.Fatal("expected distinct authenticated children of the same ancestor")
-	}
-
-	// A real operator/observer exchange succeeds for the observed child.
-	// The identical checks on the competing view must produce no receipt.
+	// Confirm that the live view and permission work before the fork.
 	challenge := func(view clonejournal.Observation) (adminjournal.Comparison, error) {
 		m := policychange.Mandate{Attempt: nonce(), Scope: membershipDigest("pilot compare", base, view), Expires: f.expires - 60}
 		return live.membershipCompare(ctx, t, m, view.Head, view.Digest)
 	}
 	ok, err := challenge(actual.Observed)
 	must(t, err)
+	first := actual.Observed.Head
 	if ok.Head != first || ok.Digest == "" {
 		t.Fatal("missing comparison control")
 	}
 	prior, err := live.log.Read(ctx)
 	must(t, err)
+	must(t, control.permission.Preflight(ctx, grant))
+	alternate := pilotSibling(t, model, p, lost)
+	second := alternate.Head
+	if first.Tip == second.Tip || first.Policy != second.Policy || actual.Observed.Digest == alternate.Digest {
+		t.Fatal("expected distinct authenticated children of the same ancestor")
+	}
+
+	// Lose the entire synthetic service after authentication. Record the
+	// restriction locally before any retry, permission check or new scan.
+	offline := filepath.Join(private(t), "offline")
+	must(t, os.Rename(f.cfg.Bare, offline))
+	must(t, pilotBlockSibling(ctx, admin, live.log, model.log))
+	if f.publisher.CheckHead(ctx, first) == nil {
+		t.Fatal("service remained reachable during the conflict")
+	}
+	blocked, err := admin.Read(ctx)
+	must(t, err)
+	if !blocked.Frozen() || blocked.Floor != base || blocked.Conflict != second ||
+		!errors.Is(control.permission.Preflight(ctx, grant), bindinggate.ErrDenied) {
+		t.Fatal("reopening offline lost the authenticated fork")
+	}
+
+	// Reconnecting to the original child cannot clear either the contrary
+	// observation or the block. The independent exchange still refuses it.
+	must(t, os.Rename(offline, f.cfg.Bare))
+	must(t, f.publisher.CheckHead(ctx, first))
 	refusal, err := challenge(alternate)
 	if !errors.Is(err, evidence.ErrUnresolved) || refusal != (adminjournal.Comparison{}) {
 		t.Fatal("independent comparison accepted siblings")
@@ -144,13 +208,10 @@ func TestPilotDivergentViews(t *testing.T) {
 		other.Observed != alternate || other.RefreshRequired || retained.RefreshRequired {
 		t.Fatal("comparison lost one of the opposing checkpoints")
 	}
-	must(t, control.permission.Preflight(ctx, grant))
-	before, err := admin.Read(ctx)
+	reopened, err := admin.Read(ctx)
 	must(t, err)
-	stop := adminjournal.Freeze{ID: nonce(), Parent: base, Scope: membershipDigest("pilot incompatible views", base, retained.Observed, other.Observed, ok)}
-	blocked, err := admin.Freeze(ctx, before.Generation, stop, membershipVerify(f.publisher, before, first, stop))
-	must(t, err)
-	if !blocked.Frozen() || !errors.Is(control.permission.Preflight(ctx, grant), bindinggate.ErrDenied) {
+	if !reopened.Frozen() || reopened.Conflict != second || reopened.Generation != blocked.Generation ||
+		!errors.Is(control.permission.Preflight(ctx, grant), bindinggate.ErrDenied) {
 		t.Fatal("fork did not stop automatic use of the enrolled route")
 	}
 	seed, err := control.acquisition.Read(ctx)
