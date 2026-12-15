@@ -35,6 +35,9 @@ exposures and restrictions have been accounted for.
 
 ## Scope of the evidence
 
+The [case-by-case inventory](READINESS.md) maps A–X to the experiments
+and identifies the evidence still needed for a release decision.
+
 The [integrated tests](cloneflow/README.md) use separate identities,
 checkouts and journals on one cooperating host. The remote is a local
 bare repository. The tests model a protected clock, private approvals,
