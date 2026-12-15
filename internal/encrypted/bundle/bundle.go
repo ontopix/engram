@@ -60,7 +60,9 @@ type Limits struct {
 func ScopedLimits() Limits {
 	l := SyntheticLimits()
 	l.SnapshotBytes = l.ExpandedBytes
-	l.Commits, l.Objects = 16384, 65536
+	// Scoped receipts retain every unique operation ID. There is no
+	// separate publication counter. Every operation must add a commit.
+	l.Commits, l.Objects, l.Records = 65536, 65536, 0
 	l.Timeout = 5 * time.Minute
 	return l
 }
@@ -81,7 +83,7 @@ func (l Limits) valid() bool {
 		l.PackageBytes > 0 && l.PackageBytes <= maxPackage &&
 		l.ObjectBytes > 0 && l.ObjectBytes <= maxPackage && l.ObjectBytes <= l.ExpandedBytes &&
 		l.Objects > 0 && l.Objects <= 1_000_000 && l.Reads > 0 && l.Reads <= 10_000_000 &&
-		l.Commits > 0 && l.Commits <= l.Objects && l.Records > 0 && l.Records <= 1_000_000 &&
+		l.Commits > 0 && l.Commits <= l.Objects && ((l.Records > 0 && l.Records <= 1_000_000) || (l.Records == 0 && l.SnapshotBytes > 0)) &&
 		l.DiskBytes > 0 && l.Timeout > 0
 }
 

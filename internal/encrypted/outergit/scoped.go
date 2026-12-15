@@ -3,6 +3,7 @@ package outergit
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -10,9 +11,11 @@ import (
 	"sync"
 )
 
-// ScopedBase is a complete framed history for one binding. It must come
+// ScopedBase is a framed observation for one binding. It must come
 // from ObserveScoped or from an independently authenticated local receipt.
-// It carries neither a live observation nor permission to publish.
+// A paged base retains only the tip's objects for packing. A restored
+// checkpoint also omits its predecessors from the in-memory line.
+// It grants no permission to publish.
 type ScopedBase struct {
 	binding Binding
 	history
@@ -85,8 +88,8 @@ type scopedWriter interface {
 	CompareScoped(context.Context, Update, io.Reader, *ScopedBase) (LocalResult, error)
 }
 
-func (c Client) ObserveScoped(ctx context.Context, floor string, have *ScopedBase) (*ScopedBase, error) {
-	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+func (c Client) ObserveScoped(caller context.Context, floor string, have *ScopedBase) (*ScopedBase, error) {
+	ctx, cancel := context.WithTimeout(caller, operationTimeout)
 	defer cancel()
 	if !c.valid() || !validID(c.Format, floor) || have != nil && !have.BoundTo(c.Binding) {
 		return nil, ErrInvalid
@@ -103,6 +106,17 @@ func (c Client) ObserveScoped(ctx context.Context, floor string, have *ScopedBas
 		return &ScopedBase{c.Binding, h}, nil
 	}
 	tip, stream, err := tr.FetchScoped(ctx, c.Binding, have)
+	if pages, ok := c.Transport.(scopedPager); ok && errors.Is(err, ErrLimit) {
+		if stream != nil {
+			_ = stream.Close()
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		// Each page has its own transport deadline. The caller still bounds
+		// the entire acquisition and can cancel between or during pages.
+		return c.paged(caller, pages, floor, have, 128)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -136,16 +150,8 @@ func (c Client) ObserveScoped(ctx context.Context, floor string, have *ScopedBas
 	if err != nil {
 		return nil, err
 	}
-	if !next.contains(floor) {
-		return nil, ErrChanged
-	}
-	if err = c.verify(ctx, next.line); err != nil {
-		return nil, err
-	}
-	if err = c.compare(ctx, tip); err != nil {
-		return nil, err
-	}
-	return next, nil
+	return c.acceptScoped(ctx, floor, next)
+
 }
 
 func (p *ScopedBase) contains(id string) bool {
@@ -170,29 +176,16 @@ func extendScoped(ctx context.Context, b Binding, have *ScopedBase, tip string, 
 		}
 		return &ScopedBase{b, history{line, added}}, nil
 	}
-	if len(added)+len(have.objects) > maxObjects {
-		return nil, ErrLimit
-	}
-	remaining := maxBytes
-	for _, o := range have.objects {
-		remaining -= len(o.Data)
-	}
-	for id, o := range added {
+	for id := range added {
 		if have.Has(id) {
 			return nil, ErrInvalid
 		}
-		remaining -= len(o.Data)
-	}
-	if remaining < 0 {
-		return nil, ErrLimit
 	}
 	path, err := added.ancestry(ctx, b.Format, tip, have.Tip())
 	if err != nil {
 		return nil, err
 	}
-	if len(path)+len(have.line) > maxCommits {
-		return nil, ErrLimit
-	}
+
 	all := maps.Clone(have.objects)
 	maps.Copy(all, added)
 	suffix, err := all.entriesAfter(ctx, path, nil, have.objects)

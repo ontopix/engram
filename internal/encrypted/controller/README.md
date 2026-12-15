@@ -76,6 +76,13 @@ integers. Concatenate a box count and this sequence for each box.
 ring_byte_count | ring | data_byte_count | data
 ```
 
+An optional trailer after the last box contains zero or more triples
+of a four-byte box index, four-byte length and encrypted archive bytes.
+Indices strictly increase and refer to existing boxes. Each archive
+admits 28 through 2,097,280 bytes. Reject trailing fragments. The
+signature covers the packet including the complete trailer. A publication
+without archives uses the earlier framing unchanged.
+
 Each ring and data stream is a complete binary age envelope using only
 `mlkem768x25519` stanzas. Authenticate to EOF before releasing plaintext.
 Data has one stanza for a freshly generated scope data identity. A ring
@@ -90,9 +97,10 @@ private JSON objects below use the same compact encoding. Byte strings
 use padded standard Base64.
 
 - Ring fields in order are `Channel`, `Scope`, `Members` (sorted effective
-  pair fingerprints) and `History` (ordered chapters).
-- Chapter fields are `Number` and `Sections`. History is a continuous
-  suffix ending at the current publication. The root includes all
+  pair fingerprints), `History` (ordered active chapters) and optional
+  `Earlier` (a link to a prior window, omitted when absent).
+- Chapter fields are `Number` and `Sections`. Expanded history is a
+  continuous suffix ending at the current publication. The root includes all
   publications. Its single section references the root box. Every other
   chapter enumerates its own box and **all** additional scopes beneath
   it in the layout of that publication, in increasing box order.
@@ -134,6 +142,35 @@ original store history. Ed25519 keys, the initial pin and the signed
 payload hashes authenticate the association. An accepted local commit
 alone cannot authorize an encrypted publication.
 
+## Key history windows
+
+Each scope has its own sequence. A writer forwards the current active
+window and adds one chapter. When this would exceed 32 chapters or
+1 MiB of serialized chapters, it archives the previous active window
+once in the new publication. A scope always carries at least its current
+chapter. Existing unpaged grants remain readable. Upgrade all readers
+before enabling this writer because earlier readers reject the trailer.
+
+An archive contains a compact JSON object with fields `History` and,
+if present, `Earlier` in that order. Its key is 32 fresh random bytes.
+The new grant carries a link with fields `Number` (the publication
+carrying this archive and the first chapter of the new window), `Box`
+(its index there) and `Key` (standard Base64). Encrypt the archive with
+AES-256-GCM using a random 12-byte nonce prepended to the ciphertext and
+a 16-byte tag. Additional authenticated data concatenates ASCII
+`engram/keyvault/1/journal`, one zero byte, ASCII
+`engram-scoped/v1/previous-window/` and the lowercase SHA-256 hex of
+the compact JSON array `[channel,scope,number,box]`.
+
+Each link must lead strictly backwards. Verify the carrier, channel,
+scope, box index and uninterrupted chapter numbers before using the
+keys. A removed scope cannot inherit an old grant when reintroduced.
+Every preceding window required for a cold read must open before
+acceptance. For a sealed prefix, compare the active window through the
+receipt ordinal, including its link. The pre-window commitment is the
+hash of the bare chapters array. Subsequent commitments hash the window
+object. New keys are never sent through old links.
+
 ## Local verification checkpoint
 
 The authenticated home stores the observation pin separately from the
@@ -147,12 +184,19 @@ reusable only after exact readback. A verified incoming line can be reused
 after local integration or completed installation. Retained replay,
 installation and uncertain publication continue to take precedence.
 
-A separate optional cache holds the authenticated outer Git closure,
-sealed in bounded chunks for one identity, signer, binding, validation
-profile, provider pin and signed observation. Reuse requires an existing
-matching pin. The cached prefix is never supplied as newly received data.
-Missing or invalid chunks force a full observation without changing the
-floor. An incoming suffix must join the exact parent, introduce only
-reachable objects and authenticate against the previous root roster.
-Preparation and readback use the same old base independently. Only the
-server's exact publication can complete the durable intent.
+The disposable outer cache contains just the authenticated tip, including
+its parent link, sealed in bounded chunks for one identity, signer, binding,
+validation profile, provider pin and signed observation. The tip is eligible
+only at an existing matching pin. An incoming suffix must join that parent
+and authenticate against the preceding roster. A missing cache or an
+incompatible inner receipt requires a cold observation. Export and fresh
+clone use a full observation, including for historical revisions.
+
+Excessive fetches are split into bounded pages. The controller reads the
+pages backwards following exact Git parent IDs. Each page must supply
+complete trees and no unrelated objects. Ciphertext may be mapped from
+private, unlinked scratch files. The controller authenticates the line
+forwards, checks the independent floor and compares the live ref again.
+No partial page is a checkpoint. Publication still requires one direct
+child, a durable intent before transfer, a conditional update and exact
+readback from the service.

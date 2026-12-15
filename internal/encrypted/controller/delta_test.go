@@ -78,7 +78,7 @@ func TestScopeStartsAtIndependentBaseline(t *testing.T) {
 }
 
 func TestSealedChapterContinuity(t *testing.T) {
-	h := history{{record: record{Channel: "channel"}, id: "a", digest: "one"}, {record: record{Channel: "channel"}, id: "b", digest: "two"}}
+	h := history{{record: record{Number: 1, Channel: "channel"}, id: "a", digest: "one"}, {record: record{Number: 2, Channel: "channel"}, id: "b", digest: "two"}}
 	rs := rings{"": {History: []chapter{{1, []section{{"", 0, []byte("root")}}}, {2, nil}}}, "notes": {History: []chapter{{1, []section{{"notes", 1, []byte("private")}}}, {2, nil}}}}
 	cp := &checkedPrefix{Outer: h[0].id, Digest: h[0].digest, Proof: bundle.Proof{Source: h[0].binding(), Operations: []string{"op"}}, Chapters: map[string]string{}}
 	for scope, r := range rs {

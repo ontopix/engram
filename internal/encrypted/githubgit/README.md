@@ -91,9 +91,14 @@ check repository identity and keep protected evidence outside Git.
 - Request only the exact advertised tip. Full reads send no `have`.
   Scoped incremental reads send one authenticated commit as `have`
   and require an exact `ACK` for it. If the advertised tip is unchanged,
-  finish the session without requesting a pack. Neither mode allows thin
-  bases, tags or shallow state. Bound compressed bytes, inflated entries and declared
-  delta results before invoking Git. Each pack gets a new private bare
+  finish the session without requesting a pack. When the scoped
+  transfer exceeds its budget, request the same advertised tip with
+  bounded depth. Each deepening request reports the previous shallow
+  boundary and requires its exact removal. Verify the raw parent chain
+  and all trees of each page, then authenticate forward from the trusted
+  prefix or genesis. Never install a shallow checkout. No mode permits
+  thin bases or tags. Bound compressed bytes, inflated entries and
+  declared delta results before invoking Git. Each pack gets a new private bare
   quarantine with an explicit environment, empty templates, disabled
   hooks and protocols, and no alternates, inherited config or tracing.
   Git verifies the pack checksum and resolves internal deltas. Check
@@ -118,7 +123,8 @@ check repository identity and keep protected evidence outside Git.
   old ID atomically. The CAS covers only the named ref.
 - Per call the deadline is 60 seconds or the caller's shorter deadline.
   Limits are 8 KiB per control packet, 97.5 MiB per pack, 4,096 objects,
-  512 commits, 96 MiB of expanded object data, 32 MiB per blob, 2,048
+  512 commits and 96 MiB of expanded object data per page or pack,
+  32 MiB per blob, 2,048
   bytes per tree and 512 bytes per commit. Temporary files under
   `/private/tmp` or `/tmp`, subprocesses and memory copies cost extra.
   These limits do not provide an OS resource sandbox or secure erasure.
@@ -133,5 +139,5 @@ scripted protocol peers and an inert Unix socket for inspecting the SSH
 command. They make no SSH or network connections. They exercise the
 transport directly for a data root and child, and the original outergit
 client for the authorization, release, update and independent receive
-sequence. Real GitHub interoperability and end-to-end cryptographic
-verification require separate evidence.
+sequence. Use a dedicated synthetic destination to verify actual SSH behavior
+and cryptographic end-to-end recovery separately.

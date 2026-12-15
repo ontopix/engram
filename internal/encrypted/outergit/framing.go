@@ -93,7 +93,7 @@ func (e Envelope) size() (int, error) {
 // Check the complete publication units before ordinary verification. On
 // reception a restrictive verifier may already have stopped use (§5).
 func checkLine(line []Entry) error {
-	if len(line) > maxCommits {
+	if len(line) > maxCommits && !IsScoped(line[0].Envelope) {
 		return ErrLimit
 	}
 	scoped := len(line) > 0 && IsScoped(line[0].Envelope)
@@ -110,7 +110,10 @@ func checkLine(line []Entry) error {
 		if err != nil {
 			return err
 		}
-		// Count repeated references too, even if Git deduplicated the bytes.
+		// Scoped pages budget repeated references at decode, before joining.
+		if scoped {
+			continue
+		}
 		if n > remaining {
 			return ErrLimit
 		}

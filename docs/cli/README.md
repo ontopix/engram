@@ -1678,6 +1678,12 @@ encrypted publication requires at least one key at the root.
 
 #### Publication and access
 
+The experimental scoped reader verifies oversized histories in pages.
+The outer limits apply to an individual transfer. Each new grant wraps
+a bounded window and, when needed, a key for the preceding encrypted
+window. Update all participants before the first rollover. A fresh clone
+requires the complete validated history and its independent pin.
+
 An `encrypted sync` can restart up to twice, with staggered delays,
 when the advertised parent moves before handoff. Each restart requires
 a new observation, continued authority and the same clean local head.

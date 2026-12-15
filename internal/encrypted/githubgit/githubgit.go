@@ -229,21 +229,21 @@ func (t *transport) compare(ctx context.Context, u outergit.Update, input io.Rea
 	if err != nil {
 		return result, err
 	}
-	base := &batch{}
 	if prior != nil {
-		frames, n := prior.Frames()
-		base = &batch{frames: frames, objects: make(map[string]object, n)}
-		if err := base.inspect(ctx, n); err != nil {
+		if err := prior.ValidateChild(ctx, u, increment.frames); err != nil {
 			return result, err
 		}
-	} else if u.Expected != "" {
-		base, err = t.download(ctx, u.Expected)
-		if err != nil {
+	} else {
+		base := &batch{}
+		if u.Expected != "" {
+			base, err = t.download(ctx, u.Expected)
+			if err != nil {
+				return result, err
+			}
+		}
+		if err := validate(ctx, u, base, increment); err != nil {
 			return result, err
 		}
-	}
-	if err := validate(ctx, u, base, increment); err != nil {
-		return result, err
 	}
 	if u.Expected == "" {
 		ad, err := t.Advertise(ctx, u.Binding)

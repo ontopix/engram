@@ -124,10 +124,16 @@ A successful Git read alone grants no authority.
 ## Limits and assumptions
 
 Each operation has a 30-second ceiling or the caller's shorter deadline.
-The snapshot is in memory. Limits are 4,096 stored objects, 512 commits,
-96 MiB of expanded object data, 32 MiB per blob, 2,048 bytes per tree,
-512 bytes per commit, 97.5 MiB per input pack and 128 MiB of compressed
-loose files per store. Temporary storage and memory copies cost extra.
+The laboratory store bounds its whole snapshot to 4,096 objects, 512
+commits, 96 MiB of expanded object data and 128 MiB of compressed loose
+files. The persistent scoped store uses the first three limits per
+read page and bounds each incoming pack independently. Its physical
+inventory includes unreachable files. Publication checks the new closure
+against the authenticated parent before installation. The existing
+reader follows direct parent links across page boundaries under a
+stable reference. Both modes enforce 32 MiB per blob, 2,048 bytes per
+tree, 512 bytes per commit and 97.5 MiB per input pack. Directory
+enumeration, temporary storage and memory copies cost extra.
 These are application limits. There is no OS resource sandbox or secure
 erasure guarantee.
 

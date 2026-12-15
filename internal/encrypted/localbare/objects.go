@@ -36,6 +36,10 @@ func loosePath(root, id string) string {
 }
 
 func (c *catalog) inventory(ctx context.Context, root string, format gitraw.ObjectFormat) error {
+	return c.scan(ctx, root, format, false)
+}
+
+func (c *catalog) scan(ctx context.Context, root string, format gitraw.ObjectFormat, persistent bool) error {
 	c.files = make(map[string]os.FileInfo)
 	dir := filepath.Join(root, "objects")
 	return entries(ctx, dir, func(prefix string, info os.FileInfo) error {
@@ -54,7 +58,7 @@ func (c *catalog) inventory(ctx context.Context, root string, format gitraw.Obje
 			if !file.Mode().IsRegular() || !validID(format, id) || file.Size() < 1 {
 				return outergit.ErrChanged
 			}
-			if len(c.files) >= maxObjects || file.Size() > maxDisk-c.disk {
+			if file.Size() > maxDisk || (!persistent && (len(c.files) >= maxObjects || file.Size() > maxDisk-c.disk)) {
 				return outergit.ErrLimit
 			}
 			c.files[id] = file
@@ -225,6 +229,10 @@ func (c catalog) closure(ctx context.Context, dir string, format gitraw.ObjectFo
 }
 
 func (c catalog) after(ctx context.Context, dir string, format gitraw.ObjectFormat, base *outergit.ScopedBase) (*batch, error) {
+	return c.window(ctx, dir, format, base, maxCommits, false)
+}
+
+func (c catalog) window(ctx context.Context, dir string, format gitraw.ObjectFormat, base *outergit.ScopedBase, depth int, cut bool) (*batch, error) {
 	out := &batch{seen: make(map[string]bool)}
 	if c.tip == "" {
 		return out, nil
@@ -263,8 +271,10 @@ func (c catalog) after(ctx context.Context, dir string, format gitraw.ObjectForm
 				return nil, outergit.ErrInvalid
 			}
 			add(commit.Tree)
-			for _, p := range commit.Parents {
-				add(p)
+			if !cut || commits < depth {
+				for _, p := range commit.Parents {
+					add(p)
+				}
 			}
 		case gitraw.TypeTree:
 			tree, err := gitraw.ParseTree(format, data)

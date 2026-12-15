@@ -181,6 +181,17 @@ func validate(ctx context.Context, u outergit.Update, frames []byte) error {
 }
 
 func (s store) CompareAndSwap(ctx context.Context, u outergit.Update, input io.Reader) (outergit.LocalResult, error) {
+	return s.compare(ctx, u, input, nil)
+}
+
+func (s store) CompareScoped(ctx context.Context, u outergit.Update, input io.Reader, prior *outergit.ScopedBase) (outergit.LocalResult, error) {
+	if !prior.BoundTo(s.binding) || prior.Tip() != u.Expected {
+		return outergit.LocalResult{Closed: true}, outergit.ErrInvalid
+	}
+	return s.compare(ctx, u, input, prior)
+}
+
+func (s store) compare(ctx context.Context, u outergit.Update, input io.Reader, prior *outergit.ScopedBase) (outergit.LocalResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	result := outergit.LocalResult{Closed: true}
@@ -208,10 +219,10 @@ func (s store) CompareAndSwap(ctx context.Context, u outergit.Update, input io.R
 		if err != nil {
 			return err
 		}
-		if count > maxObjects-len(state.files) {
+		if (prior == nil || s.mode != persistent) && count > maxObjects-len(state.files) {
 			return outergit.ErrLimit
 		}
-		if err := s.stage(ctx, lock, state, u, data, count); err != nil {
+		if err := s.stage(ctx, lock, state, u, data, count, prior); err != nil {
 			return err
 		}
 		// During creation the staged objects now occupy the database but
@@ -231,7 +242,7 @@ func (s store) CompareAndSwap(ctx context.Context, u outergit.Update, input io.R
 	return result, err
 }
 
-func (s store) stage(ctx context.Context, lock *os.File, base catalog, u outergit.Update, data []byte, count int) (err error) {
+func (s store) stage(ctx context.Context, lock *os.File, base catalog, u outergit.Update, data []byte, count int, prior *outergit.ScopedBase) (err error) {
 	// The no-overwrite links must stay on the destination filesystem.
 	// Admit this exact quarantine only while holding the reservation lock.
 	dir, err := os.MkdirTemp(s.dir, "engram-incoming-*")
@@ -261,12 +272,17 @@ func (s store) stage(ctx context.Context, lock *os.File, base catalog, u outergi
 	if len(incoming.files) != count {
 		return outergit.ErrInvalid
 	}
-	if incoming.disk > maxDisk-base.disk {
+	if (prior == nil || s.mode != persistent) && incoming.disk > maxDisk-base.disk {
 		return outergit.ErrLimit
 	}
-	out, err := base.closure(ctx, s.repo(), u.Format)
-	if err != nil {
-		return err
+	out := &batch{seen: make(map[string]bool)}
+	if prior == nil {
+		out, err = base.closure(ctx, s.repo(), u.Format)
+		if err != nil {
+			return err
+		}
+	} else if base.files[u.Expected] == nil {
+		return outergit.ErrChanged
 	}
 	for id, info := range incoming.files {
 		if base.files[id] != nil {
@@ -276,7 +292,12 @@ func (s store) stage(ctx context.Context, lock *os.File, base catalog, u outergi
 			return err
 		}
 	}
-	if err := validate(ctx, u, out.Bytes()); err != nil {
+	if prior != nil {
+		err = prior.ValidateChild(ctx, u, out.Bytes())
+	} else {
+		err = validate(ctx, u, out.Bytes())
+	}
+	if err != nil {
 		return err
 	}
 	if err := s.recheck(ctx, lock, u.Expected, private); err != nil {
@@ -346,4 +367,29 @@ func (s store) FetchScoped(ctx context.Context, b outergit.Binding, base *outerg
 		return tip, nil, nil
 	}
 	return tip, &stream{ctx: ctx, r: bytes.NewReader(out.Bytes())}, nil
+}
+
+func (s store) ScopedPage(ctx context.Context, b outergit.Binding, q outergit.Page) ([]byte, error) {
+	if s.mode != persistent || q.Depth < 1 || q.Depth > maxCommits || !validID(b.Format, q.Cursor) {
+		return nil, outergit.ErrLimit
+	}
+	call, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	var out *batch
+	err := s.access(call, b, func(lock *os.File, state catalog) error {
+		if q.Tip != state.tip || state.files[q.Cursor] == nil {
+			return outergit.ErrChanged
+		}
+		state.tip = q.Cursor
+		var err error
+		out, err = state.window(call, s.repo(), b.Format, nil, q.Depth, true)
+		if err != nil {
+			return err
+		}
+		return s.recheck(call, lock, q.Tip, nil)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
 }

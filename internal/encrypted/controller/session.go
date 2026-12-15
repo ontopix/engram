@@ -237,6 +237,9 @@ func private(ctx context.Context, req Request, master []byte) (Result, error) {
 	}
 	defer os.RemoveAll(scratch)
 	s.codec = bundle.Codec{Scratch: scratch, Limits: bundle.ScopedLimits()}
+	var pages pageFiles
+	ctx = pages.attach(ctx, scratch)
+	defer pages.close()
 	res, err := s.run(ctx)
 	if err == nil {
 		s.cacheOuter(ctx)

@@ -31,7 +31,7 @@ func chapterDigest(ch []chapter) string {
 func verifiedPrefix(p publication, v *bundle.Verified, rs rings) *checkedPrefix {
 	cp := &checkedPrefix{Outer: p.id, Digest: p.digest, Proof: v.Receipt(), Chapters: make(map[string]string)}
 	for scope, r := range rs {
-		cp.Chapters[scope] = chapterDigest(r.History)
+		cp.Chapters[scope] = r.through(len(r.History))
 	}
 	return cp
 }
@@ -44,7 +44,7 @@ func (cp *checkedPrefix) overlaps(h history, rs rings, at int) bool {
 		return false
 	}
 	i := h.index(cp.Outer)
-	if i < 0 || i > at || cp.Digest != h[i].digest || cp.Proof.Source != h[i].binding() || len(cp.Proof.Operations) != i+1 {
+	if i < 0 || i > at || cp.Digest != h[i].digest || cp.Proof.Source != h[i].binding() || len(cp.Proof.Operations) != h[i].Number {
 		return false
 	}
 	for scope, r := range rs {
@@ -53,7 +53,7 @@ func (cp *checkedPrefix) overlaps(h history, rs rings, at int) bool {
 			continue
 		}
 		want := cp.Chapters[scope]
-		if want == "" || chapterDigest(r.History[:n]) != want {
+		if want == "" || r.through(n) != want {
 			return false
 		}
 	}

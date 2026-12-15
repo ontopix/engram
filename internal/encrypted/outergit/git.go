@@ -130,15 +130,18 @@ func (b *bare) roundTrip(ctx context.Context, format gitraw.ObjectFormat, want o
 
 // Pack only a positive list of new IDs. There is deliberately no traversal
 // into the preceding history and no delta base outside this pack.
-func (b *bare) pack(ctx context.Context, objects, old objectSet) (io.Reader, error) {
+func (b *bare) pack(ctx context.Context, objects, old objectSet, scoped bool) (io.Reader, error) {
 	var ids strings.Builder
 	// Refuse a candidate that this host would be unable to read back. Count
 	// trees and commits too, and charge shared objects only once.
 	remaining := maxBytes
-	for _, obj := range old {
-		remaining -= len(obj.Data)
+	count := 0
+	if !scoped {
+		count = len(old)
+		for _, obj := range old {
+			remaining -= len(obj.Data)
+		}
 	}
-	count := len(old)
 	for _, id := range slices.Sorted(maps.Keys(objects)) {
 		if previous, ok := old[id]; ok {
 			if previous.Type != objects[id].Type || !bytes.Equal(previous.Data, objects[id].Data) {
@@ -203,5 +206,5 @@ func (c Client) stage(ctx context.Context, base history, next []Envelope, u *Upd
 	if err != nil {
 		return nil, err
 	}
-	return b.pack(ctx, actual, base.objects)
+	return b.pack(ctx, actual, base.objects, IsScoped(next[0]))
 }

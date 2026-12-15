@@ -1,7 +1,9 @@
 package githubgit
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"strconv"
@@ -173,6 +175,8 @@ func (t *transport) discover(r io.Reader, writing bool) (listing, error) {
 type readRequest struct {
 	want, have string
 	scoped     bool
+	page       *outergit.Page
+	boundary   *string
 }
 
 func (t *transport) readRemote(ctx context.Context, req readRequest) (string, []byte, error) {
@@ -199,9 +203,18 @@ func (t *transport) readRemote(ctx context.Context, req readRequest) (string, []
 		if !a.caps["no-progress"] || !a.caps["ofs-delta"] {
 			return outergit.ErrUnavailable
 		}
-		// No thin pack, sidebands, tags or shallow boundaries. An incremental
+		// No thin pack, sidebands or tags. An incremental
 		// request needs an exact acknowledgment of the retained commit.
 		request := pkt("want "+tip+" no-progress ofs-delta") + "0000"
+		if q := req.page; q != nil {
+			if !a.caps["shallow"] {
+				return outergit.ErrUnavailable
+			}
+			if err = deepen(r, w, *q, req.boundary); err != nil {
+				return err
+			}
+			request = ""
+		}
 		ackWant := "NAK"
 		if req.have != "" {
 			request += pkt("have " + req.have)
@@ -214,7 +227,19 @@ func (t *transport) readRemote(ctx context.Context, req readRequest) (string, []
 		if ack, err := packet(r); err != nil || ack != ackWant {
 			return outergit.ErrInvalid
 		}
-		pack, err = io.ReadAll(io.LimitReader(r, maxPack+1))
+		// A large inventory cannot fit in one bounded exchange. Stop
+		// after the header instead of downloading and discarding the pack.
+		var header [12]byte
+		if _, err := io.ReadFull(r, header[:]); err != nil {
+			return outergit.ErrInvalid
+		}
+		if string(header[:4]) != "PACK" || binary.BigEndian.Uint32(header[4:8]) != 2 {
+			return outergit.ErrInvalid
+		}
+		if binary.BigEndian.Uint32(header[8:]) > maxObjects {
+			return outergit.ErrLimit
+		}
+		pack, err = io.ReadAll(io.LimitReader(io.MultiReader(bytes.NewReader(header[:]), r), maxPack+1))
 		if err != nil {
 			return outergit.ErrUnavailable
 		}

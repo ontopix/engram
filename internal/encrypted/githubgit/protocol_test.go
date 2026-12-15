@@ -191,3 +191,25 @@ func TestLostReadbackIsUncertain(t *testing.T) {
 		t.Fatal("independent reconciliation failed", err)
 	}
 }
+
+func TestShallowNegotiationIsExact(t *testing.T) {
+	tip := strings.Repeat("a", 40)
+	old := strings.Repeat("b", 40)
+	next := strings.Repeat("c", 40)
+	q := outergit.Page{Tip: tip, Cursor: next, Shallow: old, Offset: 4, Depth: 2}
+	add, remove := pkt("shallow "+next), pkt("unshallow "+old)
+	for _, ok := range []string{add + remove + "0000", remove + add + "0000", remove + "0000"} {
+		var boundary string
+		var request strings.Builder
+		err := deepen(strings.NewReader(ok), &request, q, &boundary)
+		if err != nil || request.String() != pkt("want "+tip+" no-progress ofs-delta shallow")+pkt("shallow "+old)+pkt("deepen 6")+"0000" {
+			t.Fatal("valid deepening", err)
+		}
+	}
+	for _, bad := range []string{remove, add + "0000", add + add + remove + "0000", remove + remove + "0000", pkt("unshallow "+next) + "0000", pkt("shallow "+old) + remove + "0000", pkt("shallow "+zeroID) + remove + "0000", pkt("error "+old) + "0000"} {
+		var boundary string
+		if err := deepen(strings.NewReader(bad), io.Discard, q, &boundary); err == nil {
+			t.Fatal("accepted malformed boundary")
+		}
+	}
+}

@@ -46,8 +46,10 @@ travels together. A change to `notes/one.md` does not create an individual
    historical pieces and strips the directory prefix. It contains no Git
    database.
 3. Each box gets a fresh hybrid age data identity. Its private key and the
-   earlier data keys for the same continuous scope are wrapped together
-   for the effective public keys. An admission therefore can unlock old
+   active key history are wrapped for the effective public keys. At a
+   window boundary the writer seals the preceding window under a fresh
+   key and includes its encrypted bytes once. Each active grant points
+   backwards to the preceding window. An admission can unlock old
    ciphertext without changing earlier Git publications. Subtree snapshots
    start when that scope first exists. A removed scope cannot supply an
    export for an arbitrary earlier layout.
@@ -188,8 +190,9 @@ for the earlier set. Coordinate writers before removing a key.
 
 Upgrade every participant before publishing increments to a shared
 directory. This experimental reader still accepts earlier full directory
-snapshots. Older builds cannot reconstruct the new encrypted changes or
-read homes containing the new checkpoint. Preserve a verified offline
+snapshots and unpaged grants. The first grant rollover adds an encrypted
+archive to the signed payload. Older binaries reject this extension.
+Upgrade all readers and writers before crossing that boundary. Preserve a verified offline
 copy and each environment's own home during an upgrade.
 
 On a first clone, Engram validates every inner commit. It keeps adjacent
@@ -200,12 +203,12 @@ digest and commitments to the authorized key histories. Observing a new
 remote commit alone never advances this proof.
 
 On later commands the home can also contain disposable encrypted
-`scoped-outer-*.cache` files. They bind the full outer object inventory
+`scoped-outer-*.cache` files. They bind the latest publication and its parent link
 to the observed signed tip, destination, branch, initial signer, local
 identity, helper pin and validation profile. A missing, damaged or stale
 cache requires a cold observation from the retained pin. A cache alone
 can never create or advance a pin. Budget up to one more copy of the
-framed transport in the private home.
+latest framed publication in the private home. Old caches are ignored.
 
 With an exact cache hit, Engram still checks the live reference. An
 unchanged tip requires no pack. For a newer tip, the receiver requests
@@ -258,23 +261,34 @@ to group point checks within each command.
   not promise anonymity, protection from other processes with access to
   the same plaintext, global freshness, or detection of a coherent rollback
   of both the host and service. Maintain independent trusted checkpoints.
-- The current implementation bounds a line to 512 publications, 4,096
-  outer objects and 96 MiB of framed content. There are at most 256 scopes
+- The scoped reader can fetch more than 512 publications. It limits each
+  transfer to 512 commits, 4,096 outer objects and 96 MiB of expanded
+  data. Larger acquisitions use pages of up to 128 commits, shrinking
+  the page if needed. The reader checks the whole chain before accepting
+  the tip. It never advances a checkpoint after only part of a transfer.
+  A new publication must fit one transfer. There are at most 256 scopes
   per publication, 256 identities per effective set, 2 MiB per encrypted
   keyring and 64 MiB per data box.
+- An active grant carries up to 32 new chapters. A large grant can roll
+  earlier. Links expose previous windows only to the same continuous
+  scope. Changing the effective set always wraps the new grant for that
+  set. No history rewrite, ref reset or deletion is required.
 - Inner limits include 16 MiB per object, 128 MiB for unique objects and
   128 MiB plus 100,000 reads as separate ceilings on a single snapshot.
   An unchanged attachment occupies one inventory entry across commits.
   Referencing it twice in one tree still costs twice its size in that
   snapshot. A range is bounded to five minutes. The closure admits at
-  most 16,384 commits and 65,536 objects. Checkout has its own bounds
+  most 65,536 objects including commits. Checkout has its own bounds
   of 32,768 filesystem entries and 512 MiB of reserved disk. Any earlier
   limit can stop an operation.
-- One outer publication can cover many inner commits. The transport
-  retains the complete outer inventory locally, and keyrings grow with
-  the number of publications. The cumulative limits still apply to
-  the whole chain, including the cached prefix. Run the [scale rehearsal](../tools/scoped/README.md)
-  before choosing a publication frequency or planning a larger trial.
+- One outer publication can cover many inner commits. There is no separate
+  channel lifetime counter for publications. A fresh acquisition still
+  needs time to verify the whole chain, storage for the Git closure and
+  memory for records and operation IDs. A paged fetch can use up to 1/16
+  of the free space in the private scratch filesystem for temporary
+  encrypted payloads. The ten-minute command deadline still applies.
+  Run the [scale rehearsal](../tools/scoped/README.md) with the intended
+  data size, scope layout and writer concurrency before a larger trial.
 - The local CLI vetoes ordinary publication of marked and keyed histories.
   Direct Git, other tools and older clients do not enforce this veto. Keep
   plaintext checkouts isolated from general Git publishing credentials.

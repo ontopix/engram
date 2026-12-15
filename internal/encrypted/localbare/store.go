@@ -349,7 +349,7 @@ func (s store) inspect(ctx context.Context, lock *os.File, incoming os.FileInfo)
 	if err != nil {
 		return catalog{}, err
 	}
-	if err := state.inventory(ctx, root, b.Format); err != nil {
+	if err := state.scan(ctx, root, b.Format, s.mode == persistent); err != nil {
 		return catalog{}, err
 	}
 	if state.tip != "" && state.files[state.tip] == nil {

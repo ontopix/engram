@@ -97,11 +97,16 @@ type ring struct {
 	Channel, Scope string
 	Members        []string
 	History        []chapter
+	Earlier        *link `json:",omitempty"`
+	links          []*link
 }
 type rings map[string]*ring
 
 func (rs rings) clear() {
 	for _, r := range rs {
+		for _, l := range r.links {
+			clear(l.Key)
+		}
 		for _, ch := range r.History {
 			for _, part := range ch.Sections {
 				clear(part.Secret)
@@ -160,7 +165,7 @@ func (s *session) unwrap(ctx context.Context, h history, i int) (*ring, error) {
 	defer clear(plain)
 	var r ring
 	if !canonical(plain, &r) || r.Channel != last.Channel || len(r.Members) != count || !slices.Contains(r.Members, s.member().Pair) ||
-		len(r.History) == 0 || len(r.History) > len(h) || (i == 0) != (r.Scope == "") {
+		len(r.History) == 0 || len(r.History) > last.Number || (i == 0) != (r.Scope == "") {
 		return nil, ErrTrust
 	}
 	if d, err := directory(r.Scope); err != nil || d != r.Scope {
@@ -171,17 +176,35 @@ func (s *session) unwrap(ctx context.Context, h history, i int) (*ring, error) {
 			return nil, ErrTrust
 		}
 	}
-	if i == 0 && len(r.History) != len(h) {
+	if err := r.expand(ctx, h); err != nil {
+		return nil, err
+	}
+	if i == 0 && len(r.History) < len(h) {
 		return nil, ErrTrust
 	}
+	links := make(map[int]int, len(r.links))
+	for _, l := range r.links {
+		links[l.Number] = l.Box
+	}
 	for j, ch := range r.History {
-		n := len(h) - len(r.History) + j + 1
-		if ch.Number != n || len(ch.Sections) == 0 || len(ch.Sections) > len(h[n-1].boxes) || ch.Sections[0].Scope != r.Scope ||
+		n := len(h) - len(r.History) + j
+		// Earlier sections are checked against the sealed digest.
+		if n < 0 {
+			continue
+		}
+		if ch.Number != h[n].Number || len(ch.Sections) == 0 || len(ch.Sections) > len(h[n].boxes) || ch.Sections[0].Scope != r.Scope ||
 			i == 0 && len(ch.Sections) != 1 {
 			return nil, ErrTrust
 		}
+		// An archive at this scope's own index must be the exact
+		// carrier of one authenticated link, even at a cached boundary.
+		own := ch.Sections[0].Box
+		index, linked := links[ch.Number]
+		if own < 0 || own >= len(h[n].boxes) || linked != (len(h[n].boxes[own].archive) > 0) || linked && index != own {
+			return nil, ErrTrust
+		}
 		for k, part := range ch.Sections {
-			if len(part.Secret) != 77 || part.Box < 0 || part.Box >= len(h[n-1].boxes) || (part.Box == 0) != (i == 0) {
+			if len(part.Secret) != 77 || part.Box < 0 || part.Box >= len(h[n].boxes) || (part.Box == 0) != (i == 0) {
 				return nil, ErrTrust
 			}
 			if k != 0 && (ch.Sections[k-1].Box >= part.Box || ch.Sections[k-1].Scope >= part.Scope || !strings.HasPrefix(part.Scope, r.Scope+"/")) {
@@ -250,9 +273,6 @@ func (s *session) seal(ctx context.Context, r record, m *image, v *bundle.Verifi
 	}
 	for i, scope := range scopes {
 		kr := &ring{Channel: r.Channel, Scope: scope}
-		if old := prior[scope]; old != nil {
-			kr.History = old.History
-		}
 		ch := chapter{Number: r.Number, Sections: []section{sections[i]}}
 		if i > 0 {
 			for _, sub := range sections[i+1:] {
@@ -261,8 +281,16 @@ func (s *session) seal(ctx context.Context, r record, m *image, v *bundle.Verifi
 				}
 			}
 		}
-		kr.History = append(kr.History, ch)
-		s.candidate.Chapters[scope] = chapterDigest(kr.History)
+		archive, err := kr.appendChapter(ch, prior[scope])
+		if err != nil {
+			return outergit.Envelope{}, err
+		}
+		if len(archive) > 0 {
+			defer clear(kr.Earlier.Key)
+			boxes[i].archive = archive
+			used += 8 + len(archive)
+		}
+		s.candidate.Chapters[scope] = kr.through(len(kr.History))
 		wrapped, err := s.wrap(ctx, kr, m.keys.Effective(scope))
 		if err != nil {
 			return outergit.Envelope{}, err
@@ -330,6 +358,20 @@ func (s *session) full(ctx context.Context, h history, rs rings, at int) (*bundl
 		rs[r.Scope] = r
 	}
 	start, current, view := s.resume(ctx, h, rs, at)
+	if start == 0 && h[0].Number > 1 {
+		// A checkpoint is disposable. If we cannot authenticate the
+		// corresponding inner bytes, restart at genesis on the exact signed tip.
+		if at != len(h)-1 {
+			return nil, nil, ErrTrust
+		}
+		rs.clear()
+		clear(rs)
+		cold, err := s.reacquire(ctx, h.last())
+		if err != nil {
+			return nil, nil, err
+		}
+		return s.full(ctx, cold, rs, len(cold)-1)
+	}
 	s.reusedTip = start == len(h)
 	var selected *bundle.Verified
 	var atView *image
@@ -339,7 +381,7 @@ func (s *session) full(ctx context.Context, h history, rs rings, at int) (*bundl
 	for i := start; i < len(h); i++ {
 		p := h[i]
 		previous := view
-		current, view, err = s.openRange(ctx, p, root.History[i].Sections[0].Secret, current)
+		current, view, err = s.openRange(ctx, p, root.History[len(root.History)-len(h)+i].Sections[0].Secret, current)
 		if err != nil {
 			return nil, nil, err
 		}

@@ -56,6 +56,25 @@ the historical bytes. The scoped reader checks both the earlier and
 current directory. This exercises 10,004 inner commits in five accepted
 outer publications. It does not simulate 10,004 network pushes.
 
+## Long publication and recovery tests
+
+Exercise the transport lifetime separately from the inner commit count.
+With the trusted provider paths and hashes above, run these offline
+checks from the source root. The first is opt-in and builds a temporary
+signed fixture in bulk. It changes a random 100 KiB attachment per
+publication. A real controller performs a fresh clone, publishes the next
+change, synchronizes again, restores the backed-up identity in an empty
+home and verifies an independent cold clone. Fixture construction time
+does not measure throughput. The second keeps one writer offline across
+a rollover, checks a nested export, then exercises admission and removal.
+
+```sh
+ulimit -c 0
+ENGRAM_TEST_PUBLICATIONS=1024 go test -timeout=40m -count=1 -v \
+  -run '^TestNativeLongPublications$' ./internal/encrypted/controller
+ENGRAM_REHEARSE_WINDOWS=1 ENGRAM_REHEARSE_SHA256=1 bash tools/scoped/rehearse.sh "$ENGRAM"
+```
+
 ## Short multiwriter load test
 
 Use Python 3.9+, the provider variables above and a trusted CLI binary. Each

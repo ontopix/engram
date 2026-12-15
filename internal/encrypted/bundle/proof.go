@@ -76,7 +76,7 @@ func (v *Verified) OutgoingReceipt(source Binding, operation string, prev *Verif
 func (c Codec) Resume(ctx context.Context, root string, p Proof, source Binding) (*Verified, error) {
 	l := c.Limits
 	if !l.valid() || l.SnapshotBytes == 0 || p.Rules != proofRules || !source.valid() || p.Source != source ||
-		!lowerHex(p.Digest, 64) || p.Length <= 0 || p.Length > l.PackageBytes || len(p.Operations) == 0 || len(p.Operations) > l.Records {
+		!lowerHex(p.Digest, 64) || p.Length <= 0 || p.Length > l.PackageBytes || len(p.Operations) == 0 || (l.Records > 0 && len(p.Operations) > l.Records) {
 		return nil, ErrInvalid
 	}
 	span := Range{Length: p.Length, Digest: p.Digest}

@@ -185,7 +185,7 @@ func (c Codec) Verify(ctx context.Context, p *Opened, previous *Verified, local 
 			previous.operations[p.operation] || len(previous.objects) == 0 {
 			return nil, ErrHistory
 		}
-		if len(previous.operations) >= c.Limits.Records {
+		if c.Limits.Records > 0 && len(previous.operations) >= c.Limits.Records {
 			return nil, ErrLimit
 		}
 		prefix = previous.objects

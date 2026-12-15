@@ -62,7 +62,9 @@ func (s *session) verifyIncoming(ctx context.Context, b outergit.Binding, entrie
 }
 
 func (s *session) observe(ctx context.Context, floor string) (history, error) {
-	s.restoreOuter(ctx)
+	if floor == s.state.Pin && s.req.Action != "encrypted.export" && s.req.Action != "encrypted.clone" {
+		s.restoreOuter(ctx)
+	}
 	h := s.line
 	client := s.client
 	client.Verify = func(c context.Context, b outergit.Binding, line []outergit.Entry) error {
@@ -94,4 +96,22 @@ func (s *session) pin(p publication) error {
 	s.state.Pin = p.id
 	s.state.Digest = p.digest
 	return s.save()
+}
+
+func (s *session) reacquire(ctx context.Context, want publication) (history, error) {
+	c := s.client
+	var cold history
+	c.Verify = func(call context.Context, b outergit.Binding, entries []outergit.Entry) error {
+		var err error
+		cold, err = s.verify(call, b, entries)
+		return err
+	}
+	head, err := c.ObserveScoped(ctx, want.id, nil)
+	if err != nil {
+		return nil, err
+	}
+	if len(cold) == 0 || cold[0].Number != 1 || head.Tip() != want.id || cold.last().digest != want.digest {
+		return nil, ErrConflict
+	}
+	return cold, nil
 }

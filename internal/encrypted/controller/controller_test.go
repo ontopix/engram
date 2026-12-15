@@ -168,7 +168,7 @@ func TestNativeScopedChain(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		e, err := s.sign(r, []box{{wrap, raw}})
+		e, err := s.sign(r, []box{{ring: wrap, data: raw}})
 		if err != nil {
 			t.Fatal(err)
 		}

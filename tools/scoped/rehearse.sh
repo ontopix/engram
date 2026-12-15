@@ -240,6 +240,18 @@ cmp "$peer/notes/from-b.md" "$source_store/notes/from-b.md"
 encrypted ok c export "${access[@]}" --path notes --revision "$pin" --to "$lab/before-split"
 cmp before-split/deep/proof.md child/deep/proof.md
 [[ ! -e before-split/deep/.engram/pubkeys/d.pub ]] || fail "future declaration in historical view"
+if [[ ${ENGRAM_REHEARSE_WINDOWS:-0} == 1 ]]; then
+    printf '%s\n' 'Crossing a key window with B offline and nested grants active'
+    for ((n = 3; n <= 33; n++)); do
+        printf 'synthetic change %d\n' "$n" >"$source_store/notes/deep/progress.txt"
+        accept "$source_store" "Window change $n"
+        current=$(encrypted ok a push)
+    done
+    encrypted ok c export "${access[@]}" --path notes --revision "$current" --to "$lab/window"
+    cmp "$source_store/notes/deep/progress.txt" window/deep/progress.txt
+    [[ ! -e window/sibling ]] || fail "scope escaped after a window change"
+fi
+
 printf '%s\n' 'Verifying backup and a late root admission'
 encrypted ok b backup --out "$lab/b.backup"
 mkdir -m 700 "$lab/home-restored"

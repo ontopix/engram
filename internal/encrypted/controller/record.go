@@ -53,9 +53,10 @@ type record struct {
 
 const prefix = outergit.ScopedProfile + "\n"
 const (
-	chunkSize = 32 << 20
-	maxPacket = 96 << 20
-	maxBoxes  = 256
+	chunkSize  = 32 << 20
+	maxPacket  = 96 << 20
+	maxBoxes   = 256
+	maxArchive = (2 << 20) + 128
 )
 
 func (r record) binding() bundle.Binding {
@@ -64,7 +65,7 @@ func (r record) binding() bundle.Binding {
 }
 
 type box struct {
-	ring, data []byte
+	ring, data, archive []byte
 }
 type publication struct {
 	record
@@ -91,7 +92,7 @@ func (h history) index(id string) int {
 func (h history) next(b outergit.Binding, author signer, tree *pubkeys.Tree) (record, error) {
 	last := h.last()
 	r := record{Channel: last.Channel, Destination: hex.EncodeToString(b.Destination[:]), Ref: b.Ref,
-		Number: len(h) + 1, Parent: last.id, Previous: last.digest, Author: author, Roots: writers(tree)}
+		Number: last.Number + 1, Parent: last.id, Previous: last.digest, Author: author, Roots: writers(tree)}
 	if len(r.Roots) == 0 {
 		return record{}, ErrAccess
 	}
@@ -123,6 +124,19 @@ func (s *session) sign(r record, boxes []box) (outergit.Envelope, error) {
 			packet = binary.BigEndian.AppendUint32(packet, uint32(len(p)))
 			packet = append(packet, p...)
 		}
+	}
+	// Optional, strictly increasing sidecar indices. The signed payload
+	// digest includes the complete trailer. Old readers reject extra bytes.
+	for i, b := range boxes {
+		if len(b.archive) == 0 {
+			continue
+		}
+		if len(b.archive) > maxArchive || len(b.archive) > maxPacket-len(packet)-8 {
+			return outergit.Envelope{}, ErrLimit
+		}
+		packet = binary.BigEndian.AppendUint32(packet, uint32(i))
+		packet = binary.BigEndian.AppendUint32(packet, uint32(len(b.archive)))
+		packet = append(packet, b.archive...)
 	}
 	r.Payload = hash(packet)
 	body, err := json.Marshal(r)
@@ -169,8 +183,18 @@ func decodePacket(raw []byte) ([]box, error) {
 			}
 		}
 	}
-	if len(raw) != 0 {
-		return nil, ErrTrust
+	for prev := -1; len(raw) != 0; {
+		if len(raw) < 8 {
+			return nil, ErrTrust
+		}
+		i, n := int(binary.BigEndian.Uint32(raw)), int(binary.BigEndian.Uint32(raw[4:]))
+		raw = raw[8:]
+		if i <= prev || i >= len(boxes) || n < 28 || n > maxArchive || n > len(raw) {
+			return nil, ErrTrust
+		}
+		boxes[i].archive = raw[:n:n]
+		raw = raw[n:]
+		prev = i
 	}
 	return boxes, nil
 }
@@ -180,6 +204,7 @@ func canonical(data []byte, out any) bool {
 		return false
 	}
 	again, err := json.Marshal(out)
+	defer clear(again)
 	return err == nil && bytes.Equal(data, again)
 }
 func identifier(x string, size int) bool {
@@ -211,12 +236,20 @@ func (s *session) verifyAfter(ctx context.Context, b outergit.Binding, line []ou
 		prev := out.last()
 		var r record
 		if !outergit.IsScoped(e.Envelope) || !canonical(e.Record[len(prefix):], &r) ||
-			r.Number != i+1 || r.Ref != b.Ref || r.Destination != hex.EncodeToString(b.Destination[:]) ||
-			!identifier(r.Channel, 32) || r.Parent != prev.id || r.Parent != e.Parent || r.Previous != prev.digest ||
+			r.Number < 1 || r.Ref != b.Ref || r.Destination != hex.EncodeToString(b.Destination[:]) ||
+			!identifier(r.Channel, 32) || r.Parent != e.Parent ||
 			len(r.Roots) < 1 || len(r.Roots) > 256 {
 			return nil, ErrTrust
 		}
-		if i == 0 {
+		// A non-genesis start is possible only for the single, AEAD-sealed
+		// tip at the exact persisted observation. Verify every new link below.
+		if restored && i == 0 && r.Number > 1 {
+			if len(line) != 1 || e.ID != s.state.Pin || !identifier(r.Previous, 64) || !identifier(r.Parent, b.Format.HexWidth()) {
+				return nil, ErrTrust
+			}
+		} else if r.Number != prev.Number+1 || r.Parent != prev.id || r.Previous != prev.digest {
+			return nil, ErrTrust
+		} else if i == 0 {
 			if r.Author != s.state.Anchor || !slices.Contains(r.Roots, r.Author) {
 				return nil, ErrTrust
 			}
@@ -237,9 +270,28 @@ func (s *session) verifyAfter(ctx context.Context, b outergit.Binding, line []ou
 			validated[k.Key] = true
 			seen[k.Key] = true
 		}
-		var raw []byte
-		for j := range len(e.Payloads) {
-			raw = append(raw, e.Payloads[part(j)]...)
+		raw := e.Payloads[part(0)]
+		if len(e.Payloads) > 1 {
+			// A scratch page can already contain the entire packet
+			// contiguously. Never append into borrowed or read-only memory.
+			end := len(raw)
+			contiguous := true
+			for j := 1; j < len(e.Payloads); j++ {
+				b := e.Payloads[part(j)]
+				if len(b) == 0 || end+len(b) > cap(raw) || &raw[:cap(raw)][end] != &b[0] {
+					contiguous = false
+					break
+				}
+				end += len(b)
+			}
+			if contiguous {
+				raw = raw[:end:end]
+			} else {
+				raw = nil
+				for j := range len(e.Payloads) {
+					raw = append(raw, e.Payloads[part(j)]...)
+				}
+			}
 		}
 		if hash(raw) != r.Payload {
 			return nil, ErrTrust

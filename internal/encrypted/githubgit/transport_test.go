@@ -432,3 +432,31 @@ func TestScopedRepackedDownloads(t *testing.T) {
 		})
 	}
 }
+
+func TestScopedDeepening(t *testing.T) {
+	ctx := t.Context()
+	r := fixture(t)
+	tr := r.transport(true)
+	c := client(tr)
+	var base *outergit.ScopedBase
+	for _, label := range []string{"a", "b", "c", "d", "e"} {
+		_, next, err := c.PublishScoped(ctx, base, envelope(outergit.Data, outergit.ScopedProfile+"\n"+label), allow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		base = next
+	}
+	r.git(t, nil, "repack", "-adf")
+	prev := ""
+	for i := 0; i < 5; i += 2 {
+		cursor := base.Entries()[4-i].ID
+		q := outergit.Page{Tip: base.Tip(), Cursor: cursor, Offset: i, Depth: 2, Shallow: prev}
+		raw, err := tr.ScopedPage(ctx, c.Binding, q)
+		if err != nil || len(raw) == 0 {
+			t.Fatal("page", i, err)
+		}
+		if i < 4 {
+			prev = base.Entries()[3-i].ID
+		}
+	}
+}

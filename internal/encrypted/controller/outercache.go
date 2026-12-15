@@ -24,7 +24,7 @@ func (s *session) outerPurpose(i int) string {
 		Pin, Digest string
 		Helper      [32]byte
 	}{s.binding(), s.state.Anchor, s.state.Pin, s.state.Digest, s.helper})
-	return fmt.Sprintf("%s/outer-1/%s/%d", s.purpose(), hash(data), i)
+	return fmt.Sprintf("%s/outer-2/%s/%d", s.purpose(), hash(data), i)
 }
 
 func outerName(i int) string { return fmt.Sprintf("scoped-outer-%02d.cache", i) }
@@ -61,7 +61,7 @@ func (s *session) restoreOuter(ctx context.Context) {
 		frames = append(frames, plain[4:]...)
 		clear(plain)
 	}
-	base, err := outergit.RestoreScoped(ctx, s.binding(), s.state.Pin, frames)
+	base, err := outergit.RestoreTip(ctx, s.binding(), s.state.Pin, frames)
 	if err != nil {
 		return
 	}
@@ -76,7 +76,7 @@ func (s *session) cacheOuter(ctx context.Context) {
 	if s.store == nil || s.base == nil || s.helper == [32]byte{} || s.base.Tip() != s.state.Pin || s.line.last().digest != s.state.Digest || s.cached == s.state.Pin || ctx.Err() != nil {
 		return
 	}
-	raw, _ := s.base.Frames()
+	raw := s.base.TipFrames()
 	n := uint32(len(raw))
 	for i := 0; len(raw) > 0; i++ {
 		if ctx.Err() != nil {
