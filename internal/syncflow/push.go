@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ontopix/engram/internal/checker"
+	"github.com/ontopix/engram/internal/encrypted/plainblock"
 	"github.com/ontopix/engram/internal/gitraw"
 	"github.com/ontopix/engram/internal/managedread"
 	"github.com/ontopix/engram/internal/networkgit"
@@ -376,6 +377,9 @@ func verifyAuditedRepository(ctx context.Context, captured *gitraw.Repository, a
 	}
 	if !sameRepositoryTopology(captured, current) || captured.HeadRef != current.HeadRef || !sameOID(captured.Head, current.Head) || captured.Head == nil || audit == nil || captured.Head.String() != audit.Tip {
 		return typed(ErrorConcurrency, "verify audited HEAD/ref", fmt.Errorf("%w: selected HEAD/ref does not match the audited lineage", managedread.ErrConcurrent))
+	}
+	if err := plainblock.CheckPublication(ctx, current, audit.Raw); err != nil {
+		return classifyRepositoryRead(ctx, "verify plaintext publication", err)
 	}
 	return nil
 }
