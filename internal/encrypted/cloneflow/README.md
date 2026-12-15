@@ -31,6 +31,17 @@ output for both `TestE4RoundTrip` subtests and the negative suffix cases.
 A test failure reports a phase or closed error category. Do not log the
 journal, decrypted data, private exchange or host material.
 
+For a focused check after restarting the laboratory, use the same verified
+tools and pins. Each invocation generates fresh synthetic identities and
+disposable repositories. A completed run does not restore any earlier
+controller or confer permission to access a real store.
+
+```sh
+go test -p 1 -timeout 45m -count=1 -tags=ed25519lab -race -v \
+  -run '^(TestGuarded|TestAutomaticGate|TestEncryptedIncrement)' \
+  ./internal/encrypted/cloneflow
+```
+
 ## What crosses each boundary
 
 1. The source is a locked disposable managed repository with three commits.
@@ -188,6 +199,9 @@ verified D2 bundle and reports its commit and tree IDs. The host supplies
 the transport callback only to an explicit refresh. That call checks
 the [installation permission](../bindinggate/) and the exact local route,
 then verifies and records D3. The older view can no longer release bytes.
+An interrupted scan without a new restriction requires another explicit
+refresh. A held authorization, a pending installation or a conflict
+continues to block that path.
 Status distinguishes D3 observed from D2 installed. Export needs its own
 approval for the exact physical destination and can never overwrite it.
 Once exported, plaintext remains in the recipient's custody.
@@ -209,10 +223,21 @@ The publisher stops before export and signing. The range and its descendants
 remain blocked for ordinary publication. Recovery can release a decision
 only after verified inclusion or a separate authorized review.
 
+Guarded and automatic grants have distinct scopes. The publication clock
+includes the permission check's trusted samples before the final transfer.
+The host retains the highest time even if a later check refuses the send.
+Replacing a granted loose branch ref with a new file containing the same
+object ID invalidates a guarded request. A [divergent replay](protected_replay_test.go)
+also consults the durable hold when another writer has independently
+published a byte-identical tree.
+
 ## Evidence and limits
 
 | Test | Scope |
 | --- | --- |
+| `TestGuardedIncrementReplacedRef`, `TestGuardedIncrementReplacedAfterPreparation` | Substitute a same-name, same-tip branch before observation or handoff. Preserve the hold and reject the operation. |
+| `TestAutomaticGateClockRegression` | Advance the permission clock beyond the next host sample. Preserve the maximum and the unknown disposition without sending. |
+| `TestGuardedAlreadySatisfiedReplay` | Two writers produce the same tree with different commit IDs. Reject replay before object import and preserve the original index, ref and decision. |
 | `TestCustodyRecoveryActivation` | Recover the exact lost receipt and retain a freeze after expiry even with a valid historical confirmation. |
 | `TestSupersedeInterruptedPolicyRun` | Close two rejected releases with separate proofs, recover a lost authorization reply and check discarded keys against the new data. |
 | `TestGuardedIncrementLostAcknowledgment` | Reserve before acceptance, bind the child, refuse ordinary publication, lose the reply, then release the decision once against verified inclusion. |
