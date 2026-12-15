@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"io/fs"
 	"strconv"
 	"strings"
 	"time"
@@ -276,8 +277,55 @@ func validateInvocation(invocation *Invocation) *ProtocolError {
 	if invocation.Globals.StoreSet && invocation.Command.Store == StoreForbidden {
 		return usageError("--store is not accepted by %s", invocation.Command.Name)
 	}
+	if invocation.Command.Store == StoreRequired && !invocation.Globals.StoreSet {
+		return usageError("%s requires --store PATH", invocation.Command.Name)
+	}
+	for _, option := range invocation.Command.Options {
+		if option.Required && !invocation.Options.Has(option.Name) {
+			return usageError("%s requires --%s %s", invocation.Command.Name, option.Name, option.ValueName)
+		}
+	}
 	if invocation.Command.Validate != nil {
 		return invocation.Command.Validate(invocation)
+	}
+	return nil
+}
+
+func validateEncrypted(invocation *Invocation) *ProtocolError {
+	// A missing value must not silently consume a following option.
+	validValue := func(text string) bool {
+		return strings.TrimSpace(text) != "" && !strings.HasPrefix(text, "-")
+	}
+	if invocation.Globals.StoreSet && !validValue(invocation.Globals.Store) {
+		return usageError("option --store requires PATH")
+	}
+	for _, option := range invocation.Command.Options {
+		text, supplied := invocation.Options.One(option.Name)
+		if !supplied || !option.TakesValue() {
+			continue
+		}
+		if !validValue(text) {
+			return usageError("option --%s requires %s", option.Name, option.ValueName)
+		}
+		switch option.Name {
+		case "pin", "revision":
+			if (len(text) != 40 && len(text) != 64) || strings.Trim(text, "0123456789abcdef") != "" {
+				return usageError("--%s requires a full lowercase hexadecimal outer commit ID", option.Name)
+			}
+		case "path":
+			if !fs.ValidPath(text) || strings.ContainsAny(text, "\\\x00") {
+				return usageError("--path requires a relative directory or .")
+			}
+		}
+	}
+	if invocation.Command.Name == CommandEncryptedPush {
+		create := invocation.Options.Has("new-empty")
+		if invocation.Options.Has("remote") != create || invocation.Options.Has("ref") != create || invocation.Globals.StoreSet != create {
+			return usageError("encrypted.push requires --store, --remote, --ref and --new-empty together or none of them")
+		}
+	}
+	if invocation.Options.Has("name") != invocation.Options.Has("email") {
+		return usageError("--name and --email must be provided together")
 	}
 	return nil
 }

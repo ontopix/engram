@@ -13,7 +13,13 @@ func WriteHelp(writer io.Writer, model *Model, invocation *Invocation) error {
 	}
 	if invocation != nil && invocation.Group != "" {
 		prefix := strings.Fields(invocation.Group)
-		if _, err := fmt.Fprintf(writer, "Usage:\n  engram %s COMMAND [ARGS]\n\nCommands:\n", invocation.Group); err != nil {
+		arguments := "[ARGS]"
+		if invocation.Group == "encrypted" {
+			arguments = "[OPTIONS]\n\nUse --store PATH for keys. It reads only public declarations.\n" +
+				"All other actions require --home DIR and a 32-byte binary unlock key on stdin.\n" +
+				"For clone and export, confirm the outer commit ID independently before using --pin."
+		}
+		if _, err := fmt.Fprintf(writer, "Usage:\n  engram %s COMMAND %s\n\nCommands:\n", invocation.Group, arguments); err != nil {
 			return err
 		}
 		var entries []helpEntry

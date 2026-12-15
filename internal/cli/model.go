@@ -41,6 +41,18 @@ const (
 	CommandPush                   CommandName = "push"
 	CommandSync                   CommandName = "sync"
 	CommandShared                 CommandName = "shared"
+	CommandEncryptedIdentity      CommandName = "encrypted.identity"
+	CommandEncryptedPublic        CommandName = "encrypted.public"
+	CommandEncryptedBackup        CommandName = "encrypted.backup"
+	CommandEncryptedRestore       CommandName = "encrypted.restore"
+	CommandEncryptedKeys          CommandName = "encrypted.keys"
+	CommandEncryptedPush          CommandName = "encrypted.push"
+	CommandEncryptedClone         CommandName = "encrypted.clone"
+	CommandEncryptedExport        CommandName = "encrypted.export"
+	CommandEncryptedPull          CommandName = "encrypted.pull"
+	CommandEncryptedSync          CommandName = "encrypted.sync"
+	CommandEncryptedStatus        CommandName = "encrypted.status"
+	CommandEncryptedRecover       CommandName = "encrypted.recover"
 	CommandVersion                CommandName = "version"
 )
 
@@ -50,12 +62,14 @@ const (
 	StoreAllowed StorePolicy = iota
 	StoreForbidden
 	StoreConditional
+	StoreRequired
 )
 
 type OptionSpec struct {
 	Name       string
 	Aliases    []string
 	ValueName  string
+	Required   bool
 	Repeatable bool
 	Allowed    []string
 }
@@ -124,8 +138,36 @@ func enumValue(name, valueName string, allowed []string, aliases ...string) Opti
 	return OptionSpec{Name: name, Aliases: aliases, ValueName: valueName, Allowed: allowed}
 }
 
+func requiredValue(name, valueName string) OptionSpec {
+	return OptionSpec{Name: name, Aliases: []string{"--" + name}, ValueName: valueName, Required: true}
+}
+
 func positionals(minimum, maximum int, names ...string) PositionalSpec {
 	return PositionalSpec{Names: names, Min: minimum, Max: maximum}
+}
+
+func encryptedCommand(name CommandName, summary, optionsUsage string, options ...OptionSpec) CommandSpec {
+	action := strings.TrimPrefix(string(name), "encrypted.")
+	usage := "engram encrypted " + action
+	store := StoreForbidden
+	if name == CommandEncryptedKeys {
+		store = StoreRequired
+		usage += " --store PATH"
+	} else {
+		usage += " --home DIR"
+		options = append([]OptionSpec{requiredValue("home", "DIR")}, options...)
+		if name == CommandEncryptedPush {
+			store = StoreConditional
+		}
+	}
+	if optionsUsage != "" {
+		usage += " " + optionsUsage
+	}
+	return CommandSpec{
+		Name: name, Path: []string{"encrypted", action}, Usage: usage, Summary: summary,
+		Positionals: positionals(0, 0), Store: store, Validate: validateEncrypted,
+		Options: options,
+	}
 }
 
 // DefaultModel is the single source of truth for the v1 command grammar.
@@ -134,12 +176,19 @@ func DefaultModel() *Model {
 	message := value("message", "MESSAGE", "-m")
 	state := enumValue("state", "STATE", []string{"accepted", "working", "staged"}, "--state")
 	maxAttempts := value("max-attempts", "N", "--max-attempts")
+	out := requiredValue("out", "FILE")
+	remote := requiredValue("remote", "REMOTE")
+	ref := requiredValue("ref", "REF")
+	pin := requiredValue("pin", "PIN")
+	to := requiredValue("to", "PATH")
+	directory := value("path", "DIRECTORY", "--path")
 
 	return &Model{
 		CommandGroups: []CommandGroupSpec{
 			{Name: "config", Summary: "Inspect and edit project setup and synchronization grants"},
 			{Name: "schema", Summary: "Inspect and copy schemas"},
 			{Name: "hooks", Summary: "Inspect and manage preparation-hook trust"},
+			{Name: "encrypted", Summary: "Manage experimental encrypted transport"},
 		},
 		HelpCategories: []HelpCategorySpec{
 			{Title: "Create, obtain, and connect stores", Commands: []string{"init", "clone", "attach", "detach", "setup", "config"}},
@@ -147,7 +196,7 @@ func DefaultModel() *Model {
 			{Title: "Work on the current draft", Commands: []string{"add", "fmt", "new", "mv", "schema"}},
 			{Title: "Accept and undo changes", Commands: []string{"commit", "revert"}},
 			{Title: "Manage hooks and trust", Commands: []string{"hooks"}},
-			{Title: "Synchronize repositories", Commands: []string{"pull", "push", "sync"}},
+			{Title: "Synchronize repositories", Commands: []string{"pull", "push", "sync", "encrypted"}},
 			{Title: "Diagnose and inspect runtime", Commands: []string{"doctor", "version"}},
 		},
 		Globals: []OptionSpec{
@@ -194,6 +243,24 @@ func DefaultModel() *Model {
 			{Name: CommandPull, Path: []string{"pull"}, Usage: "engram pull [REMOTE [BRANCH]] [--if-stale DURATION]\nengram pull --continue\nengram pull --abort", Summary: "Synchronize accepted history from a remote", Positionals: positionals(0, 2, "REMOTE", "BRANCH"), Options: []OptionSpec{flag("continue", "--continue"), flag("abort", "--abort"), value("if-stale", "DURATION", "--if-stale")}, Store: StoreAllowed, Validate: validatePull},
 			{Name: CommandPush, Path: []string{"push"}, Usage: "engram push [REMOTE [BRANCH]]", Summary: "Publish accepted history to a remote", Positionals: positionals(0, 2, "REMOTE", "BRANCH"), Store: StoreAllowed},
 			{Name: CommandSync, Path: []string{"sync"}, Usage: "engram sync [REMOTE [BRANCH]] [--max-attempts N] [--keep-replay] [--expect-remote BASE] [--lock-timeout DURATION]", Summary: "Integrate remote history and publish local history", Positionals: positionals(0, 2, "REMOTE", "BRANCH"), Options: []OptionSpec{maxAttempts, flag("keep-replay", "--keep-replay"), value("expect-remote", "BASE", "--expect-remote"), value("lock-timeout", "DURATION", "--lock-timeout")}, Store: StoreAllowed, Validate: validateSync},
+			encryptedCommand(CommandEncryptedIdentity, "Create a local identity and write its public key", "--out FILE", out),
+			encryptedCommand(CommandEncryptedPublic, "Export the public key", "--out FILE", out),
+			encryptedCommand(CommandEncryptedBackup, "Back up the local identity", "--out FILE", out),
+			encryptedCommand(CommandEncryptedRestore, "Restore a local identity", "--in FILE", requiredValue("in", "FILE")),
+			encryptedCommand(CommandEncryptedKeys, "List effective public key fingerprints for a directory", "[--path DIRECTORY]", directory),
+			encryptedCommand(CommandEncryptedPush, "Publish encrypted history",
+				"[--store PATH --remote REMOTE --ref REF --new-empty]",
+				value("remote", "REMOTE", "--remote"), value("ref", "REF", "--ref"), flag("new-empty", "--new-empty")),
+			encryptedCommand(CommandEncryptedClone, "Clone a store with a verified outer commit pin",
+				"--remote REMOTE --ref REF --pin PIN --to PATH [--name NAME --email EMAIL]",
+				remote, ref, pin, to, value("name", "NAME", "--name"), value("email", "EMAIL", "--email")),
+			encryptedCommand(CommandEncryptedExport, "Export a directory at a published outer commit",
+				"--remote REMOTE --ref REF --pin PIN --to PATH [--path DIRECTORY] [--revision OID]",
+				remote, ref, pin, to, directory, value("revision", "OID", "--revision")),
+			encryptedCommand(CommandEncryptedPull, "Integrate encrypted history", ""),
+			encryptedCommand(CommandEncryptedSync, "Synchronize encrypted history", ""),
+			encryptedCommand(CommandEncryptedStatus, "Inspect local encrypted transport state", ""),
+			encryptedCommand(CommandEncryptedRecover, "Recover an interrupted operation", ""),
 			{Name: CommandVersion, Path: []string{"version"}, Usage: "engram version [--format text|json]", Summary: "Show CLI and specification compatibility", Positionals: positionals(0, 0), Store: StoreForbidden},
 		},
 	}

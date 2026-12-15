@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -87,6 +88,131 @@ func TestParseGlobalOptionsBeforeAndAfterCommand(t *testing.T) {
 	}
 	if at, ok := invocation.Options.One("at"); !ok || at != "topics" {
 		t.Fatalf("--at = %q, %v", at, ok)
+	}
+}
+
+func TestEncryptedRequiredOptions(t *testing.T) {
+	model := DefaultModel()
+	for _, golden := range protocolCommandGoldens {
+		if golden.path[0] != "encrypted" {
+			continue
+		}
+		t.Run(string(golden.name), func(t *testing.T) {
+			inv, failed := Parse(model, golden.valid)
+			if failed != nil || inv.Group != "encrypted" || string(inv.Command.Name) != strings.Join(golden.path, ".") || len(inv.Arguments) != 0 {
+				t.Fatalf("Parse(%q) = %#v, %#v", golden.valid, inv, failed)
+			}
+			reject := func(args []string) {
+				t.Helper()
+				_, failure := Parse(model, args)
+				if failure == nil || failure.Error.Kind != ErrorUsage || failure.Command == nil || *failure.Command != golden.name {
+					t.Errorf("expected a usage error for %q, got %#v", args, failure)
+				}
+			}
+			// Each golden uses only the mandatory option/value pairs.
+			args := golden.valid
+			for i := 2; i < len(args); i += 2 {
+				key := strings.TrimPrefix(args[i], "--")
+				if key != "store" {
+					if got, ok := inv.Options.One(key); !ok || got != args[i+1] {
+						t.Errorf("Options.One(%q) = %q, %t", key, got, ok)
+					}
+				}
+				missing := slices.Concat(args[:i], args[i+2:])
+				reject(missing)
+				reject(slices.Concat(args, args[i:i+2]))
+				reject(append(missing, args[i], ""))
+			}
+			for _, extra := range [][]string{{"positional"}, {"--", "--extra"}, {"--key", "secret"}, {"--home", "again"}, {"--role", "owner"}} {
+				reject(slices.Concat(args, extra))
+			}
+		})
+	}
+}
+
+func TestEncryptedPushForms(t *testing.T) {
+	model := DefaultModel()
+	createOptions := [][]string{{"-s", "source"}, {"--remote", "example"}, {"--ref", "refs/heads/main"}, {"--new-empty"}}
+	all := (1 << len(createOptions)) - 1
+	for mask := 0; mask <= all; mask++ {
+		args := []string{"encrypted", "push", "--home", "dir"}
+		for i, option := range createOptions {
+			if mask&(1<<i) != 0 {
+				args = append(args, option...)
+			}
+		}
+		inv, failed := Parse(model, args)
+		if mask != 0 && mask != all {
+			if failed == nil || failed.Error.Kind != ErrorUsage {
+				t.Errorf("expected a usage error for %q, got %#v", args, failed)
+			}
+			continue
+		}
+		if failed != nil || inv.Globals.StoreSet != (mask == all) || inv.Options.Has("new-empty") != (mask == all) {
+			t.Fatalf("Parse(%q) = %#v, %#v", args, inv, failed)
+		}
+	}
+}
+
+func TestEncryptedOptionalArguments(t *testing.T) {
+	model := DefaultModel()
+	parse := func(action string, args ...string) OptionValues {
+		t.Helper()
+		inv, failed := Parse(model, append([]string{"encrypted", action}, args...))
+		if failed != nil {
+			t.Fatalf("Parse(%q): %v", args, failed.Error)
+		}
+		return inv.Options
+	}
+	for _, size := range []int{40, 64} {
+		pin, revision := strings.Repeat("a", size), strings.Repeat("b", size)
+		base := []string{"--home", "dir", "--remote", "example", "--ref", "refs/heads/main", "--pin", pin, "--to", "target"}
+		options := parse("clone", append(base, "--name", "Test User", "--email", "user@example.test")...)
+		if !options.Has("name") || !options.Has("email") {
+			t.Fatalf("clone options = %#v", options)
+		}
+		for _, path := range []string{".", "one/two"} {
+			keys := parse("keys", "--path", path, "-s", "source")
+			if got, _ := keys.One("path"); got != path || len(keys) != 1 {
+				t.Fatalf("keys options = %#v", keys)
+			}
+			options = parse("export", append(base, "--path", path, "--revision", revision)...)
+			if got, _ := options.One("revision"); got != revision || !options.Has("path") {
+				t.Fatalf("export options = %#v", options)
+			}
+		}
+	}
+}
+
+func TestEncryptedRejectsInvalidOptions(t *testing.T) {
+	model := DefaultModel()
+	pin := strings.Repeat("a", 64)
+	base := []string{"--home", "dir", "--remote", "example", "--ref", "refs/heads/main", "--to", "target", "--pin"}
+	reject := func(action string, args ...string) {
+		t.Helper()
+		_, failed := Parse(model, append([]string{"encrypted", action}, args...))
+		if failed == nil || failed.Error.Kind != ErrorUsage {
+			t.Errorf("expected a usage error for encrypted %s %q, got %#v", action, args, failed)
+		}
+	}
+	reject("prepare", "--home", "dir")
+	reject("status", "--home", "--help")
+	reject("keys", "-s", "source", "--home", "dir")
+	reject("keys", "-s", "source", "--store", "other")
+	reject("push", "--home", "dir", "-s", "", "--remote", "example", "--ref", "ref", "--new-empty")
+	reject("push", "--home", "dir", "-s", "source", "--remote", "example", "--ref", "ref", "--new-empty", "--new-empty")
+	reject("clone", append(base, pin, "--name", "Test")...)
+	reject("clone", append(base, pin, "--email", "user@example.test")...)
+	reject("clone", append(base, pin, "--path", ".")...)
+	reject("export", append(base, pin, "--name", "Test", "--email", "user@example.test")...)
+	for _, bad := range []string{"HEAD", pin[:39], pin[:41], pin[:63], pin + "0", strings.ToUpper(pin), pin[:63] + "g"} {
+		reject("clone", append(base, bad)...)
+		reject("export", append(base, bad)...)
+		reject("export", append(base, pin, "--revision", bad)...)
+	}
+	for _, path := range []string{"", "/absolute", "..", "sub/../other", "a\\b"} {
+		reject("keys", "-s", "source", "--path", path)
+		reject("export", append(base, pin, "--path", path)...)
 	}
 }
 
@@ -226,8 +352,8 @@ func TestModelHasUniqueCanonicalCommandsAndAliases(t *testing.T) {
 			}
 		}
 	}
-	if len(commands) != 36 {
-		t.Fatalf("command count = %d, want 36", len(commands))
+	if len(commands) != 48 {
+		t.Fatalf("command count = %d, want 48", len(commands))
 	}
 }
 

@@ -18,6 +18,18 @@ type commandGolden struct {
 	store StorePolicy
 }
 
+// storeVariant returns the arguments to test with an explicit store before
+// or after the command. The first push also needs the destination options.
+func (g commandGolden) storeVariant() []string {
+	switch g.name {
+	case CommandEncryptedKeys:
+		return []string{"encrypted", "keys"}
+	case CommandEncryptedPush:
+		return []string{"encrypted", "push", "--home", "local", "--remote", "example", "--ref", "refs/heads/main", "--new-empty"}
+	}
+	return g.valid
+}
+
 // protocolCommandGoldens is deliberately independent of DefaultModel. It is
 // the interface gate which makes a command addition, removal, rename, usage
 // change, or store-policy change an explicit protocol review.
@@ -57,6 +69,18 @@ var protocolCommandGoldens = []commandGolden{
 	{CommandPull, []string{"pull"}, "engram pull [REMOTE [BRANCH]] [--if-stale DURATION]\nengram pull --continue\nengram pull --abort", []string{"pull", "--abort"}, StoreAllowed},
 	{CommandPush, []string{"push"}, "engram push [REMOTE [BRANCH]]", []string{"push"}, StoreAllowed},
 	{CommandSync, []string{"sync"}, "engram sync [REMOTE [BRANCH]] [--max-attempts N] [--keep-replay] [--expect-remote BASE] [--lock-timeout DURATION]", []string{"sync", "origin", "main", "--max-attempts", "2", "--lock-timeout", "5s"}, StoreAllowed},
+	{CommandEncryptedIdentity, []string{"encrypted", "identity"}, "engram encrypted identity --home DIR --out FILE", []string{"encrypted", "identity", "--home", "local", "--out", "key.pub"}, StoreForbidden},
+	{CommandEncryptedPublic, []string{"encrypted", "public"}, "engram encrypted public --home DIR --out FILE", []string{"encrypted", "public", "--home", "local", "--out", "key.pub"}, StoreForbidden},
+	{CommandEncryptedBackup, []string{"encrypted", "backup"}, "engram encrypted backup --home DIR --out FILE", []string{"encrypted", "backup", "--home", "local", "--out", "backup"}, StoreForbidden},
+	{CommandEncryptedRestore, []string{"encrypted", "restore"}, "engram encrypted restore --home DIR --in FILE", []string{"encrypted", "restore", "--home", "local", "--in", "backup"}, StoreForbidden},
+	{CommandEncryptedKeys, []string{"encrypted", "keys"}, "engram encrypted keys --store PATH [--path DIRECTORY]", []string{"encrypted", "keys", "--store", "memory"}, StoreRequired},
+	{CommandEncryptedPush, []string{"encrypted", "push"}, "engram encrypted push --home DIR [--store PATH --remote REMOTE --ref REF --new-empty]", []string{"encrypted", "push", "--home", "local"}, StoreConditional},
+	{CommandEncryptedClone, []string{"encrypted", "clone"}, "engram encrypted clone --home DIR --remote REMOTE --ref REF --pin PIN --to PATH [--name NAME --email EMAIL]", []string{"encrypted", "clone", "--home", "local", "--remote", "example", "--ref", "refs/heads/main", "--pin", strings.Repeat("b", 40), "--to", "target"}, StoreForbidden},
+	{CommandEncryptedExport, []string{"encrypted", "export"}, "engram encrypted export --home DIR --remote REMOTE --ref REF --pin PIN --to PATH [--path DIRECTORY] [--revision OID]", []string{"encrypted", "export", "--home", "local", "--remote", "example", "--ref", "refs/heads/main", "--pin", strings.Repeat("a", 64), "--to", "target"}, StoreForbidden},
+	{CommandEncryptedPull, []string{"encrypted", "pull"}, "engram encrypted pull --home DIR", []string{"encrypted", "pull", "--home", "local"}, StoreForbidden},
+	{CommandEncryptedSync, []string{"encrypted", "sync"}, "engram encrypted sync --home DIR", []string{"encrypted", "sync", "--home", "local"}, StoreForbidden},
+	{CommandEncryptedStatus, []string{"encrypted", "status"}, "engram encrypted status --home DIR", []string{"encrypted", "status", "--home", "local"}, StoreForbidden},
+	{CommandEncryptedRecover, []string{"encrypted", "recover"}, "engram encrypted recover --home DIR", []string{"encrypted", "recover", "--home", "local"}, StoreForbidden},
 	{CommandVersion, []string{"version"}, "engram version [--format text|json]", []string{"version"}, StoreForbidden},
 }
 
@@ -119,6 +143,8 @@ func TestInterfaceGateRootAndGroupHelpExact(t *testing.T) {
 		{"config before", []string{"--help", "config"}, configHelpGolden},
 		{"config after", []string{"config", "--help"}, configHelpGolden},
 		{"config attachment", []string{"config", "attachment", "--help"}, configAttachmentHelpGolden},
+		{"encrypted before", []string{"--help", "encrypted"}, encryptedHelpGolden},
+		{"encrypted after", []string{"encrypted", "--help"}, encryptedHelpGolden},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -132,37 +158,38 @@ const rootHelpGolden = "Usage:\n" +
 	"  engram [GLOBAL-OPTIONS] COMMAND [ARGS]\n\n" +
 	"These are the engram commands grouped by workflow:\n\n" +
 	"Create, obtain, and connect stores:\n" +
-	"  init      Create or initialize a managed store\n" +
-	"  clone     Clone a managed store into a new directory\n" +
-	"  attach    Attach a store through a project memory manifest\n" +
-	"  detach    Detach a store from a project memory manifest\n" +
-	"  setup     Converge project memories and agent-harness integration\n" +
-	"  config    Inspect and edit project setup and synchronization grants\n\n" +
+	"  init       Create or initialize a managed store\n" +
+	"  clone      Clone a managed store into a new directory\n" +
+	"  attach     Attach a store through a project memory manifest\n" +
+	"  detach     Detach a store from a project memory manifest\n" +
+	"  setup      Converge project memories and agent-harness integration\n" +
+	"  config     Inspect and edit project setup and synchronization grants\n\n" +
 	"Inspect state:\n" +
-	"  status    Show working draft and initial candidate status\n" +
-	"  shared    Verify the last observed shared revision\n" +
-	"  diff      Show changes between store states\n" +
-	"  log       Show accepted store history\n" +
-	"  check     Validate a snapshot, candidate, or transition\n" +
-	"  routines  List the routines a store declares\n\n" +
+	"  status     Show working draft and initial candidate status\n" +
+	"  shared     Verify the last observed shared revision\n" +
+	"  diff       Show changes between store states\n" +
+	"  log        Show accepted store history\n" +
+	"  check      Validate a snapshot, candidate, or transition\n" +
+	"  routines   List the routines a store declares\n\n" +
 	"Work on the current draft:\n" +
-	"  add       Add working draft changes to the initial candidate\n" +
-	"  fmt       Regenerate catalog and routine listing regions\n" +
-	"  new       Create one typed record and update its catalog\n" +
-	"  mv        Move one record and preserve link meaning\n" +
-	"  schema    Inspect and copy schemas\n\n" +
+	"  add        Add working draft changes to the initial candidate\n" +
+	"  fmt        Regenerate catalog and routine listing regions\n" +
+	"  new        Create one typed record and update its catalog\n" +
+	"  mv         Move one record and preserve link meaning\n" +
+	"  schema     Inspect and copy schemas\n\n" +
 	"Accept and undo changes:\n" +
-	"  commit    Prepare, validate, and accept the initial candidate\n" +
-	"  revert    Revert an accepted commit through a new transaction\n\n" +
+	"  commit     Prepare, validate, and accept the initial candidate\n" +
+	"  revert     Revert an accepted commit through a new transaction\n\n" +
 	"Manage hooks and trust:\n" +
-	"  hooks     Inspect and manage preparation-hook trust\n\n" +
+	"  hooks      Inspect and manage preparation-hook trust\n\n" +
 	"Synchronize repositories:\n" +
-	"  pull      Synchronize accepted history from a remote\n" +
-	"  push      Publish accepted history to a remote\n" +
-	"  sync      Integrate remote history and publish local history\n\n" +
+	"  pull       Synchronize accepted history from a remote\n" +
+	"  push       Publish accepted history to a remote\n" +
+	"  sync       Integrate remote history and publish local history\n" +
+	"  encrypted  Manage experimental encrypted transport\n\n" +
 	"Diagnose and inspect runtime:\n" +
-	"  doctor    Diagnose integration and recovery state\n" +
-	"  version   Show CLI and specification compatibility\n\n" +
+	"  doctor     Diagnose integration and recovery state\n" +
+	"  version    Show CLI and specification compatibility\n\n" +
 	"Global options:\n" +
 	"  -s, --store PATH       Select a store root\n" +
 	"      --format FORMAT    Set output format: text or json\n" +
@@ -171,6 +198,25 @@ const rootHelpGolden = "Usage:\n" +
 	"  -h, --help             Show help\n" +
 	"  -V, --version          Show CLI version\n\n" +
 	"Run 'engram COMMAND --help' for more information on a command.\n"
+
+const encryptedHelpGolden = "Usage:\n  engram encrypted COMMAND [OPTIONS]\n\n" +
+	"Use --store PATH for keys. It reads only public declarations.\n" +
+	"All other actions require --home DIR and a 32-byte binary unlock key on stdin.\n" +
+	"For clone and export, confirm the outer commit ID independently before using --pin.\n\n" +
+	"Commands:\n" +
+	"  identity  Create a local identity and write its public key\n" +
+	"  public    Export the public key\n" +
+	"  backup    Back up the local identity\n" +
+	"  restore   Restore a local identity\n" +
+	"  keys      List effective public key fingerprints for a directory\n" +
+	"  push      Publish encrypted history\n" +
+	"  clone     Clone a store with a verified outer commit pin\n" +
+	"  export    Export a directory at a published outer commit\n" +
+	"  pull      Integrate encrypted history\n" +
+	"  sync      Synchronize encrypted history\n" +
+	"  status    Inspect local encrypted transport state\n" +
+	"  recover   Recover an interrupted operation\n" +
+	"\nRun 'engram encrypted COMMAND --help' for more information on a command.\n"
 
 const schemaHelpGolden = "Usage:\n  engram schema COMMAND [ARGS]\n\n" +
 	"Commands:\n" +
@@ -220,11 +266,11 @@ func TestInterfaceGateGlobalOptionsBeforeAndAfterEveryCommand(t *testing.T) {
 					struct {
 						name string
 						args []string
-					}{"store before", append([]string{"--store", "memory"}, golden.valid...)},
+					}{"store before", append([]string{"--store", "memory"}, golden.storeVariant()...)},
 					struct {
 						name string
 						args []string
-					}{"store after", append(append([]string(nil), golden.valid...), "-s", "memory")},
+					}{"store after", append(append([]string(nil), golden.storeVariant()...), "-s", "memory")},
 				)
 			}
 			for _, variant := range variants {
@@ -250,6 +296,12 @@ func TestInterfaceGateGlobalOptionsBeforeAndAfterEveryCommand(t *testing.T) {
 				}
 			}
 
+			if golden.store == StoreRequired {
+				_, failure := Parse(model, golden.storeVariant())
+				if failure == nil || failure.Error.Kind != ErrorUsage || failure.Error.Message != string(golden.name)+" requires --store PATH" {
+					t.Errorf("missing required store failure = %#v", failure)
+				}
+			}
 			if golden.store == StoreForbidden {
 				for _, args := range [][]string{
 					append([]string{"--store", "memory", "--format", "json"}, golden.valid...),
@@ -311,8 +363,8 @@ func TestInterfaceGateExactTextJSONQuietAndNoColorForEveryCommand(t *testing.T) 
 			}
 			if golden.store != StoreForbidden {
 				for _, storedArgs := range [][]string{
-					append([]string{"--store", "memory", "--format", "json"}, golden.valid...),
-					append(append([]string(nil), golden.valid...), "-s", "memory", "--format", "json"),
+					append([]string{"--store", "memory", "--format", "json"}, golden.storeVariant()...),
+					append(append([]string(nil), golden.storeVariant()...), "-s", "memory", "--format", "json"),
 				} {
 					status, stdout, stderr = runGateApp(app, storedArgs)
 					assertGateIO(t, status, stdout, stderr, 0, wantJSON, "")
@@ -373,6 +425,8 @@ func TestInterfaceGateRepresentativeErrorsHaveExactBytes(t *testing.T) {
 	}{
 		{"missing command text", nil, "", rootHelpGolden},
 		{"missing group subcommand text", []string{"schema"}, "", "engram: schema requires a subcommand\n\n" + schemaHelpGolden},
+		{"missing encrypted action", []string{"encrypted"}, "", "engram: encrypted requires a subcommand\n\n" + encryptedHelpGolden},
+		{"missing encrypted home JSON", []string{"encrypted", "push", "--format", "json"}, `{"version":1,"command":"encrypted.push","outcome":"error","exit_status":2,"result":{},"error":{"kind":"usage","message":"encrypted.push requires --home DIR"}}` + "\n", ""},
 		{"missing command arguments text", []string{"clone"}, "", "engram: clone requires URL\n\nUsage:\n  engram clone URL [PATH]\n"},
 		{"missing command arguments JSON", []string{"clone", "--format", "json"}, "{\"version\":1,\"command\":\"clone\",\"outcome\":\"error\",\"exit_status\":2,\"result\":{},\"error\":{\"kind\":\"usage\",\"message\":\"clone requires URL\"}}\n", ""},
 		{"unknown command text suggestion", []string{"statsu"}, "", "engram: unknown command \"statsu\"\n\nDid you mean 'status'?\n"},

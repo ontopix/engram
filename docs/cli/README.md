@@ -2,7 +2,7 @@
 
 **Version:** v1
 **Status:** Draft
-**Revision:** 2026-12-14
+**Revision:** 2026-12-15
 **Normative status:** Non-normative with respect to the engram standard
 
 This document defines the observable contract of the reference `engram`
@@ -72,6 +72,19 @@ engram
 ├── pull
 ├── push
 ├── sync
+├── encrypted
+│   ├── identity
+│   ├── public
+│   ├── backup
+│   ├── restore
+│   ├── keys
+│   ├── push
+│   ├── clone
+│   ├── export
+│   ├── pull
+│   ├── sync
+│   ├── status
+│   └── recover
 └── version
 ```
 
@@ -91,6 +104,7 @@ Authority is intentionally centralized:
 | `hooks` | Core §8 and Appendix C |
 | local Git guard | Git annex §5 |
 | `pull`, `push`, `sync` | Git annex §7 and Appendix B |
+| `encrypted` | Experimental encrypted transport under this CLI contract (§10.5) |
 | `doctor` | CLI integration checks; Git annex Appendix B for managed recovery |
 | `version` | This CLI contract |
 
@@ -132,7 +146,7 @@ description:
 | Work on the current draft | `add`, `fmt`, `new`, `mv`, `schema` |
 | Accept and undo changes | `commit`, `revert` |
 | Manage hooks and trust | `hooks` |
-| Synchronize repositories | `pull`, `push`, `sync` |
+| Synchronize repositories | `pull`, `push`, `sync`, `encrypted` |
 | Diagnose and inspect runtime | `doctor`, `version` |
 
 In human text mode, invoking `engram` without a command writes the same root
@@ -168,7 +182,9 @@ owner of an independent store.
 `push`, `sync`, `config sync`, and `doctor` without a positional path. It is not
 accepted by `init`, `clone`, `attach`, `detach`, `setup`, the other `config`
 commands, `schema inventory`, `version`, explicit-path or snapshot-pair `check`,
-or positional-path `doctor`.
+or positional-path `doctor`. The `encrypted` group never discovers a store.
+`encrypted keys` and `encrypted push --new-empty` require an explicit
+`--store PATH` or `-s PATH`. All other encrypted forms reject both spellings.
 
 Unless a command says otherwise, command paths are relative to the selected
 store. Logical paths in output are store-root-relative and use `/`. Host paths
@@ -182,13 +198,18 @@ successful text, not errors or JSON.
 
 ### 2.1 Network and authority boundary
 
-`clone`, `pull`, `push`, `sync`, `shared --refresh`, and declarative `setup` are the only built-in
-commands that initiate repository network access, plus `commit` when
-synchronization is requested with `--sync` or granted for the clone
-([§10.3](#103-sync)). Setup may clone a configured store only when its
-`.memory/<name>` destination is absent; it never fetches an existing store.
+Outside the explicit `encrypted` group, repository network access is limited
+to `clone`, `pull`, `push`, `sync`, `shared --refresh`, declarative `setup` and
+`commit` when synchronization is requested with `--sync` or granted for the
+clone ([§10.3](#103-sync)). Setup may clone a configured store only when its
+`.memory/<name>` destination is absent. It never fetches an existing store.
 Otherwise, local inspection, editing, staging, attachment, acceptance, and
 recovery do not fetch or publish implicitly.
+
+Within `encrypted`, only `push`, `clone`, `export`, `pull`, `sync`, and `recover`
+may contact a remote repository. `identity`, `public`, `backup`, `restore`,
+`keys`, and `status` are local. Ordinary commands never select encrypted
+transport implicitly.
 
 Repository-network Git never prompts and never waits without bound. `ssh`
 runs in batch mode, so a passphrase, password, or unknown host key fails the
@@ -354,7 +375,7 @@ from `message`.
 | `cancelled` | Caller interruption observed before another causal failure |
 | `internal` | Violated CLI invariant or recognized impossible state |
 | `capability` | Unsupported platform, Git, specification feature, required object/history availability, or protocol representation |
-| `trust` | Missing authorization for the selected preparation-hook set |
+| `trust` | Missing authorization for the selected preparation-hook set or failed encrypted unlock check |
 | `hook` | Hook launch or execution failure, or rejection of hook-produced state under core §8 |
 | `network` | Transport, credential, fetch, or push failure |
 | `conflict` | Content, preservation, or history conflict requiring caller action |
@@ -569,6 +590,7 @@ flags do not change JSON shape.
 | `pull` | `state`, `remote`, full `remote_ref`, `before`, `after`, `fetched`, `replayed`, `conflicts`, nullable `changes`, managed-store `validation`, nullable `candidate_validation`, root-to-tip `audits` |
 | `push` | `state`, `remote`, full `remote_ref`, `remote_observed`, nullable remote `before`, local `after`, `commits`, nullable `changed`, managed-store `validation`, root-to-tip `audits` |
 | `sync` | `state`, `remote`, full `remote_ref`, `attempts`, `before` and `after` Git states, nullable `remote_before` and `remote_after`, `fetched`, `replayed`, `published`, nullable `stop`, nullable managed-store `validation` |
+| `encrypted.<action>` | `profile` string, `state` string, `recovery_required` boolean, optional strings `fingerprint` and `pin`, optional `keys` array of strings |
 | `version` | `cli_version`, ordered `core_versions`, `annex_versions`, `git` capability object, `build` object |
 
 Nested objects are closed in protocol v1:
@@ -1597,6 +1619,79 @@ grants future access. A failed refresh never falls back to cached success.
   already exist and be controlled by the caller. Files have no execute bits.
   An existing export is never replaced. Keep the export isolated from writers,
   read maps, pins, schemas and evidence from it, and dispose of it after use.
+
+### 10.5 `encrypted` (experimental)
+
+```text
+engram encrypted identity --home DIR --out FILE
+engram encrypted public --home DIR --out FILE
+engram encrypted backup --home DIR --out FILE
+engram encrypted restore --home DIR --in FILE
+engram encrypted keys --store PATH [--path DIRECTORY]
+engram encrypted push --home DIR [--store PATH --remote REMOTE --ref REF --new-empty]
+engram encrypted clone --home DIR --remote REMOTE --ref REF --pin PIN --to PATH [--name NAME --email EMAIL]
+engram encrypted export --home DIR --remote REMOTE --ref REF --pin PIN --to PATH [--path DIRECTORY] [--revision OID]
+engram encrypted pull --home DIR
+engram encrypted sync --home DIR
+engram encrypted status --home DIR
+engram encrypted recover --home DIR
+```
+
+All arguments are options. `keys` uses only public declarations in the
+selected store. It rejects `--home` and reads no standard input. Every
+other action requires `--home DIR` and an unlock key supplied as exactly
+32 raw bytes on standard input followed by EOF. Supply no encoding or
+trailing newline. Empty input produces a `trust` error (exit 2, empty
+result) before platform checks or any operation. Help and parsing consume
+no key material. The key has no command-line option.
+
+The JSON command name is `encrypted.<action>`, for example `encrypted.clone`.
+Results contain only the metadata in §3.3. They never include memory
+contents, paths or secrets.
+
+#### Public keys and inheritance
+
+Edit public declarations under `.engram/pubkeys/` at the store root or at
+any directory level and commit them like other files. There are no roles
+or separate permission commands. Each declaration is a regular file
+directly in that directory named `<name>.pub`, where `<name>` matches
+`[a-z0-9][a-z0-9_-]{0,62}`. Its entire content is one ASCII line with
+exactly one space between fields and one mandatory final LF, without
+quotes. The angle brackets below mark placeholders.
+
+```text
+engram-pubkey-v1 <hybrid-age-recipient> <Ed25519-public-key>
+```
+
+The hybrid age recipient starts with `age1pq`. The Ed25519 public key is
+64 lowercase hexadecimal digits. The fingerprint is the lowercase
+hexadecimal SHA-256 digest of the complete line including the LF. The
+filename does not enter the digest.
+
+`keys` resolves the union of declarations at the requested directory and
+all ancestors up to the store root. A child can add keys. It cannot
+override inherited keys by reusing a filename. Identical fingerprints
+count once. Reusing either component in a different key pair is an error.
+A store with no declarations remains valid in plaintext and returns
+`state` equal to `resolved` and `keys` equal to `[]`. If declarations exist,
+encrypted publication requires at least one key at the root.
+
+#### Publication and access
+
+For the first `push`, supply `--store`, `--remote`, `--ref`, and `--new-empty`
+together. The last flag attests that the operator independently verified a
+new, empty, dedicated destination. For a subsequent `push`, omit all four.
+
+For `clone` and `export`, supply an independently confirmed outer repository
+commit ID as `--pin`. For `clone`, supply `--name` and `--email` together or
+omit both. For `export`, `--revision` selects a previously published outer
+commit. Both `--pin` and `--revision` take a full lowercase hexadecimal
+object ID (40 digits for SHA-1 or 64 for SHA-256). A revision never
+replaces the independent pin.
+
+For `keys` and `export`, `--path` selects a relative directory using `/`
+separators or `.` for the store root. Use a normalized path without empty,
+`.` or `..` components.
 
 ## 11. Advisory and runtime commands
 

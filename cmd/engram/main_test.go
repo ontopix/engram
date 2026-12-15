@@ -253,13 +253,68 @@ func TestExecutableRealCommandSurface(t *testing.T) {
 	assertExecutableError(t, binary, root, environment, "add", "usage",
 		[]string{"--store", store, "add", "../outside", "--format", "json"})
 
+	// Resolving public keys works without a private identity or stdin.
+	covered["encrypted.keys"]++
+	t.Run("encrypted.keys/no-declarations", func(t *testing.T) {
+		result := assertExecutableResult(t, binary, root, environment, "encrypted.keys", "ok", 0,
+			[]string{"-s", store, "encrypted", "keys", "--path", ".", "--format", "json"},
+			"profile", "state", "keys", "recovery_required")
+		keys, ok := result["keys"].([]any)
+		_, profile := result["profile"].(string)
+		if !ok || len(keys) != 0 || !profile || result["state"] != "resolved" || result["recovery_required"] != false {
+			t.Fatalf("unexpected key resolution: %#v", result)
+		}
+	})
+
+	// Every other action rejects empty stdin before checking the platform,
+	// opening input files or creating local state.
+	const encryptedRemote = "https://example.invalid/repo.git"
+	pin := strings.Repeat("a", 64)
+	for _, test := range []struct {
+		action  string
+		options []string
+	}{
+		{"identity", []string{"--out", "key.pub"}},
+		{"public", []string{"--out", "key.pub"}},
+		{"backup", []string{"--out", "backup"}},
+		{"restore", []string{"--in", "backup"}},
+		{"push", nil},
+		{"push", []string{"--store", "source", "--remote", encryptedRemote, "--ref", "refs/heads/main", "--new-empty"}},
+		{"clone", []string{"--remote", encryptedRemote, "--ref", "refs/heads/main", "--pin", pin, "--to", "target"}},
+		{"export", []string{"--remote", encryptedRemote, "--ref", "refs/heads/main", "--pin", pin, "--to", "target"}},
+		{"pull", nil},
+		{"sync", nil},
+		{"status", nil},
+		{"recover", nil},
+	} {
+		command := "encrypted." + test.action
+		covered[command]++
+		name := command + "/empty-stdin"
+		if test.action == "push" && len(test.options) != 0 {
+			name += "-new-empty"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			home := filepath.Join(dir, "private-home")
+			args := append([]string{"--format", "json", "encrypted", test.action, "--home", home}, test.options...)
+			envelope := assertExecutableError(t, binary, dir, environment, command, "trust", args)
+			result, ok := envelope["result"].(map[string]any)
+			if !ok || len(result) != 0 {
+				t.Fatalf("unlock failure exposed a result: %#v", result)
+			}
+			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+				t.Fatalf("unexpected state after unlock failure: %v, %v", entries, err)
+			}
+		})
+	}
+
 	model := cli.DefaultModel()
 	if len(covered) != len(model.Commands) {
 		t.Fatalf("real command coverage has %d command families, model has %d: %#v", len(covered), len(model.Commands), covered)
 	}
 	for _, specification := range model.Commands {
 		if covered[string(specification.Name)] == 0 {
-			t.Errorf("compiled-binary success coverage is missing %s", specification.Name)
+			t.Errorf("compiled-binary coverage is missing %s", specification.Name)
 		}
 	}
 }
@@ -289,7 +344,7 @@ func assertExecutableResult(t *testing.T, binary, directory string, environment 
 	return result
 }
 
-func assertExecutableError(t *testing.T, binary, directory string, environment []string, command, kind string, arguments []string) {
+func assertExecutableError(t *testing.T, binary, directory string, environment []string, command, kind string, arguments []string) map[string]any {
 	t.Helper()
 	envelope := runExecutableEnvelope(t, binary, directory, environment, 2, arguments...)
 	if envelope["command"] != command || envelope["outcome"] != "error" {
@@ -299,6 +354,7 @@ func assertExecutableError(t *testing.T, binary, directory string, environment [
 	if !ok || protocolError["kind"] != kind {
 		t.Fatalf("protocol error = %#v, want kind %q", envelope["error"], kind)
 	}
+	return envelope
 }
 
 func runExecutableEnvelope(t *testing.T, binary, directory string, environment []string, wantStatus int, arguments ...string) map[string]any {
