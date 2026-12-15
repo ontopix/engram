@@ -9,6 +9,12 @@ publish the complete memory. An additional key declared below the root
 can export its subtree. Only explicit encrypted operations contact this
 destination. The GitHub adapter still needs a live two-machine pilot.
 
+Release archives include the encryption guide, the Ed25519 helper source
+and build instructions, and the [standalone rehearsals](../tools/scoped/README.md).
+Provision and verify the external providers separately on each supported
+host. An encrypted data queue can reconcile a competing update or a lost
+acknowledgement within one command. Inspect the queue after any failure.
+
 ### Upgrade from rc.12
 
 Ordinary keyless stores retain their existing workflow. Review any

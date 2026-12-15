@@ -138,6 +138,22 @@ func TestReleaseAssetsBindSkillsAndUnicodeProvenance(t *testing.T) {
 		"examples/integrations/routine-controller/main.go":                    false,
 		"examples/integrations/routine-controller/scenarios.py":               false,
 		"tools/shared-pilot/lab.py":                                           false,
+		"docs/scoped-encryption.md":                                           false,
+		"internal/encrypted/ageprovider/EXPERIMENT.md":                        false,
+		"internal/encrypted/ageprovider/pins.go":                              false,
+		"internal/encrypted/controller/README.md":                             false,
+		"internal/encrypted/bundle/data.go":                                   false,
+		"internal/encrypted/githubgit/README.md":                              false,
+		"internal/encrypted/labsign/README.md":                                false,
+		"tools/ed25519check/README.md":                                        false,
+		"tools/ed25519check/check.c":                                          false,
+		"tools/ed25519check/build-linux.sh":                                   false,
+		"tools/scoped/README.md":                                              false,
+		"tools/scoped/github-pilot.md":                                        false,
+		"tools/scoped/rehearse.sh":                                            false,
+		"tools/scoped/load.py":                                                false,
+		"tools/scoped/queue_rehearsal.py":                                     false,
+		"tools/scoped/scale.py":                                               false,
 		"examples/minimal/.engram/root.yaml":                                  false,
 		"examples/schema-versions/.engram/schemas/journal-entry@v3.md":        false,
 		"examples/integrations/generic-json/session-context.sh":               false,
@@ -152,6 +168,15 @@ func TestReleaseAssetsBindSkillsAndUnicodeProvenance(t *testing.T) {
 		"examples/packages/project/README.md":                                 false,
 	}
 	for _, current := range assets {
+		if strings.HasPrefix(current.name, "tools/scoped/") || strings.HasPrefix(current.name, "tools/ed25519check/") ||
+			strings.HasPrefix(current.name, "internal/encrypted/") {
+			if _, listed := want[current.name]; !listed {
+				t.Errorf("unexpected encryption asset %s", current.name)
+			}
+			if (current.mode.Perm()&0o111 != 0) != strings.HasSuffix(current.name, ".sh") {
+				t.Errorf("unexpected executable mode for %s", current.name)
+			}
+		}
 		if _, exists := want[current.name]; exists {
 			want[current.name] = true
 		}

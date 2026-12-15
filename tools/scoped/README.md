@@ -159,6 +159,9 @@ Exit `1` indicates an audit discrepancy or harness failure.
 
 ## Interrupted updates
 
+This source-only exercise needs the full Engram source tree. Release
+archives include the standalone smoke, queue, scale and load tests above.
+
 Exercise the controller against real local Git upload and receive services
 with delayed advertisements and lost replies. Run from the repository root
 with the native provider variables above, Go and the pinned modules already

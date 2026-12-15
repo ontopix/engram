@@ -2,6 +2,9 @@
 
 ## Unreleased — 2026-12-15
 
+- Release archives include the scoped encryption prerequisites, point
+  validator source and standalone rehearsal tools. The host supplies
+  the independently verified native executables.
 - The experimental encrypted CLI adds a local queue inspection with
   `encrypted status --queue`, one-shot `encrypted sync --drain` and a
   bounded foreground `encrypted sync --watch DURATION`. Data workers
