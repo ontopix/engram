@@ -41,6 +41,15 @@ Stop on disagreement. Never copy secrets, content or private paths to CI.
 | Confidentiality inspection | Inspect decompressed external objects and diagnostics for every synthetic marker, path, inner ID, message and private key. Record visible timing, box sizes and public signing metadata. |
 | Cost and recovery | Measure elapsed time, memory, process and disk peaks, packet growth, backup restoration and clean acquisition. Report host-specific limits and failures. |
 
+After each round, retain the two pins outside the test channel. A pin
+identifies a signed observation. Record local integration and pending
+work separately. Use the source checkout's
+[offline comparison](README.md#comparing-independent-observations)
+on a fresh capture and retain the signed record digest with the result.
+Repeat after restoring the writer. If either point is missing, keep both
+environments and pause publication. An earlier common ancestor cannot
+resolve which of two later views is current.
+
 The pilot ends with a review of the evidence. Keep any unsettled
 obligation and both independent checkpoints. Retiring the test channel,
 issuing release tags and migrating real stores require separate decisions.

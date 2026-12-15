@@ -26,6 +26,63 @@ an unauthorized local change, late admission, historical exports across
 scope changes, revocation and the decompressed outer Git inventory.
 This exercises one host only.
 
+## Comparing independent observations
+
+These two source-checkout tools exercise continuity of the public
+`engram-scoped/v1` history. They run offline. Use a trusted Python 3.9+
+interpreter, system Git with `--no-lazy-fetch` and libsodium 1.0.21 or
+later at a trusted location. The Ed25519 adapter lives in
+`tools/encrypted-transport/primitives.py`. Use a trusted absolute
+`SODIUM_LIBRARY` path if libsodium is outside its default locations.
+
+For a disposable rehearsal, use the same provider variables as in the
+smoke test. The script provisions a temporary local service. It presents
+two different signed children of the same original publication to two
+writers and compares their observations. It exercises loss of the first
+home and restoration with the latest pin. The control case deliberately
+uses only the common ancestor in the test fixture.
+
+```sh
+python3 -I -B tools/scoped/fork_rehearsal.py /absolute/path/to/engram
+```
+
+For an existing synthetic pilot, obtain a private bare capture of the
+**outer** repository through an approved connection. Use a fresh,
+operator-created bare database with one direct branch, its reachable
+objects only and no external object stores. The directory must be
+physical, owned by the operator and private (0700). Keep the capture
+unchanged throughout the audit. Never accept a repository configuration
+or executable from a peer. Check the capture with `git fsck --strict`.
+
+Use the exact original destination string and branch. Supply pins retained
+independently by the clients after authenticated operations. Copying
+the current tip out of the capture cannot establish continuity.
+
+```sh
+umask 077
+python3 -I -B tools/scoped/checkpoint.py "$private_bare" \
+  --remote "$approved_destination" --ref refs/heads/main \
+  --pin "$pin_from_a" --pin "$pin_from_b"
+```
+
+On success the private JSON reports the head, digest, publication and
+object counts, and the publication number of each supplied pin in argument
+order. Keep this output separately from Git and the identity backup.
+Supply `--pin "$head:$digest"` on later comparisons. The digest covers
+the exact head record and its signature. An earlier client can legitimately
+be behind if the later history includes its point. A missing point or a
+different digest requires investigation before another write.
+
+The reader checks raw Git IDs, exact commit and tree bytes, canonical
+records, previous authorizations, Ed25519 signatures, framed payload
+digests, hybrid age envelope structure and the captured object inventory.
+It never opens an identity or decrypts a packet. It cannot verify
+recipient possession, equivalence to the private Git tree, unadvertised
+server objects or a rollback of all independently kept evidence. First
+contact and any recovery still require a separately trusted origin.
+This tool has no authority to advance a controller, merge views or
+authorize a retry.
+
 ## Scale rehearsal
 
 Use the same provider variables as above and Python 3.9 or later.

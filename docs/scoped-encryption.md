@@ -403,6 +403,30 @@ the destination and any private staging before choosing a new output
 path. An older valid archive and its matching digest cannot establish
 that this was the newest copy.
 
+## Comparing observations before recovery
+
+Preserve the original root public file and a recent authenticated
+`pin` from **each** writer independently of the remote and the identity
+backups. Retain the previous observation until the new one has been
+compared. A pin marks what an environment observed. Check separately
+whether it has integrated the change and whether it has pending work.
+
+When two writers report different tips, check whether both occur on
+one authenticated line. One writer may simply be behind. The
+[offline comparison](../tools/scoped/README.md#comparing-independent-observations)
+in the source checkout can check a private transport capture without
+either writer's decryption key. Keep the report private. If the pins
+cannot be reconciled, pause both writers and preserve their homes,
+checkouts and evidence. Do not retry with an earlier pin to get past a
+rejection.
+
+After total loss of a controller, restore its identity separately.
+Use the original trusted public file and the latest independently
+confirmed pin on the agreed line for the replacement clone. Two
+different signed histories can share the same first publication.
+The initial pin alone cannot distinguish which later history the lost
+writer already accepted.
+
 ## Recovery and limits
 
 - `encrypted public` writes the same public bytes again. `encrypted backup`
