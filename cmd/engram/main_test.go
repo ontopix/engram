@@ -278,6 +278,8 @@ func TestExecutableRealCommandSurface(t *testing.T) {
 		{"public", []string{"--out", "key.pub"}},
 		{"backup", []string{"--out", "backup"}},
 		{"restore", []string{"--in", "backup"}},
+		{"backup", []string{"--checkpoint", "--out", "recovery"}},
+		{"restore", []string{"--checkpoint", "--in", "recovery", "--expect-backup", strings.Repeat("a", 64)}},
 		{"backup", []string{"--pending", "--out", "archive"}},
 		{"restore", []string{"--pending", "--in", "archive", "--expect-backup", strings.Repeat("a", 64), "--to", "review"}},
 		{"push", nil},
@@ -297,8 +299,8 @@ func TestExecutableRealCommandSurface(t *testing.T) {
 		name := command + "/empty-stdin"
 		if test.action == "push" && len(test.options) != 0 {
 			name += "-new-empty"
-		} else if len(test.options) > 0 && test.options[0] == "--pending" {
-			name += "-pending"
+		} else if len(test.options) > 0 && (test.options[0] == "--pending" || test.options[0] == "--checkpoint") {
+			name += strings.TrimPrefix(test.options[0], "-")
 		} else if (test.action == "sync" || test.action == "status") && len(test.options) > 0 {
 			name += strings.TrimPrefix(test.options[0], "-")
 		}

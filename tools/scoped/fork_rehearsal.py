@@ -75,6 +75,9 @@ def exercise(tr, cp):
     tr.accept(dict(agent=0, marker="left", calls=[]))
     left = tr.enc(0, "sync", "--drain")["pin"]
     copy_a, a = capture("left.git", left)
+    guarded = tr.root / "left.enc"
+    saved = tr.enc(0, "backup", "--checkpoint", "--out", guarded)
+    assert saved["state"] == "backed-up-checkpoint" and saved["pin"] == left
     # Model a server showing the same signed ancestor again. Only the
     # temporary, locally created service is changed. No client state is reset.
     git(bare, "update-ref", "--no-deref", ref, first, left)
@@ -108,9 +111,22 @@ def exercise(tr, cp):
     # controller by starting from its identity backup in a new empty home.
     shutil.rmtree(tr.homes[0])
     tr.homes[0].mkdir()
-    assert tr.enc(0, "restore", "--in", identity)["state"] == "restored"
+    recovered = tr.enc(0, "restore", "--in", guarded, "--checkpoint", "--expect-backup", saved["backup_sha256"])
+    assert recovered["state"] == "restored-checkpoint" and recovered["pin"] == left
     target = tr.root / "replacement"
     request = [*tr.access[:4], "--root-key", tr.root / "0.pub", "--to", target]
+    # Even though the ancestor is present on both views, the restored
+    # state requires the missing child and its digest as well.
+    denied("clone", *request, "--pin", first)
+    denied("export", *request, "--pin", first, "--path", ".")
+    assert not os.path.lexists(target) and tr.enc(0, "status")["pin"] == left
+    print("Checkpoint backup rejected clone and export with a stale common pin", flush=True)
+
+    # A standalone identity backup has no such minimum. Exercise it in a
+    # different empty home as a control, never as an automatic fallback.
+    tr.homes[0] = tr.root / "unbound"
+    tr.homes[0].mkdir()
+    assert tr.enc(0, "restore", "--in", identity)["state"] == "restored"
     # A cold observation classifies a missing required ancestor as a conflict.
     denied("clone", *request, "--pin", left, kind="conflict")
     assert not os.path.lexists(target) and tr.enc(0, "status")["state"] == "unbound"

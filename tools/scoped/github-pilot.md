@@ -39,6 +39,7 @@ Stop on disagreement. Never copy secrets, content or private paths to CI.
 | Connectivity failure | Interrupt a synthetic attempt before or after dispatch. A retained pending state blocks further sends. Recovery requires exact evidence. An unchanged parent alone is inconclusive. |
 | Independent comparison | Both hosts confirm the same signed heads. A rollback of a known checkpoint is rejected. Conflicting views require stopping both writers. |
 | Confidentiality inspection | Inspect decompressed external objects and diagnostics for every synthetic marker, path, inner ID, message and private key. Record visible timing, box sizes and public signing metadata. |
+| Checkpoint recovery | After a confirmed write, run `encrypted backup --checkpoint` and retain the digest independently. Advance the other writer, restore into an empty home with `--checkpoint --expect-backup` and clone again. Verify both observations and the complete checkout before enabling the replacement. |
 | Cost and recovery | Measure elapsed time, memory, process and disk peaks, packet growth, backup restoration and clean acquisition. Report host-specific limits and failures. |
 
 After each round, retain the two pins outside the test channel. A pin

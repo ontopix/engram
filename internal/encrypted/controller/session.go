@@ -89,15 +89,28 @@ func (s *session) status(st string) Result {
 
 func (s *session) purpose() string { return outergit.ScopedProfile + "/" + s.member().Pair }
 
+// A restored member cannot silently reopen an older unbound journal
+// or state from another installation of the same identity. Portable
+// pending archives keep their original, installation-independent purpose.
+func (s *session) statePurpose() string {
+	if s.keys.StateBinding != ([32]byte{}) {
+		return s.purpose() + "/restored/" + hex.EncodeToString(s.keys.StateBinding[:])
+	}
+	return s.purpose()
+}
+
 func (s *session) load() error {
 	b, err := s.store.Read(stateName)
 	if err != nil {
 		return ErrConflict
 	}
 	if b == nil {
+		if s.keys.StateBinding != ([32]byte{}) {
+			return ErrTrust
+		}
 		return nil
 	}
-	plain, err := keyvault.Unseal(s.master, s.purpose(), b)
+	plain, err := keyvault.Unseal(s.master, s.statePurpose(), b)
 	if err != nil {
 		return ErrTrust
 	}
@@ -115,7 +128,7 @@ func (s *session) save() error {
 		return ErrConflict
 	}
 	defer clear(plain)
-	sealed, err := keyvault.Seal(s.master, s.purpose(), plain)
+	sealed, err := keyvault.Seal(s.master, s.statePurpose(), plain)
 	if err != nil {
 		return ErrCapability
 	}
@@ -170,6 +183,9 @@ func cycle(ctx context.Context, req Request, master []byte, w *worker) (Result, 
 		if b, e := state.Read(stateName); e != nil || b != nil {
 			return Result{}, ErrConflict
 		}
+		if req.Checkpoint {
+			return restoreCheckpoint(ctx, state, age, master, req)
+		}
 		var p keyvault.Public
 		if req.Action == "encrypted.identity" {
 			p, err = keyvault.Create(ctx, vault, master, age, "member")
@@ -212,6 +228,12 @@ func cycle(ctx context.Context, req Request, master []byte, w *worker) (Result, 
 	case "encrypted.backup":
 		if req.Pending {
 			break
+		}
+		if req.Checkpoint {
+			return s.backupCheckpoint(ctx)
+		}
+		if keys.StateBinding != ([32]byte{}) {
+			return Result{}, ErrConflict
 		}
 		data, err := keyvault.Backup(ctx, vault, master, age)
 		if err != nil || securestate.WritePrivate(req.Out, data) != nil {

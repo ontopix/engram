@@ -33,7 +33,7 @@ type Request struct {
 	NewEmpty, Continue, Abort               bool
 	Queue, Drain                            bool
 	Watch                                   time.Duration
-	Pending                                 bool
+	Pending, Checkpoint                     bool
 	ExpectBackup                            string
 }
 
@@ -124,12 +124,12 @@ func resolve(req Request) (Result, error) {
 // Run borrows master for the duration of the request. Public inspection is
 // available even where private cryptographic providers are unavailable.
 func Run(ctx context.Context, req Request, master []byte) (Result, error) {
-	if req.Pending {
+	if req.Pending || req.Checkpoint {
 		backup, restore := req.Action == "encrypted.backup", req.Action == "encrypted.restore"
-		if !backup && !restore || req.Home == "" || req.Path != "" || req.Ref != "" || req.Pin != "" || req.RootKey != "" ||
+		if req.Pending && req.Checkpoint || !backup && !restore || req.Home == "" || req.Path != "" || req.Ref != "" || req.Pin != "" || req.RootKey != "" ||
 			req.Revision != "" || req.Name != "" || req.Email != "" || req.NewEmpty || req.Abort || req.Continue || req.Remote != "" || req.Store != "" ||
 			backup && (req.Out == "" || req.In != "" || req.To != "" || req.ExpectBackup != "") ||
-			restore && (req.In == "" || req.To == "" || req.Out != "" || len(req.ExpectBackup) != 64 ||
+			restore && (req.In == "" || (req.To != "") != req.Pending || req.Out != "" || len(req.ExpectBackup) != 64 ||
 				strings.Trim(req.ExpectBackup, "0123456789abcdef") != "") {
 			return Result{}, ErrConflict
 		}

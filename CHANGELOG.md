@@ -2,6 +2,10 @@
 
 ## Unreleased — 2026-12-15
 
+- Encrypted identity backups can preserve a signed observation using
+  `--checkpoint`. A restored environment requires the original binding
+  and refuses histories that omit the archived point. Standalone
+  identity and pending work backups keep their existing formats.
 - Encrypted queue workers divide large data-only backlogs at verified
   Git commits. Partial publications preserve previously shared subtree
   snapshots. Pending backups can contain several encrypted ranges

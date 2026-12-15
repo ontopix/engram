@@ -39,8 +39,10 @@ For a disposable rehearsal, use the same provider variables as in the
 smoke test. The script provisions a temporary local service. It presents
 two different signed children of the same original publication to two
 writers and compares their observations. It exercises loss of the first
-home and restoration with the latest pin. The control case deliberately
-uses only the common ancestor in the test fixture.
+home and restoration with a protected checkpoint. The replacement must
+refuse both clone and export on the other branch even when given the
+common ancestor. The control deliberately uses a standalone identity
+and the same ancestor in a separate test environment.
 
 ```sh
 python3 -I -B tools/scoped/fork_rehearsal.py /absolute/path/to/engram
@@ -255,7 +257,13 @@ selected notes and verifies one copy of each from a fresh clone.
 
 ```sh
 python3 -I -B tools/scoped/pending_rehearsal.py "$NEW"
+python3 -I -B tools/scoped/pending_rehearsal.py "$NEW" --checkpoint
 ```
+
+The checkpoint variant restores a protected observation before acquiring
+a newer signed tip. It also checks a replacement journal, a missing
+journal, a stale backup, the wrong unlock input, a different destination
+and renewal of an already restored identity.
 
 Each load test prints the report directory. Use a new directory with `--out` or
 let the script choose a temporary one. The `events.jsonl` file records each

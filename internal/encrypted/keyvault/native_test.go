@@ -196,3 +196,83 @@ func TestNativeRejections(t *testing.T) {
 		t.Fatal("exported tampered identity")
 	}
 }
+
+func TestCheckpointMember(t *testing.T) {
+	ctx, master, age := t.Context(), testMaster(t), native(t)
+	vault := func() string { return filepath.Join(temp(t), "vault") }
+	dir := vault()
+	pub, err := Create(ctx, dir, master, age, "member")
+	must(t, err)
+	image, err := Backup(ctx, dir, master, age)
+	must(t, err)
+	cut, cancel := context.WithCancel(ctx)
+	defer cancel()
+	partial := vault()
+	if RestoreCheckpoint(cut, partial, master, age, image, func(Public, [32]byte) error {
+		cancel()
+		return nil
+	}) == nil {
+		t.Fatal("canceled restore succeeded")
+	}
+	if _, err := os.Lstat(partial); !os.IsNotExist(err) {
+		t.Fatal("published despite cancellation after checkpoint")
+	}
+	var last [32]byte
+	for n := 0; n < 2; n++ {
+		dst := vault()
+		failed := func(p Public, b [32]byte) error {
+			if _, err := os.Lstat(dst); !os.IsNotExist(err) {
+				t.Fatal("identity visible before checkpoint")
+			}
+			return unavailable
+		}
+		if RestoreCheckpoint(ctx, dst, master, age, image, failed) == nil {
+			t.Fatal("failed persistence accepted")
+		}
+		if _, err := os.Lstat(dst); !os.IsNotExist(err) {
+			t.Fatal("identity despite failed persistence")
+		}
+		var binding [32]byte
+		err = RestoreCheckpoint(ctx, dst, master, age, image, func(p Public, b [32]byte) error {
+			if !reflect.DeepEqual(p, pub) || b == last || b == ([32]byte{}) {
+				t.Fatal("member or binding")
+			}
+			binding = b
+			return nil
+		})
+		must(t, err)
+		k, err := Open(ctx, dst, master, age)
+		must(t, err)
+		if k.StateBinding != binding || !reflect.DeepEqual(pub, k.Public) || k.Administrator != nil {
+			t.Fatal("restored capabilities")
+		}
+		checkSigning(t, k.Public.Writer, k.Writer, true)
+		if _, err = Backup(ctx, dst, master, age); err == nil {
+			t.Fatal("unbound export of guarded identity")
+		}
+		image, err = CheckpointImage(ctx, dst, master, age, k)
+		must(t, err)
+		k.StateBinding = last
+		if _, err = CheckpointImage(ctx, dst, master, age, k); err == nil {
+			t.Fatal("installation swap")
+		}
+		k.Destroy()
+		if _, err = Restore(ctx, vault(), master, age, image); err == nil {
+			t.Fatal("unbound restore of guarded identity")
+		}
+		last = binding
+	}
+	for _, role := range []string{"owner", "recovery"} {
+		dir := vault()
+		_, err := Create(ctx, dir, master, age, role)
+		must(t, err)
+		foreign, err := Backup(ctx, dir, master, age)
+		must(t, err)
+		if RestoreCheckpoint(ctx, vault(), master, age, foreign, func(Public, [32]byte) error {
+			t.Fatal("foreign role reached persistence")
+			return nil
+		}) == nil {
+			t.Fatal("foreign role accepted")
+		}
+	}
+}

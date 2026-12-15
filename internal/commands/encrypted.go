@@ -25,6 +25,7 @@ func registerEncrypted(app *cli.App, registry string) {
 				Pin: arg("pin"), RootKey: arg("root-key"), To: arg("to"), Revision: arg("revision"), Name: arg("name"), Email: arg("email"), NewEmpty: inv.Options.Has("new-empty")}
 			req.Queue, req.Drain = inv.Options.Has("queue"), inv.Options.Has("drain")
 			req.Pending, req.ExpectBackup = inv.Options.Has("pending"), arg("expect-backup")
+			req.Checkpoint = inv.Options.Has("checkpoint")
 			if value, ok := inv.Options.One("watch"); ok {
 				duration, err := time.ParseDuration(value)
 				if err != nil || duration <= 0 {
@@ -85,7 +86,10 @@ func registerEncrypted(app *cli.App, registry string) {
 					lines = append(lines, fmt.Sprintf("batches %d", *r.Batches))
 				}
 				if r.BackupSHA256 != "" {
-					lines = append(lines, "backup_sha256 "+r.BackupSHA256, fmt.Sprintf("pending_commits %d", r.PendingCommits))
+					lines = append(lines, "backup_sha256 "+r.BackupSHA256)
+				}
+				if r.PendingCommits != 0 {
+					lines = append(lines, fmt.Sprintf("pending_commits %d", r.PendingCommits))
 				}
 				if r.Recovery {
 					lines = append(lines, "recovery required")

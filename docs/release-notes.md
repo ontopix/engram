@@ -31,6 +31,13 @@ boundaries. Each intermediate publication preserves the previous
 subtree projections. Ordinary push and sync still use one publication.
 After a stop, check the queue and reconcile any uncertain delivery.
 
+For a bound identity use `encrypted backup --checkpoint`. Keep the
+returned digest independently and restore with `--checkpoint` and
+`--expect-backup`. A replacement must verify the saved publication
+and its signed digest before acquiring the history. Use the same or a
+newer compatible reader for these backups. Existing identity-only
+archives remain readable and contain no history requirement.
+
 To protect accepted data before its next sync, use a separate
 `encrypted backup --pending` and retain the digest independently.
 After restoring the writer identity and acquiring the published history,

@@ -344,6 +344,25 @@ commits if the writing environment can be lost before the next sync.
 Use an independently pinned [batch helper](../tools/ed25519check/README.md)
 to group point checks within each command.
 
+## Protecting an environment after the first verified exchange
+
+Use an identity backup with `--checkpoint` for a bound environment.
+Refresh it after a confirmed exchange and before retiring the machine.
+A checkpoint holds the exact original signer, endpoint and branch and
+the most recent authenticated observation. Check for pending operations
+first. Record the returned fingerprint, pin and `backup_sha256` through
+a separate trusted channel. Keep the unlock key separate from the backup.
+An older identity-only backup works for a new identity installation, but
+has no minimum history requirement of its own.
+
+On restoration Engram writes the private checkpoint before installing a
+freshly bound identity. Only that installation can consume the restored
+journal. An interrupted restore may leave state in the target directory.
+Preserve that directory for diagnosis and retry in a fresh empty home.
+Do not reuse a standalone identity backup or an older digest to work
+around a rejection. A home restored with a checkpoint requires this
+mode for any future identity backup.
+
 ## Recovering a writer with unpublished work
 
 Keep three items separately under your control. Preserve the unlock
@@ -355,14 +374,15 @@ fresh filename for each backup. Keep an independent record of the
 writer fingerprint, destination, initial root key and recent trusted pin.
 
 ```sh
-engram encrypted backup --home "$home_a" --out "$safe/identity.enc" <"$unlock_a"
+engram encrypted backup --home "$home_a" --out "$safe/identity.enc" --checkpoint <"$unlock_a"
 engram encrypted status --home "$home_a" --queue <"$unlock_a"
 engram encrypted backup --home "$home_a" --out "$safe/work-1.enc" --pending <"$unlock_a"
 ```
 
-The last command needs a ready queue. Retain the returned
-`backup_sha256` and commit count through a trusted channel independent
-of the archive. Transfer the encrypted files to independent storage.
+The last command needs a ready queue. Keep the two returned
+`backup_sha256` values separately identified as `identity_digest` and
+`work_digest`. Keep them and the pending commit count through a trusted
+channel independent of the archives. Transfer the encrypted files to independent storage.
 The archive covers this invocation's accepted data suffix. Later commits,
 drafts, staged work and requests waiting in a host inbox require separate
 care. Key edits, an incomplete installation, a conflict in progress or an
@@ -377,12 +397,13 @@ Verify its fingerprint. Clone the original destination with an
 independently confirmed root and pin. The remote can have advanced.
 
 ```sh
-engram encrypted restore --home "$new_home" --in "$safe/identity.enc" <"$unlock_a"
+engram encrypted restore --home "$new_home" --in "$safe/identity.enc" \
+  --checkpoint --expect-backup "$identity_digest" <"$unlock_a"
 engram encrypted clone --home "$new_home" --remote "$remote" --ref "$ref" \
   --pin "$trusted_pin" --root-key "$root_pub" --to "$new_checkout" \
   --name "$writer_name" --email "$writer_email" <"$unlock_a"
 engram encrypted restore --home "$new_home" --in "$safe/work-1.enc" \
-  --pending --expect-backup "$trusted_digest" --to "$review" <"$unlock_a"
+  --pending --expect-backup "$work_digest" --to "$review" <"$unlock_a"
 ```
 
 Keep the active clone clean and at its verified base until the review
@@ -425,15 +446,19 @@ Use the original trusted public file and the latest independently
 confirmed pin on the agreed line for the replacement clone. Two
 different signed histories can share the same first publication.
 The initial pin alone cannot distinguish which later history the lost
-writer already accepted.
+writer already accepted. A checkpoint backup for that writer requires
+the replacement history to include the archived publication with its
+exact signed digest, even if the supplied pin is older. Later observations
+still require independent evidence.
 
 ## Recovery and limits
 
-- `encrypted public` writes the same public bytes again. `encrypted backup`
-  exports the authenticated private identity. `encrypted restore` requires
+- `encrypted public` writes the same public bytes again. Plain `encrypted backup`
+  exports the authenticated private identity from an original home. `encrypted restore` requires
   that backup, its original unlock key and a new private home. Verify
-  the returned fingerprint independently. An identity backup does not restore a
-  checkout, a pending write or the latest trusted checkpoint.
+  the returned fingerprint independently. Use `--checkpoint` for the
+  protected observation and `--pending` for accepted work awaiting
+  publication. Neither installs the active checkout.
 - After an uncertain transfer, keep the same home. `encrypted status`
   reports the outstanding operation. `encrypted recover` checks inclusion
   of the original signed commit or a competing child on the same conditional

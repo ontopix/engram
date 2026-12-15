@@ -21,7 +21,10 @@ type Public struct {
 
 // Keys belongs to the caller of Open. Never log or serialize private fields.
 type Keys struct {
-	Public                Public
+	Public Public
+	// StateBinding is nonzero only for a member restored with its authenticated
+	// transport checkpoint. Opening the identity alone grants no operation.
+	StateBinding          [32]byte           `json:"-" yaml:"-"`
 	Identity              []byte             `json:"-" yaml:"-"`
 	Writer, Administrator ed25519.PrivateKey `json:"-" yaml:"-"`
 }
@@ -40,9 +43,11 @@ func (k *Keys) Destroy() {
 }
 
 // One fixed-size encrypted record for all roles. The canonical hybrid age
-// identity has no trailing newline. Absent signing seeds are zero padding.
+// identity has no trailing newline. The final field holds an owner seed,
+// a bound member's journal binding or zero padding, as marked by byte 0.
 const (
 	memberRole   = 1
+	boundMember  = 0x80 | memberRole // member with an installation-specific state binding
 	ownerRole    = 2
 	recoveryRole = 3
 
@@ -54,28 +59,33 @@ const (
 )
 
 func material(record []byte, recipient string) (*Keys, error) {
-	writer, admin := record[writerAt:adminAt], record[adminAt:]
+	writer, last := record[writerAt:adminAt], record[adminAt:]
 	zero := make([]byte, ed25519.SeedSize)
 	hasWriter := subtle.ConstantTimeCompare(writer, zero) == 0
-	hasAdmin := subtle.ConstantTimeCompare(admin, zero) == 0
+	hasLast := subtle.ConstantTimeCompare(last, zero) == 0
 	var role string
 	switch {
-	case record[0] == memberRole && hasWriter && !hasAdmin:
+	case record[0] == memberRole && hasWriter && !hasLast:
 		role = "member"
-	case record[0] == ownerRole && hasWriter && hasAdmin:
+	case record[0] == boundMember && hasWriter && hasLast:
+		role = "member"
+	case record[0] == ownerRole && hasWriter && hasLast:
 		role = "owner"
-	case record[0] == recoveryRole && !hasWriter && !hasAdmin:
+	case record[0] == recoveryRole && !hasWriter && !hasLast:
 		role = "recovery"
 	default:
 		return nil, unavailable
 	}
 	k := &Keys{Public: Public{Role: role, Recipient: recipient}, Identity: bytes.Clone(record[1:writerAt])}
+	if record[0] == boundMember {
+		copy(k.StateBinding[:], last)
+	}
 	if hasWriter {
 		k.Writer = ed25519.NewKeyFromSeed(writer)
 		k.Public.Writer = k.Writer.Public().(ed25519.PublicKey)
 	}
-	if hasAdmin {
-		k.Administrator = ed25519.NewKeyFromSeed(admin)
+	if role == "owner" {
+		k.Administrator = ed25519.NewKeyFromSeed(last)
 		k.Public.Administrator = k.Administrator.Public().(ed25519.PublicKey)
 		if k.Public.Administrator.Equal(k.Public.Writer) {
 			k.Destroy()
@@ -173,8 +183,11 @@ func Open(ctx context.Context, dir string, master []byte, age *ageprovider.Provi
 // Backup returns the original authenticated ciphertext for private export.
 func Backup(ctx context.Context, dir string, master []byte, age *ageprovider.Provider) ([]byte, error) {
 	k, image, err := load(ctx, dir, master, age)
-	k.Destroy()
-	return image, err
+	defer k.Destroy()
+	if err != nil || k.StateBinding != ([32]byte{}) {
+		return nil, unavailable
+	}
+	return image, nil
 }
 
 // Restore validates the entire backup before installing the same ciphertext
@@ -190,7 +203,7 @@ func Restore(ctx context.Context, dir string, master []byte, age *ageprovider.Pr
 		return Public{}, unavailable
 	}
 	defer k.Destroy()
-	if publish(ctx, dir, image) != nil {
+	if k.StateBinding != ([32]byte{}) || publish(ctx, dir, image) != nil {
 		return Public{}, unavailable
 	}
 	return k.Public, nil

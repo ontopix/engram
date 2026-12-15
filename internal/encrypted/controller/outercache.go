@@ -24,7 +24,7 @@ func (s *session) outerPurpose(i int) string {
 		Pin, Digest string
 		Helper      [32]byte
 	}{s.binding(), s.state.Anchor, s.state.Pin, s.state.Digest, s.helper})
-	return fmt.Sprintf("%s/outer-2/%s/%d", s.purpose(), hash(data), i)
+	return fmt.Sprintf("%s/outer-2/%s/%d", s.statePurpose(), hash(data), i)
 }
 
 func outerName(i int) string { return fmt.Sprintf("scoped-outer-%02d.cache", i) }

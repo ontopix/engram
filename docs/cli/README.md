@@ -1625,8 +1625,8 @@ grants future access. A failed refresh never falls back to cached success.
 ```text
 engram encrypted identity --home DIR --out FILE
 engram encrypted public --home DIR --out FILE
-engram encrypted backup --home DIR --out FILE [--pending]
-engram encrypted restore --home DIR --in FILE [--pending --expect-backup SHA256 --to PATH]
+engram encrypted backup --home DIR --out FILE [--checkpoint|--pending]
+engram encrypted restore --home DIR --in FILE [--checkpoint --expect-backup SHA256|--pending --expect-backup SHA256 --to PATH]
 engram encrypted keys --store PATH [--path DIRECTORY]
 engram encrypted push --home DIR [--store PATH --remote REMOTE --ref REF --new-empty]
 engram encrypted clone --home DIR --remote REMOTE --ref REF --pin PIN --to PATH [--root-key FILE] [--name NAME --email EMAIL]
@@ -1729,9 +1729,35 @@ automatically resumes a prior invocation's uncertain handoff.
 
 #### Offline recovery of accepted work
 
-Without `--pending`, backup and restore operate on the environment
-identity alone. Preserve the unlock input independently. Restoring an
+Without either mode, backup and restore operate on the environment
+identity alone. This original format carries no independent history
+observation. Preserve the unlock input independently. Restoring an
 identity requires a new private home.
+
+With `--checkpoint`, backup seals the identity together with its original
+signer, exact destination, branch, object format, local transport identity
+where applicable, observed outer pin and signed record digest. The
+environment must already have an authenticated observation and no
+unresolved publication, installation or replay. Use a fresh private file
+outside the home and Git. Success returns `backed-up-checkpoint`, the
+fingerprint, the pin and `backup_sha256`. Keep the digest independently.
+This mode does not include accepted but unpublished commits or a checkout.
+
+For this mode, restore requires `--checkpoint --expect-backup SHA256`
+and an empty private home. Supply the original unlock input. A successful
+`restored-checkpoint` returns the fingerprint, pin and archive digest.
+Restoration installs a new local binding to the protected observation.
+A clone or export must satisfy both that observation and the independently
+supplied pin. A more recent valid descendant is allowed. A stale input
+pin cannot lower the restored requirement. A restore makes no network
+request, installs no checkout and grants no publishing authority.
+
+A checkpoint-restored home requires `--checkpoint` for subsequent identity
+backups. If its bound state is missing or belongs to another installation,
+operations requiring that state fail. Retain an interrupted restoration
+for inspection and start again in a new empty home. A coherent rollback
+of the backup and its reference digest cannot be detected from those
+two files alone.
 
 With `--pending`, backup seals the exact data commits after the verified
 base for that same identity. It requires a clean checkout, root membership,

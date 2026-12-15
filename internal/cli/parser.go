@@ -292,10 +292,13 @@ func validateInvocation(invocation *Invocation) *ProtocolError {
 }
 
 func validateEncrypted(invocation *Invocation) *ProtocolError {
+	pending, checkpoint := invocation.Options.Has("pending"), invocation.Options.Has("checkpoint")
+	if pending && checkpoint {
+		return usageError("--pending and --checkpoint are mutually exclusive")
+	}
 	if invocation.Command.Name == CommandEncryptedRestore {
-		pending := invocation.Options.Has("pending")
-		if invocation.Options.Has("expect-backup") != pending || invocation.Options.Has("to") != pending {
-			return usageError("--pending, --expect-backup and --to must be provided together")
+		if invocation.Options.Has("expect-backup") != (pending || checkpoint) || invocation.Options.Has("to") != pending {
+			return usageError("--checkpoint or --pending requires --expect-backup, and only --pending requires --to")
 		}
 	}
 	if v, ok := invocation.Options.One("watch"); ok {

@@ -16,15 +16,31 @@ separate master and custody boundary for offline recovery.
   derives its public keys. Call `defer keys.Destroy()` after success. Clearing
   Go buffers is best effort. The host controls copies, swap and crash dumps.
 - `Backup(ctx, dir, master, age)` authenticates and returns the original
-  170 encrypted bytes. The host handles protected export. Keep the owner
-  backup separate from the recovery identity.
+  170 encrypted bytes for a standalone identity. The host handles
+  protected export. Keep the owner backup separate from the recovery
+  identity.
 - `Restore(ctx, dir, master, age, backup)` validates before writing and
   installs those exact bytes under the same rules as creation. It returns
   the restored public material. The original master is required.
 
-The local record contains one role byte, the 77-byte hybrid identity and
-two 32-byte signing seed slots. Unused slots contain zeros. The identity
-AAD is versioned and independent of location so backups can move. Compare
+The original record contains a role byte, the 77-byte hybrid identity and
+two 32-byte signing seed slots. Unused slots contain zeros.
+
+For a member restored with a checkpoint, the high bit of the member
+discriminator marks a state-bound installation. The last 32 bytes hold a
+fresh random binding instead of padding. These bytes cannot serve as a
+signing seed. The controller includes the binding in the authenticated
+journal and cache purposes. Existing standalone images retain their
+encoding. Older readers reject the marked form. Ordinary backup and
+restore cannot convert it to a standalone member. `CheckpointImage`
+returns a member image for the authenticated outer archive only.
+`RestoreCheckpoint` requires a successful durable state callback before
+publishing the member. Two installations from the same backup cannot
+exchange their journals. This does not detect rollback of the complete
+installation or of the independent backup digest.
+
+The identity AAD is versioned and independent of location so backups
+can move. Compare
 the role, recipient and signing public keys with independent trusted pins
 before use. Another valid image under the same master can be substituted.
 The host owns rollback detection, authorization and role history.
