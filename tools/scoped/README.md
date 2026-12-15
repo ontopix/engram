@@ -1,4 +1,6 @@
-# Local scoped encryption rehearsal
+# Scoped encryption rehearsals
+
+## Local smoke test
 
 Use Bash 3.2 or newer on macOS or Linux, Git, Python 3.6+ (standard library)
 and a trusted Engram executable with `encrypted clone/export --root-key`.
@@ -53,3 +55,64 @@ The old key must be denied. A fresh clone with the new key must preserve
 the historical bytes. The scoped reader checks both the earlier and
 current directory. This exercises 10,004 inner commits in five accepted
 outer publications. It does not simulate 10,004 network pushes.
+
+## Short multiwriter load test
+
+Use Python 3.9+, the provider variables above and a trusted CLI binary. Each
+agent is one synthetic writer with its own key, home and Git checkout on the
+same host. All writers use the real CLI. There are no model calls.
+
+Run a two-minute local baseline and repeat with a different build.
+
+```sh
+python3 -I -B tools/scoped/load.py "$OLD" --agents 10 --rate 10 --duration 2m --burst 2 --out /tmp/engram-before
+python3 -I -B tools/scoped/load.py "$NEW" --agents 10 --rate 10 --duration 2m --burst 2 --out /tmp/engram-after --compare /tmp/engram-before/summary.json
+```
+
+For GitHub, explicitly request a **new private repository** in the account
+authenticated with `gh`. Supply the verified SSH agent socket in `SSH_AUTH_SOCK`
+and meet the [SSH prerequisites](../../internal/encrypted/githubgit/README.md).
+The script refuses existing names and leaves the new repository in place.
+It uses only synthetic data and one branch. Use a fresh name for each run.
+
+```sh
+python3 -I -B tools/scoped/load.py "$OLD" --github OWNER/NEW-REPO --agents 10 --rate 10 --duration 2m --burst 2
+```
+
+- `--rate` is the **total** number of changes scheduled per minute, assigned round-robin.
+  The example schedules 20 changes, two together every 12 seconds. Use
+  `--rate 50` for five changes per minute per agent with ten agents.
+  Use `--burst 1` for evenly spaced arrivals or `--burst 10` for ten at once.
+- Each change creates one `note@v1` record, runs `add`, `commit --no-sync` and
+  `encrypted sync`. The synthetic root uses `catalog: none` to keep writes
+  independent. Add `--shared` to also append to one shared note, provoking
+  content conflicts. For a quick two-writer test, add
+  `--agents 2 --rate 60 --duration 2s --burst 2 --shared`.
+- Busy agents skip their slot. A failed operation blocks that agent's
+  later slots. On sync conflict the harness checks status, reconciles
+  pending publication and counts a confirmed result. It retries the same
+  commit only when bound without pending work or after confirmed exclusion.
+  The default is one extra attempt. Use `--retries 0` to disable it.
+  A retained replay or uncertain recovery stops that writer.
+- The clock starts after seeding and cloning. The trial waits for work
+  already in flight at the deadline, then audits a fresh clone using a
+  separate identity, `check --history`, `git fsck`, marker bytes and history.
+  All keys and checkouts are disposable and removed on exit. Never use
+  this harness for a live store.
+
+Each run prints the report directory. Use a new directory with `--out` or
+let the script choose a temporary one. The `events.jsonl` file records each
+scheduled change, agent, relative times and CLI results. The `summary.json`
+file records the workload, build, setup, drain, audit and timings. Compare
+only matching workloads on the same host and transport. Deltas are new
+minus old. Success latency covers the whole change including retries.
+Sync latency includes every attempt. Percentiles use nearest rank, so
+p95 can be the maximum on small samples.
+
+Measure throughput both inside the window (`ack_per_min`) and including
+the drain (`drained_per_min`). A conflict response can occur before a
+transfer. A `superseded` recovery proves a competing publication won.
+Audit discrepancies are distinct from local work left unpublished.
+Exit `0` means every scheduled change was acknowledged and verified.
+Exit `2` on a completed run means some changes were skipped or unresolved.
+Exit `1` indicates an audit discrepancy or harness failure.
