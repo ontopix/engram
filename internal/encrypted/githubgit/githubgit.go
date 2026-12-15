@@ -180,7 +180,7 @@ func (t *transport) FetchScoped(ctx context.Context, b outergit.Binding, base *o
 	if tip == base.Tip() {
 		return tip, nil, nil
 	}
-	data, err := decode(call, pack, "")
+	data, err := unpack(call, pack, true)
 	if err != nil {
 		return "", nil, err
 	}
@@ -225,7 +225,7 @@ func (t *transport) compare(ctx context.Context, u outergit.Update, input io.Rea
 	if _, err := io.ReadFull(&stream{ctx: ctx, r: r}, pack); err != nil {
 		return result, failure(ctx, outergit.ErrInvalid)
 	}
-	increment, err := decode(ctx, pack, "")
+	increment, err := unpack(ctx, pack, false)
 	if err != nil {
 		return result, err
 	}

@@ -392,3 +392,43 @@ func TestScopedIncrementalSessions(t *testing.T) {
 		}
 	}
 }
+
+// A single new publication may not have any delta candidates. Fetching
+// several at once exercises upload-pack's compression across publications.
+func TestScopedRepackedDownloads(t *testing.T) {
+	ctx := t.Context()
+	r := fixture(t)
+	tr := r.transport(true)
+	c := client(tr)
+	var seed, last *outergit.ScopedBase
+	for _, name := range []string{"genesis", "second", "third", "fourth"} {
+		e := envelope(outergit.Data, outergit.ScopedProfile+"\n"+strings.Repeat("common-", 200)+name)
+		_, next, err := c.PublishScoped(ctx, last, e, allow)
+		if err != nil {
+			t.Fatal("publish", name, err)
+		}
+		if seed == nil {
+			seed = next
+		}
+		last = next
+	}
+	r.git(t, nil, "repack", "-adf", "--window=10", "--depth=10")
+	for name, have := range map[string]*outergit.ScopedBase{"cold": nil, "behind": seed} {
+		t.Run(name, func(t *testing.T) {
+			tip, pack, err := tr.readRemote(ctx, readRequest{scoped: true, have: have.Tip()})
+			if err != nil || tip != last.Tip() {
+				t.Fatal("download", err)
+			}
+			if _, err := preflight(ctx, pack, true); err != nil {
+				t.Fatal("incoming pack", err)
+			}
+			if _, err := preflight(ctx, pack, false); !errors.Is(err, outergit.ErrInvalid) {
+				t.Fatal("expected deltas forbidden on upload", err)
+			}
+			got, err := c.ObserveScoped(ctx, seed.Tip(), have)
+			if err != nil || got.Tip() != last.Tip() || !last.Matches(got.Entries()) {
+				t.Fatal("repacked history", err)
+			}
+		})
+	}
+}

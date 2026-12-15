@@ -195,12 +195,24 @@ func local(ctx context.Context, dir string, input []byte, limit int, args ...str
 	return out.buf.Bytes(), ctx.Err()
 }
 
-// One fresh quarantine per pack, with no remote, alternates or prior
-// closure. index-pack resolves deltas, validates the checksum and computes
-// object identities. Enumerate the whole database including unreachable
-// objects. An empty tip denotes an increment for joint candidate validation.
-func decode(ctx context.Context, pack []byte, tip string) (out *batch, err error) {
-	count, err := preflight(ctx, pack, tip != "")
+// A full download must supply the entire closure of the advertised tip.
+func decode(ctx context.Context, pack []byte, tip string) (*batch, error) {
+	out, err := unpack(ctx, pack, true)
+	if err != nil {
+		return nil, err
+	}
+	if err := out.closure(ctx, tip); err != nil {
+		return nil, err
+	}
+	return out, ctx.Err()
+}
+
+// Both full and incremental downloads may contain internal deltas.
+// Outgoing packs must use whole objects. Resolve deltas in a fresh
+// quarantine without alternates or prior objects, then enumerate the
+// entire database for the caller's full or joint closure check.
+func unpack(ctx context.Context, pack []byte, download bool) (out *batch, err error) {
+	count, err := preflight(ctx, pack, download)
 	if err != nil {
 		return nil, err
 	}
@@ -226,11 +238,6 @@ func decode(ctx context.Context, pack []byte, tip string) (out *batch, err error
 	out = &batch{frames: frames, objects: make(map[string]object, count)}
 	if err := out.inspect(ctx, count); err != nil {
 		return nil, err
-	}
-	if tip != "" {
-		if err := out.closure(ctx, tip); err != nil {
-			return nil, err
-		}
 	}
 	return out, ctx.Err()
 }

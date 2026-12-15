@@ -76,7 +76,7 @@ func TestPackBudgets(t *testing.T) {
 	if _, err := preflight(ctx, badCount, true); !errors.Is(err, outergit.ErrLimit) {
 		t.Fatal("object count not bounded before Git")
 	}
-	if _, err := decode(ctx, badChecksum, ""); err == nil {
+	if _, err := unpack(ctx, badChecksum, false); err == nil {
 		t.Fatal("index-pack did not check trailer")
 	}
 }
