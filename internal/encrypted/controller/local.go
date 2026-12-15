@@ -19,7 +19,6 @@ import (
 	"github.com/ontopix/engram/internal/encrypted/offlinepull"
 	"github.com/ontopix/engram/internal/encrypted/plainblock"
 	"github.com/ontopix/engram/internal/gitraw"
-	"github.com/ontopix/engram/internal/hooks"
 	"github.com/ontopix/engram/internal/managedread"
 	"github.com/ontopix/engram/internal/pullflow"
 	"github.com/ontopix/engram/internal/syncstate"
@@ -138,6 +137,12 @@ func (s *session) finishInstall(ctx context.Context, v *bundle.Verified, name, e
 }
 
 func (s *session) integrate(ctx context.Context, p publication, v *bundle.Verified) error {
+	if s.state.Replay != nil || s.state.Pending != nil || s.state.Install != nil {
+		return ErrPending
+	}
+	if v == nil || s.req.Continue || s.req.Abort {
+		return ErrConflict
+	}
 	original, err := s.accepted(ctx, false)
 	if err != nil {
 		return err
@@ -147,28 +152,6 @@ func (s *session) integrate(ctx context.Context, p publication, v *bundle.Verifi
 	cp := evidence.Checkpoint{Binding: binding, Sequence: int64(p.Number), Revision: int64(p.Number), Epoch: int64(p.Number),
 		Record: p.digest, Policy: p.binding().Policy, Commit: p.id, Tip: v.Range().Tip.String()}
 	t := offlinepull.Target{Scoped: true, Root: s.state.Root, Branch: s.state.Branch, Original: original, Checkpoint: cp, OperationID: v.OperationID(), Span: v.Range()}
-	registry, err := hooks.NewRegistry(s.req.Registry)
-	if err != nil {
-		return ErrCapability
-	}
-	// One explicitly requested integration, bound to the exact authenticated
-	// target and this locked home. There are no background grants or holds.
-	authorize := func(ctx context.Context, d offlinepull.Decision) error {
-		if d.Action != offlinepull.Integrate || d.Target != t || s.state.Pin != p.id || s.state.Digest != p.digest || !s.bound(ctx) {
-			return ErrTrust
-		}
-		return ctx.Err()
-	}
-	guard := func(ctx context.Context, d offlinepull.Decision) error {
-		if s.state.Pending != nil || s.state.Install != nil {
-			return ErrPending
-		}
-		return ctx.Err()
-	}
-	bridge := offlinepull.Bridge{Local: pullflow.EncryptedLab{Registry: registry}, Authorize: authorize, Guard: guard, Final: authorize}
-	result, err := bridge.Run(ctx, offlinepull.Integrate, t, v, [32]byte{})
-	if err != nil || result.Replay != [32]byte{} {
-		return ErrConflict
-	}
-	return nil
+	_, err = s.applyReplay(ctx, offlinepull.Integrate, t, v, [32]byte{})
+	return err
 }

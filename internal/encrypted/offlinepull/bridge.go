@@ -50,7 +50,8 @@
 // unreachable from the accepted branch and returns ErrAuthority.
 //
 // For a conflict or rejected draft retain Result.Replay with Target in
-// protected host state. Use that pair for Continue or Abort. Independently
+// protected host state. Scoped controllers also retain Result.Inventory
+// for local Resume without another acquisition. Independently
 // approve the exact SHA-256 of the live index for the requested action.
 // Continue accepts the complete staged resolution. Abort discards the
 // authorized draft. Neither action releases holds. Interrupted operations,
@@ -156,6 +157,7 @@ type Result struct {
 	Replayed              int
 	Conflicts             []string
 	Replay                [32]byte
+	Inventory             [32]byte
 }
 
 func (Target) Format(f fmt.State, _ rune)   { io.WriteString(f, "[private integration target]") }
@@ -181,13 +183,13 @@ func id(s string, n int) bool {
 	return n > 0 && len(s) == n && strings.Trim(s, "0") != "" && strings.Trim(s, "0123456789abcdef") == ""
 }
 
-func (t Target) valid(v *bundle.Verified) bool {
+func (t Target) valid() bool {
 	c := t.Checkpoint
 	sequence := !t.Scoped && c.Sequence >= 3 && c.Epoch > 0 && c.Epoch <= 4096 && c.Epoch <= c.Revision && c.Revision <= (c.Sequence-1)/2
 	if t.Scoped {
 		sequence = c.Sequence >= 1 && c.Revision == c.Sequence && c.Epoch == c.Sequence
 	}
-	return v != nil && v.OperationID() != "" && v.OperationID() == t.OperationID && v.Range() == t.Span &&
+	return t.OperationID != "" &&
 		t.Span.Tip.Valid() && t.Original.Valid() && t.Original.Format() == t.Span.Format() &&
 		filepath.IsAbs(t.Root) && filepath.Clean(t.Root) == t.Root && branch(t.Branch) && !strings.HasPrefix(t.Branch, "refs/heads/engram-pull/") &&
 		c.Tip == t.Span.Tip.String() && c.Inner == string(t.Span.Format()) && c.Target == "" && c.Deadline == 0 &&
@@ -211,7 +213,24 @@ func (t Target) binding() [32]byte {
 // exact retained pair digest and the same original Target. This method owns
 // the clone lock. Callers must not already hold it.
 func (b Bridge) Run(ctx context.Context, action Action, t Target, received *bundle.Verified, replay [32]byte) (out Result, err error) {
-	if ctx == nil || !t.valid(received) || b.Local == nil || b.Authorize == nil || b.Guard == nil || b.Final == nil ||
+	if received == nil || received.OperationID() != t.OperationID || received.Range() != t.Span {
+		return Result{}, ErrInvalid
+	}
+	return b.run(ctx, action, t, received, replay, [32]byte{})
+}
+
+// Resume re-audits only a scoped replay's already imported objects. Both
+// digests and the exact original Target must come from protected state.
+// No new target, import, remote access or policy change is authorized.
+func (b Bridge) Resume(ctx context.Context, action Action, t Target, replay, inventory [32]byte) (Result, error) {
+	if !t.Scoped || (action != Continue && action != Abort) || inventory == [32]byte{} {
+		return Result{}, ErrInvalid
+	}
+	return b.run(ctx, action, t, nil, replay, inventory)
+}
+
+func (b Bridge) run(ctx context.Context, action Action, t Target, received *bundle.Verified, replay, expected [32]byte) (out Result, err error) {
+	if ctx == nil || !t.valid() || b.Local == nil || b.Authorize == nil || b.Guard == nil || b.Final == nil ||
 		(action != Integrate && action != Continue && action != Abort) || (action == Integrate) != (replay == [32]byte{}) {
 		return Result{}, ErrInvalid
 	}
@@ -244,8 +263,14 @@ func (b Bridge) Run(ctx context.Context, action Action, t Target, received *bund
 		return Result{}, ErrBlocked
 	}
 	capture := inventory{source: received, left: limits, objects: make(map[gitraw.OID]gitraw.Object)}
+	if received == nil {
+		capture.source = repo
+	}
 	raw, e := gitraw.AuditLineage(ctx, &capture, t.Span.Tip)
 	if e != nil || !raw.Complete || len(raw.Findings) != 0 || len(raw.Commits) == 0 {
+		return Result{}, ErrAudit
+	}
+	if received == nil && capture.digest(t) != expected {
 		return Result{}, ErrAudit
 	}
 	index, e := indexDigest(dir)
@@ -255,6 +280,9 @@ func (b Bridge) Run(ctx context.Context, action Action, t Target, received *bund
 	decision := Decision{Target: t, Action: action, Replay: replay, Index: index}
 	checked := false
 	gate := func(common gitraw.OID, sources []gitraw.OID, importMissing bool, recheck func() error) error {
+		if importMissing && action != Integrate {
+			return ErrBlocked
+		}
 		decision.Common = common
 		check := func() error {
 			decision.Transform = slices.Clone(sources)
@@ -326,7 +354,11 @@ func (b Bridge) Run(ctx context.Context, action Action, t Target, received *bund
 		return Result{}, ErrUncertain
 	}
 	outer, _ := gitraw.ParseOID(gitraw.ObjectFormat(t.Checkpoint.Outer), t.Checkpoint.Commit)
-	return Result{State: state, Outer: outer, Incoming: t.Span.Tip, Head: *after.Head, Replayed: n, Conflicts: paths, Replay: retained}, nil
+	out = Result{State: state, Outer: outer, Incoming: t.Span.Tip, Head: *after.Head, Replayed: n, Conflicts: paths, Replay: retained}
+	if t.Scoped && retained != [32]byte{} {
+		out.Inventory = capture.digest(t)
+	}
+	return out, nil
 }
 
 func indexDigest(dir string) ([32]byte, error) {

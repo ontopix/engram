@@ -5,8 +5,13 @@ package offlinepull
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
+	"maps"
 	"os/exec"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/ontopix/engram/internal/encrypted/bundle"
@@ -14,12 +19,28 @@ import (
 	"github.com/ontopix/engram/internal/gitraw"
 )
 
-// Collect only objects requested by the complete raw auditor. The reader
-// cannot fall back to the local repository or enumerate unrelated objects.
+// Collect only objects requested by the complete raw auditor. Each walk
+// has exactly one source, with no fallback or unrelated enumeration.
 type inventory struct {
-	source  *bundle.Verified
+	source  gitraw.Reader
 	left    bundle.Limits
 	objects map[gitraw.OID]gitraw.Object
+}
+
+// Bind every audited object to the verified target, including raw history
+// and modes. In particular a SHA-1 object name alone cannot authorize reuse.
+func (c *inventory) digest(t Target) [32]byte {
+	h := sha256.New()
+	fmt.Fprintf(h, "offlinepull/scoped-inventory/v1\x00%x\x00", t.binding())
+	ids := slices.SortedFunc(maps.Keys(c.objects), func(a, b gitraw.OID) int {
+		return strings.Compare(a.String(), b.String())
+	})
+	for _, id := range ids {
+		obj := c.objects[id]
+		fmt.Fprintf(h, "%s %s %d\x00", id, obj.Type, len(obj.Data))
+		h.Write(obj.Data)
+	}
+	return [32]byte(h.Sum(nil))
 }
 
 func (c *inventory) ReadObject(ctx context.Context, id gitraw.OID) (gitraw.Object, error) {
