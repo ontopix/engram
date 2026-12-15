@@ -3,6 +3,7 @@
 package cloneflow
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"io/fs"
@@ -42,10 +43,20 @@ func budgetStart(t *testing.T) *budgetMeter {
 	// Git and absolute-path fixture calls intentionally bypass this shim.
 	path := filepath.Join(dir, "calls")
 	budgetOK(t, os.WriteFile(path, nil, 0600))
-	script := "#!/bin/sh\nprintf . >> '" + path + "' || exit 1\nexec /usr/bin/git \"$@\"\n"
+	// One fixed marker per invocation. Distinguish the bundle quarantine
+	// import from other Git starts without recording any arguments.
+	script := "#!/bin/sh\nmark=.\nfor arg do if [ \"$arg\" = index-pack ]; then mark=i; break; fi; done\n" +
+		"printf %s \"$mark\" >> '" + path + "' || exit 1\nexec /usr/bin/git \"$@\"\n"
 	budgetOK(t, os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0700))
 	t.Setenv("PATH", dir+":/usr/bin:/bin")
 	return &budgetMeter{t, path, time.Now().Add(20 * time.Minute)}
+}
+
+func (m *budgetMeter) imports() int {
+	m.t.Helper()
+	raw, err := os.ReadFile(m.counter)
+	budgetOK(m.t, err)
+	return bytes.Count(raw, []byte{'i'})
 }
 
 func budgetOK(t *testing.T, err error) {

@@ -16,8 +16,9 @@ go test -tags=ed25519lab -race -p 1 -count=1 -timeout 45m \
   -run '^TestBudgetEncryptedTransport$' -v ./internal/encrypted/cloneflow
 ```
 
-Require a passing test with both update lines and both summaries. The
-`budget` lines contain phase names, timings and aggregate counts only.
+Require a passing test with both update lines, both summaries and the
+final `budget records=2` result. The `budget` lines contain fixed labels,
+timings and aggregate counts only.
 Keep the existing plaintext CLI benchmarks separate.
 
 - The locked SHA-1 fixture grows from three to five commits with a
@@ -39,10 +40,27 @@ Keep the existing plaintext CLI benchmarks separate.
   managed history audit. Encrypted timing sums receive and installation
   with recheck, excluding provider setup and invitation. Nearest-rank p95
   is the maximum of three observations. These are smoke measurements.
-- A one-record import budget fails on the second data range. Cancel a new
-  receive after recording its in-progress marker. Reopen protected state,
-  check the original observation and absence of new receipts, deny install,
-  check empty quarantine, source and outer head. Discard this blocked host.
+
+## Record limit and cancellation
+
+Two independent protected journals for the same reader start at D1 with
+no installation. Both see `D2 → A2 → P2 → A3 → P3 → D3` after the rotation,
+admission and second update. Only data ranges consume the record budget.
+
+- Privately audit the prefix through P3 under a two-record limit. Match
+  the last verified range and operation to D2. Verify the same authenticated
+  D3 against that prefix twice. Require `bundle.ErrLimit` and no result
+  with two records, then the exact D3 operation and range with three.
+  This probe has no journal or installation authority.
+- The full receive with three records must accept the identical signed
+  history at D3. The two-record receive must import D1 and D2 in quarantine,
+  return the generic journal error and release no result or audit trail.
+  The forwarding script distinguishes `index-pack` starts with a fixed
+  single byte. This count corroborates the separate typed codec check.
+- Cancel another receive after its durable in-progress marker, before
+  any import. After both failures reopen the journal and require D1, all
+  four preventive holds, no new receipt or installation, a blocked install,
+  empty quarantine and unchanged source and outer head. Discard this host.
 
 ## Reading the counters
 
@@ -70,23 +88,26 @@ These checks do not impose OS quotas.
 ## Local sample, 2026-12-15
 
 macOS 26.4.1 ARM64, Go 1.26.3 with `-race`, Apple Git 2.50.1, age v1.4.0.
-Other experiments shared the host. This run took 468.28 s and the last
-sampled self RSS high-water mark was 129.44 MiB.
+This run took 400.78 s and the last sampled self RSS high-water mark
+was 138.34 MiB. The codec comparison took 5,378 ms. The full three-record
+control reached D3 in 6,759 ms. The two-record trial took 7,258 ms including
+failure checks. Its journal stayed at D1 with four preventive holds and
+zero installations, including after the separate cancellation check.
 
 | Six commits, 29 objects | Median ms | p95 ms | PATH Git calls per sample | Checkout bytes |
 | --- | ---: | ---: | ---: | ---: |
-| Plain clone and audit | 504 | 512 | 43 | 539,526 |
-| Encrypted receive and install | 17,685 | 20,862 | 341 | 538,848 |
+| Plain clone and audit | 600 | 847 | 43 | 539,569 |
+| Encrypted receive and install | 15,305 | 17,530 | 341 | 538,844 |
 
 | Update | Epoch | Members | Stanzas | Bundle B | Ciphertext B | PACK sent B | Handoff received B |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Before grant | 1 | 2 | 1 | 969 | 3,058 | 3,819 | 579,492 |
-| After grant | 2 | 3 | 1 | 970 | 3,059 | 3,782 | 665,951 |
+| Before grant | 1 | 2 | 1 | 968 | 3,057 | 3,807 | 579,579 |
+| After grant | 2 | 3 | 1 | 972 | 3,061 | 3,780 | 666,039 |
 
 The grant sent four A objects and six P objects with zero new data records
 and zero historical bundles. The directory occupied 11,703 bytes and the
-ring 6,584 bytes. Policy history verification took 7,174 ms and the
-isolated ring probe 42 ms. Rotation also uploaded zero historical bundles.
+ring 6,584 bytes. Policy history verification took 4,989 ms and the
+isolated ring probe 50 ms. Rotation also uploaded zero historical bundles.
 
 Section 7 still needs service-level transfer totals, peak scratch and
 process-tree resource measurements, independent workload sweeps, replay,

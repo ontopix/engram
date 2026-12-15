@@ -4,6 +4,8 @@ package cloneflow
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"io"
 	"os"
 	"reflect"
@@ -11,15 +13,18 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ontopix/engram/internal/encrypted/access"
 	"github.com/ontopix/engram/internal/encrypted/ageprovider"
+	"github.com/ontopix/engram/internal/encrypted/bundle"
 	"github.com/ontopix/engram/internal/encrypted/datajournal"
 	"github.com/ontopix/engram/internal/encrypted/datapublish"
 	"github.com/ontopix/engram/internal/encrypted/evidence"
 	"github.com/ontopix/engram/internal/encrypted/journalstore"
 	"github.com/ontopix/engram/internal/encrypted/localbare"
 	"github.com/ontopix/engram/internal/encrypted/outergit"
+	"github.com/ontopix/engram/internal/encrypted/wire"
 )
 
 // Audit the actual reachable localbare frames. The existing membership
@@ -303,18 +308,79 @@ func (m *budgetMeter) update(l *membershipLab, w *incrementalWriter, h *incremen
 	if receipt != a.Receipt || entry.Kind != outergit.Data || len(entry.Payloads) != 1 || n != 1 || trail.epochKey != hash([]byte(to)) {
 		t.Fatal("data did not use one current epoch recipient")
 	}
-	plain, err := r.age.Decrypt(ctx, ageprovider.Data, 1, key, source(cipher))
+	// Use the already verified file list and writer. Keep the existing
+	// epoch check inside Open so the limit comparison never needs a key
+	// or an exported plaintext fixture.
+	rec, err := wire.ParseRecord(entry.Record)
 	budgetOK(t, err)
-	defer clear(plain)
-	_, body, ok := bytes.Cut(plain, []byte("\n\n"))
-	if !ok || hash(body) != a.Child.Range.Digest || int64(len(body)) != a.Child.Range.Length {
-		t.Fatal("wrong incremental bundle")
+	if len(rec.Files) != 1 || rec.Files[0].Path != "parts/00000000" {
+		t.Fatal("unexpected signed part list")
 	}
+	file := rec.Files[0]
+	parts := []bundle.Part{{Path: file.Path, Length: file.Size, Digest: file.SHA256, Data: cipher}}
+	binding := bundle.Binding{Channel: base.Channel, Policy: base.Policy, Writer: a.Child.Writer}
+	opened, err := r.data.Open(ctx, binding, parts, func(ctx context.Context, in io.Reader, out io.Writer) error {
+		plain, err := r.age.Decrypt(ctx, ageprovider.Data, 1, key, io.NopCloser(in))
+		if err != nil {
+			return err
+		}
+		defer clear(plain)
+		_, body, ok := bytes.Cut(plain, []byte("\n\n"))
+		if !ok || hash(body) != a.Child.Range.Digest || int64(len(body)) != a.Child.Range.Length {
+			return ErrAudit
+		}
+		_, err = out.Write(plain)
+		return err
+	})
+	budgetOK(t, err)
 	for _, old := range keys[:len(keys)-1] {
 		membershipCannotOpen(t, r, ageprovider.Data, 1, old, cipher)
 	}
 	l.line = trail.entries
 	l.uploads = append(l.uploads, a)
+	if len(l.uploads) == 2 {
+		m.phase("record_limit_codec", func() { m.recordLimit(l, opened) })
+	}
 	t.Logf("budget update=%s members=%d epoch=%d stanzas=%d bundle_bytes=%d data_bytes=%d pack_upload_bytes=%d handoff_download_bytes=%d",
-		name, len(d.Members), base.Epoch, n, len(body), len(cipher), counter.packBytes, counter.received)
+		name, len(d.Members), base.Epoch, n, a.Child.Range.Length, len(cipher), counter.packBytes, counter.received)
+}
+
+// Prove the exact failure before the public receive path normalizes errors.
+// Audit through P3 privately from D1. No journal can accept this prefix.
+func (m *budgetMeter) recordLimit(l *membershipLab, third *bundle.Opened) {
+	t, ctx := m.t, m.t.Context()
+	d1 := l.genesis.release.Result
+	d2, d3 := l.uploads[0].Child, l.uploads[1].Child
+	r := *l.f.publisher
+	r.data.Limits.Records = 2
+	floor := wire.RestrictiveFloor{OID: d1.Commit, ID: d1.Record, PolicyID: d1.Policy,
+		Sequence: d1.Sequence, Revision: d1.Revision, Epoch: d1.Epoch}
+	prefix, err := r.audit(ctx, l.line[:len(l.line)-1], floor, l.f.member, time.Now().Unix())
+	budgetOK(t, err)
+	if prefix.floor != d1 || prefix.result.Checkpoint != l.state.Floor || prefix.result.Digest != l.state.Audit ||
+		prefix.result.Data == nil || prefix.result.Data.OperationID() != d2.Operation {
+		t.Fatal("two-record audit did not verify D2 through the intervening policies")
+	}
+	previous := prefix.result.Data
+	span, err := datajournal.RangeOf(previous.Range())
+	budgetOK(t, err)
+	if span != d2.Range || span.Base != d1.Tip || d3.Range.Base != span.Tip {
+		t.Fatal("wrong record budget lineage")
+	}
+	if v, err := r.data.Verify(ctx, third, previous, nil); !errors.Is(err, bundle.ErrLimit) || v != nil {
+		t.Fatal("D3 did not exhaust the two-record budget")
+	}
+	// Change only Records. Both calls borrow the same authenticated D3
+	// and the same verified prefix, including the operation inventory.
+	r.data.Limits.Records = 3
+	v, err := r.data.Verify(ctx, third, previous, nil)
+	budgetOK(t, err)
+	if v == nil || v.OperationID() != d3.Operation {
+		t.Fatal("three-record control did not verify D3")
+	}
+	span, err = datajournal.RangeOf(v.Range())
+	budgetOK(t, err)
+	if span != d3.Range {
+		t.Fatal("control verified a different increment")
+	}
 }

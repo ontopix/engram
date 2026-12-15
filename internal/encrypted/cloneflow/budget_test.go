@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/ontopix/engram/internal/encrypted/clonejournal"
 	"github.com/ontopix/engram/internal/encrypted/evidence"
 	"github.com/ontopix/engram/internal/encrypted/install"
+	"github.com/ontopix/engram/internal/encrypted/wire"
 	"github.com/ontopix/engram/internal/gitraw"
 	"github.com/ontopix/engram/internal/managedread"
 )
@@ -71,13 +73,20 @@ func TestBudgetEncryptedTransport(t *testing.T) {
 	t.Logf("budget genesis commits=5 attachment_bytes=%d bundle_bytes=%d data_bytes=%d",
 		budgetAttachment, f.export.Range().Length, len(initial.entries[2].Payloads["parts/00000000"]))
 
-	probe := membershipInvite(t, f.cfg, f.member, initial.release.Result, initial.receipt, f.expires-60)
-	probe.reader.data.Limits = budgetLimits()
-	_, _, err := probe.membershipRead(t.Context(), initial.release.Result)
-	budgetOK(t, err)
+	// Independent protected slots, same identity and authenticated D1.
+	start := func() membershipClient {
+		c := membershipInvite(t, f.cfg, f.member, initial.release.Result, initial.receipt, f.expires-60)
+		c.reader.data.Limits = budgetLimits()
+		_, got, err := c.membershipRead(t.Context(), initial.release.Result)
+		budgetOK(t, err)
+		if got.Digest != initial.audit || got.Data.OperationID() != initial.creation.Operation {
+			t.Fatal("unexpected D1 starting point")
+		}
+		return c
+	}
+	probe, control := start(), start()
 	writer, host := m.writer(l)
 	m.update(l, writer, host, "before_grant")
-	m.reject(l, probe)
 	m.change(l, "rotate")
 	receipt := m.change(l, "admit")
 	m.clonePair(l, receipt)
@@ -85,6 +94,7 @@ func TestBudgetEncryptedTransport(t *testing.T) {
 	if _, _, err := l.settledTransfers(l.state); err != nil || len(l.uploads) != 2 || len(l.transfers) != 4 {
 		t.Fatal("unsettled transfer inventory")
 	}
+	m.reject(l, probe, control)
 }
 
 // Use only the private synthetic source. No remote, hook, external transport
@@ -187,15 +197,44 @@ func (m *budgetMeter) clonePair(l *membershipLab, receipt string) {
 	budgetSummary(t, "encrypted_receive_install", encrypted)
 }
 
-// Exercise a second record beyond the allowed prefix, then cancel a fresh
-// receive after the durable in-progress marker. Never clear that marker to
-// make the fixture reusable. Other clients have independent journals.
-func (m *budgetMeter) reject(l *membershipLab, c membershipClient) {
+// Compare the real receive paths against the same immutable D3 head.
+// The private codec probe checks the specific error. Here also count
+// quarantine imports and retain every signed restriction beyond D1.
+func (m *budgetMeter) reject(l *membershipLab, c, control membershipClient) {
 	t := m.t
 	ctx := t.Context()
-	head := l.uploads[0].Receipt.Head
+	head := l.uploads[1].Receipt.Head
 	before, err := c.log.Read(ctx)
 	budgetOK(t, err)
+	baseline, err := control.log.Read(ctx)
+	budgetOK(t, err)
+	if before.Observed.Head != l.genesis.release.Result || baseline.Observed.Head != before.Observed.Head ||
+		before.Observed.Digest != baseline.Observed.Digest || before.Installation != (clonejournal.Installation{}) ||
+		before.RefreshRequired || baseline.RefreshRequired || len(before.Holds)+len(baseline.Holds) != 0 {
+		t.Fatal("record trials must start at D1 without an installation")
+	}
+	m.phase("record_control", func() {
+		control.reader.data.Limits.Records = 3
+		start := m.imports()
+		var trail *auditTrail
+		s, result, err := control.reader.receive(ctx, control.log, baseline.Generation, control.key, nil, &trail)
+		budgetOK(t, err)
+		if m.imports()-start != 3 || !exactObservation(s, result) || result.Checkpoint != head ||
+			!l.sameData(result) || trail == nil || !reflect.DeepEqual(trail.entries, l.line) {
+			t.Fatal("three-record control did not accept the identical D3 history")
+		}
+	})
+	var want []wire.Restriction
+	for _, change := range l.state.Changes {
+		for _, cp := range []evidence.Checkpoint{change.Approval.Authorization, change.Confirmation.Head} {
+			hold := membershipHold(cp)
+			hold.PreventiveOnly = true // D2 follows the trusted D1 floor.
+			want = append(want, hold)
+		}
+	}
+	if len(want) != 4 {
+		t.Fatal("expected rotation and admission between D2 and D3")
+	}
 	for _, fault := range []string{"record_limit", "cancel"} {
 		m.phase(fault, func() {
 			cfg := l.f.cfg
@@ -208,9 +247,8 @@ func (m *budgetMeter) reject(l *membershipLab, c membershipClient) {
 			j := c.log
 			call, cancel := context.WithCancel(ctx)
 			defer cancel()
-			if fault == "record_limit" {
-				r.data.Limits.Records = 1
-			} else {
+			r.data.Limits.Records = 2
+			if fault == "cancel" {
 				ticks := 0
 				j.Now = func(ctx context.Context) (int64, error) {
 					ticks++
@@ -221,15 +259,19 @@ func (m *budgetMeter) reject(l *membershipLab, c membershipClient) {
 				}
 			}
 			var trail *auditTrail
+			start := m.imports()
 			s, got, err := r.receive(call, j, prior.Generation, c.key, nil, &trail)
-			if fault == "record_limit" && !errors.Is(err, clonejournal.ErrInvalid) || fault == "cancel" && !errors.Is(err, context.Canceled) ||
+			imports := m.imports() - start
+			if fault == "record_limit" && (imports != 2 || !errors.Is(err, clonejournal.ErrInvalid)) ||
+				fault == "cancel" && (imports != 0 || !errors.Is(err, context.Canceled)) ||
 				!reflect.DeepEqual(s, clonejournal.State{}) || got != (Result{}) || trail != nil {
 				t.Fatal("failed acquisition leaked a result or missed the fault")
 			}
 			saved, err := c.log.Read(ctx)
 			budgetOK(t, err)
 			if saved.Generation <= prior.Generation || !saved.RefreshRequired || saved.Receiving != (fault == "cancel") ||
-				saved.Observed != before.Observed || saved.Installation != before.Installation || saved.Receipt != before.Receipt || saved.Pending != (clonejournal.PendingAudit{}) {
+				saved.Observed != before.Observed || saved.Installation != before.Installation || saved.Receipt != before.Receipt ||
+				saved.Pending != (clonejournal.PendingAudit{}) || !slices.Equal(saved.Holds, want) || saved.Conflict != before.Conflict {
 				t.Fatal("failed acquisition advanced protected evidence")
 			}
 			if _, err := c.log.BeginInstall(ctx, saved.Generation, nonce()); !errors.Is(err, clonejournal.ErrBlocked) {
@@ -244,4 +286,5 @@ func (m *budgetMeter) reject(l *membershipLab, c membershipClient) {
 			checkClean(t, l.f.origin, head.Tip)
 		})
 	}
+	t.Log("budget records=2 verified_prefix=D2 exhausted=D3 retained=D1 holds=4 installed=0 control_records=3 control_head=D3")
 }
