@@ -1,4 +1,4 @@
-//go:build darwin && arm64 && !ios && ed25519lab
+//go:build (darwin && arm64 && !ios) || (linux && (amd64 || arm64) && !android)
 
 package pullflow
 
@@ -13,6 +13,7 @@ import (
 
 	"github.com/ontopix/engram/internal/advisorylock"
 	"github.com/ontopix/engram/internal/checker"
+	"github.com/ontopix/engram/internal/encrypted/offlinepull/localrepo"
 	"github.com/ontopix/engram/internal/gitraw"
 	"github.com/ontopix/engram/internal/guard"
 	"github.com/ontopix/engram/internal/hookexec"
@@ -24,11 +25,26 @@ import (
 	"github.com/ontopix/engram/internal/syncstate"
 )
 
-// EncryptedLab is the local half of the synthetic integration adapter.
+// EncryptedLab is the local half of the draft.2 integration adapter.
 // The caller holds the clone operation lock and supplies a pinned raw
 // audit and a mandatory synchronous gate. No endpoint is selected here.
 // Only replay needs a pre-provisioned writer and external trust registry.
 type EncryptedLab struct{ Registry *hooks.Registry }
+
+// Restrict the shared puller's command runner to the verbs used by the
+// local transitions. Never dispatch a network verb or credential options,
+// even if a future change routes them through the same runner.
+func encryptedCommand(ctx context.Context, executable, root string, _ []string, input []byte, args ...string) commandResult {
+	if executable == localrepo.Git && len(args) > 0 {
+		switch args[0] {
+		case "check-attr", "config", "hash-object", "symbolic-ref", "update-ref":
+			env := isolatedEnvironment([]string{"PATH=/usr/bin:/bin"})
+			env = append(env, "GIT_ALLOW_PROTOCOL=", "GIT_ATTR_NOSYSTEM=1")
+			return execCommand(ctx, executable, root, env, input, args...)
+		}
+	}
+	return commandResult{status: -1, err: ErrUnrelated}
+}
 
 // Even a previously trusted program cannot run in this offline experiment.
 // Preserve the managed writer's physical-store check for the empty set.
@@ -51,7 +67,7 @@ func (l EncryptedLab) writerReady(ctx context.Context, p *Puller, r *gitraw.Repo
 		return false
 	}
 	for _, k := range []string{"user.name", "user.email"} {
-		out := p.command(ctx, "/usr/bin/git", r.Root, nil, "config", "--local", "--no-includes", "--get", k)
+		out := p.command(ctx, localrepo.Git, r.Root, nil, "config", "--local", "--no-includes", "--get", k)
 		if !out.started || out.status != 0 || out.err != nil || len(out.stdout) < 2 {
 			return false
 		}
@@ -159,6 +175,7 @@ func (l EncryptedLab) ApplyLab(ctx context.Context, store *managedread.Store, ac
 	r := store.Repository()
 	label := fmt.Sprintf("offline-lab:%x", binding)
 	p := New(managedwrite.New(hookexec.New(labTrust{l.Registry})))
+	p.run = encryptedCommand
 	ready := func() error { return labReady(ctx, store, original, label, raw.Tip.String(), replay) }
 	if err = ready(); err != nil {
 		return
@@ -292,6 +309,6 @@ func (l EncryptedLab) ApplyLab(ctx context.Context, store *managedread.Store, ac
 }
 
 func (p *Puller) labIncoming(ctx context.Context, r *gitraw.Repository, a *lineageAudit) bool {
-	return requireCompleteIncoming(a) == nil && p.auditIncomingAttributes(ctx, "/usr/bin/git", r, a) == nil &&
+	return requireCompleteIncoming(a) == nil && p.auditIncomingAttributes(ctx, localrepo.Git, r, a) == nil &&
 		a.Validation.Status == checker.StatusComplete && !a.Validation.HasErrors()
 }

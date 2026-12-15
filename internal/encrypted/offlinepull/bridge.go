@@ -1,11 +1,12 @@
-//go:build darwin && arm64 && !ios && ed25519lab
+//go:build (darwin && arm64 && !ios) || (linux && (amd64 || arm64) && !android)
 
-// Package offlinepull exercises draft.2 integration on isolated synthetic
+// Package offlinepull performs experimental draft.2 integration on isolated
 // worktrees. It has no transport, key material, credentials or grants.
 //
 // # Local capabilities
 //
-// Use a disposable, host-owned 0700 root on a local macOS ARM64 volume.
+// Use a dedicated, host-owned 0700 root on a local volume on Darwin arm64
+// or Linux amd64/arm64. The host must ensure local backing for every mount.
 // The canonical checkout must have its own .git directory, a born local
 // branch, loose objects and refs, a normal index and E4-compatible local
 // configuration. PATH must resolve git to /usr/bin/git. The host provides
@@ -13,18 +14,20 @@
 // writers, configuration changes or direct replay commands may intervene.
 // The bridge creates the usual advisory lock metadata even for a no-op.
 //
-// E4 readers need no local author identity or hook trust for fast-forward
-// or equality. They still need local filesystem access to update the
-// checkout. Leave their configuration unchanged. For divergence use a
-// separate synthetic writer with the standard installed pre-commit guard,
-// no core.hooksPath override, local user.name and user.email ending in
-// .invalid, and an external hooks.Registry. The lab permits only empty
-// preparation-hook sets on replay inputs. Abort needs no writer.
+// E4 readers and dedicated managed stores without remotes need no writer
+// for fast-forward, equality or local-ahead. Run never provisions one.
+// For replay use the standard pre-commit guard, no hooksPath override,
+// a local identity and an external hooks.Registry. To provision a new E4
+// writer call pullflow.PrepareEncryptedWriter immediately after verifying
+// the installation receipt and before Run creates lock metadata. Never
+// provision an existing user checkout. The ed25519lab profile retains
+// its synthetic .invalid email restriction. Replay admits only empty
+// preparation-hook sets. Abort needs no writer.
 //
 // # Host contract
 //
 // Inject pullflow.EncryptedLab{Registry: registry} as Bridge.Local in the
-// laboratory composition root. Pass the last received bundle.Verified and
+// composition root. Pass the last received bundle.Verified and
 // independently pinned Target to Run with Integrate and a zero replay ID.
 // Authorize verifies the exact binding, checkpoint, operation, range,
 // original branch, live policy and local action against protected state.
@@ -57,6 +60,7 @@
 package offlinepull
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -72,6 +76,7 @@ import (
 	"github.com/ontopix/engram/internal/advisorylock"
 	"github.com/ontopix/engram/internal/encrypted/bundle"
 	"github.com/ontopix/engram/internal/encrypted/evidence"
+	"github.com/ontopix/engram/internal/encrypted/offlinepull/localrepo"
 	"github.com/ontopix/engram/internal/gitraw"
 	"github.com/ontopix/engram/internal/managedread"
 	"github.com/ontopix/engram/internal/syncstate"
@@ -203,7 +208,8 @@ func (b Bridge) Run(ctx context.Context, action Action, t Target, received *bund
 	ctx, cancel := context.WithTimeout(ctx, limits.Timeout)
 	defer cancel()
 	dir := filepath.Join(t.Root, ".git")
-	if !isolated(ctx, t.Root) {
+	config := localrepo.Inspect(ctx, t.Root)
+	if config == nil {
 		return Result{}, ErrBlocked
 	}
 	lock, e := advisorylock.Acquire(ctx, syncstate.OperationLockPath(dir), "offline-integration", 0)
@@ -215,7 +221,7 @@ func (b Bridge) Run(ctx context.Context, action Action, t Target, received *bund
 			out, err = Result{}, ErrUncertain
 		}
 	}()
-	if !isolated(ctx, t.Root) {
+	if !bytes.Equal(localrepo.Inspect(ctx, t.Root), config) {
 		return Result{}, ErrBlocked
 	}
 	store, e := managedread.Open(ctx, t.Root)
@@ -248,7 +254,7 @@ func (b Bridge) Run(ctx context.Context, action Action, t Target, received *bund
 			if b.Guard(ctx, decision) != nil {
 				return ErrGuard
 			}
-			if ctx.Err() != nil || !isolated(ctx, t.Root) {
+			if ctx.Err() != nil || !bytes.Equal(localrepo.Inspect(ctx, t.Root), config) {
 				return ErrBlocked
 			}
 			if current, e := indexDigest(dir); e != nil || current != index {

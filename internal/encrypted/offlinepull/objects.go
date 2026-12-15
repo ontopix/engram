@@ -1,4 +1,4 @@
-//go:build darwin && arm64 && !ios && ed25519lab
+//go:build (darwin && arm64 && !ios) || (linux && (amd64 || arm64) && !android)
 
 package offlinepull
 
@@ -6,17 +6,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"os"
 	"os/exec"
-	"path/filepath"
-	"strings"
-	"syscall"
 	"time"
-	"unicode/utf8"
 
 	"github.com/ontopix/engram/internal/encrypted/bundle"
+	"github.com/ontopix/engram/internal/encrypted/offlinepull/localrepo"
 	"github.com/ontopix/engram/internal/gitraw"
-	"github.com/ontopix/engram/internal/syncstate"
 )
 
 // Collect only objects requested by the complete raw auditor. The reader
@@ -96,7 +91,7 @@ func (c *inventory) compare(ctx context.Context, repo *gitraw.Repository, import
 	return nil
 }
 
-const systemGit = "/usr/bin/git"
+const systemGit = localrepo.Git
 
 func cleanPresentation(ctx context.Context, root string, action Action) bool {
 	status, err := git(ctx, root, nil, "status", "--porcelain=v1", "-z", "--no-renames", "--ignore-submodules=all", "--untracked-files=all")
@@ -125,112 +120,4 @@ func git(ctx context.Context, root string, data []byte, args ...string) ([]byte,
 	cmd.Stdin = bytes.NewReader(data)
 	cmd.WaitDelay = time.Second
 	return cmd.Output()
-}
-
-// Accept only an isolated E4-style checkout or its separately provisioned
-// laboratory writer equivalent. No linked worktrees, remote configuration,
-// includes, partial clones, history overlays, borrowed stores or drivers.
-func isolated(ctx context.Context, root string) bool {
-	if path, err := exec.LookPath("git"); err != nil || path != systemGit {
-		return false
-	}
-	if path, err := filepath.EvalSymlinks(root); err != nil || path != root {
-		return false
-	}
-	const mntLocal = 0x1000 // Darwin MNT_LOCAL
-	var fs syscall.Statfs_t
-	if syscall.Statfs(root, &fs) != nil || fs.Flags&mntLocal == 0 {
-		return false
-	}
-	if info, err := os.Lstat(root); err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
-		return false
-	}
-	dir := filepath.Join(root, ".git")
-	for _, sub := range []string{"", "objects", "objects/info", "objects/pack", "refs", "refs/heads"} {
-		if info, err := os.Lstat(filepath.Join(dir, sub)); err != nil || !info.IsDir() {
-			return false
-		}
-	}
-	for _, sub := range []string{"engram", "engram/sync", "engram/replay", "engram/locks"} {
-		info, err := os.Lstat(filepath.Join(dir, sub))
-		if !os.IsNotExist(err) && (err != nil || !info.IsDir()) {
-			return false
-		}
-	}
-	if info, err := os.Lstat(syncstate.OperationLockPath(dir)); !os.IsNotExist(err) {
-		if err != nil || !info.Mode().IsRegular() || info.Sys().(*syscall.Stat_t).Nlink != 1 {
-			return false
-		}
-	}
-	for _, name := range []string{"commondir", "config.worktree", "worktrees", "shallow", "info/grafts", "objects/info/alternates", "objects/info/http-alternates", "refs/replace", "packed-refs",
-		"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-apply", "rebase-merge", "sequencer"} {
-		if _, err := os.Lstat(filepath.Join(dir, name)); !os.IsNotExist(err) {
-			return false
-		}
-	}
-	// Both synthetic checkout producers use loose objects exclusively.
-	if packs, err := os.ReadDir(filepath.Join(dir, "objects/pack")); err != nil || len(packs) != 0 {
-		return false
-	}
-	fanout, err := os.ReadDir(filepath.Join(dir, "objects"))
-	if err != nil {
-		return false
-	}
-	for _, entry := range fanout {
-		if !entry.IsDir() {
-			return false
-		}
-	}
-	config := filepath.Join(dir, "config")
-	if info, err := os.Lstat(config); err != nil || !info.Mode().IsRegular() || info.Size() > 8192 {
-		return false
-	}
-	output, err := git(ctx, root, nil, "config", "--file", config, "--no-includes", "--null", "--list")
-	if err != nil {
-		return false
-	}
-	seen := make(map[string]bool)
-	for len(output) > 0 {
-		pair, rest, ok := bytes.Cut(output, []byte{0})
-		k, v, found := strings.Cut(string(pair), "\n")
-		if !ok || !found || seen[k] {
-			return false
-		}
-		seen[k] = true
-		switch k {
-		case "core.repositoryformatversion":
-			if v != "0" && v != "1" {
-				return false
-			}
-		case "extensions.objectformat":
-			if v != "sha256" {
-				return false
-			}
-		case "core.filemode":
-			if v != "true" {
-				return false
-			}
-		case "core.logallrefupdates", "core.ignorecase", "core.precomposeunicode":
-			if v != "true" && v != "false" {
-				return false
-			}
-		case "core.hookspath", "core.attributesfile":
-			if v != os.DevNull {
-				return false
-			}
-		case "core.bare", "core.autocrlf", "core.fsmonitor", "core.sparsecheckout", "core.sparsecheckoutcone", "index.sparse":
-			if v != "false" {
-				return false
-			}
-		case "user.name", "user.email":
-			if !utf8.ValidString(v) || strings.ContainsAny(v, "\r\n<>") || strings.TrimSpace(v) == "" ||
-				k == "user.email" && !strings.HasSuffix(v, ".invalid") {
-				return false
-			}
-		default:
-			return false
-		}
-		output = rest
-	}
-	return seen["core.bare"] && seen["core.filemode"]
 }
