@@ -28,7 +28,7 @@ provider versions, execution mode and actual results when reviewing a run.
 | O | [Decision holds](decisionhold/) and `TestGuardedAlreadySatisfiedReplay` protect existing and new work. | Serialization and protected decisions shared across processes and machines. |
 | P | [Shared view](sharedview/) checks private output, export and refresh. `TestAutomaticGateClockRegression` checks dispatch. | Product entry points, diagnostics and host authorization. |
 | Q | [Binding tests](bindinggate/) exercise replaced checkouts, ambiguous routes, side worktrees and grants. | Direct Git, older clients and stripped copies need enforced host boundaries. |
-| R | `TestE8CutoverPlaintext` restores a deleted attachment in history, checks the backup and stages the switch. | Real job and grant retirement and recovery after a machine failure. |
+| R | [Plaintext cutover](cloneflow/cutover_test.go) checks the source locks, restores the backup and switches once. [Pilot recovery](cloneflow/cutover_recovery_test.go) reaudits D2 after a second interruption before enabling another writer. | Real job and grant retirement and recovery after a machine failure. |
 | S | [Pilot](../../tools/shared-pilot/encrypted.md) checks two writers, a reader, an unapproved key and incompatible sibling views. | Authorized two-machine service pilot. The local reader joins with an existing grant. |
 | T | [Bounded measurements](../../tools/bench/encrypted.md) include controls for cancellation and exact exhaustion on the third bundle. | Larger independent workloads and release budgets for time, memory, disk and transfers. |
 | U | `TestSupersedeInterruptedPolicyRun` follows successive rejected releases through fresh key activation. | Independent closure of all actual dispatchers and retries. |

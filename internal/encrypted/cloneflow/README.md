@@ -306,7 +306,7 @@ does not provide an external witness service or a reinstatement procedure.
 
 | Test | Scope |
 | --- | --- |
-| `TestE8CutoverPlaintext` | Restore an offline backup, reject partial evidence and transfer authority once. Both inner and outer Git format combinations are exercised. |
+| `TestE8CutoverPlaintext` | Restore an offline backup and transfer authority once. Reject borrowed locks, incorrect writer credentials and a direct handoff without the pilot dispatcher. Reopen after a lost reply and an interrupted D2 audit in both Git format combinations. |
 | `TestPilotSharedHistory` | Race two writers, reconcile the loser, publish the replayed suffix, catch up and compare three full clones. Refuse an unenrolled fourth identity. |
 | `TestPilotDivergentViews` | Independently audit signed siblings. Persist a conflict during a service outage. Reopen the journal and refuse automatic use even after reconnection. |
 | `TestBudgetEncryptedTransport` | Measure two epochs, membership changes and one-note updates. Check bounded import failure, cancellation and absence of historical payloads in control transfers. |

@@ -45,6 +45,33 @@ The fork test compares two authenticated children of the same pinned
 ancestor, records a local conflict with the service offline and checks
 that reconnecting does not renew automatic permission.
 
+### Recovering the first write after cutover
+
+The [cutover rehearsal](../../internal/encrypted/cloneflow/cutover_resume_test.go)
+switches authority with both routes paused. Only the selected writer can
+start the pilot. Its credentials are checked before the service is opened.
+The host records the exact attempt and possible exposure before the first
+update (D2) leaves the dispatcher.
+
+The receiver accepts D2 and the writer loses the reply. The recovery
+controller has read-only access. It checks the age identity and the
+original operator, acquisition and publication journals before opening
+the service. A missing anchor or the wrong identity stops the reader
+before the first advertisement.
+
+| Interruption | Recovery |
+| --- | --- |
+| The writer lost the reply after dispatch. | Keep both writers paused. Inspect the one recorded attempt without resending it. |
+| The acquisition journal contains D2 but the publication journal still says `Unknown`. | Audit D2 again. Verify the operation, both parent links, the inner range and unique inclusion before recording the receipt. |
+| The publication journal has confirmed D2 but the operator has yet to record the result. | Use the exact sealed receipt locally. A new service observation is refused for that attempt. |
+
+A separate reader verifies D2 before the second writer can publish D3.
+The old plaintext route stays retired throughout recovery.
+
+These interruptions discard controller state in the test process and
+reopen local journals with their original external slots. They provide no
+evidence of durability during power loss.
+
 ## Two-machine pilot checklist
 
 This is preparation for a separate, authorized experiment. Stop before any
