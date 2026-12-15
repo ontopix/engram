@@ -109,12 +109,24 @@ func (a writerReplayApproval) CheckReplay(ctx context.Context, p datajournal.Pin
 	return a.current(ctx)
 }
 
-func (s *writerReplaySession) run(t *testing.T, action offlinepull.Action, replay [32]byte) offlinepull.Result {
+// The host captures this private order before the executor takes the
+// operation lock. It is independent of the index observed by Bridge.Run.
+type replayOrder struct {
+	target        offlinepull.Target
+	generation    uint64
+	action        offlinepull.Action
+	replay, index [32]byte
+}
+
+func (s *writerReplaySession) review(t *testing.T, action offlinepull.Action) replayOrder {
 	t.Helper()
-	if replay != s.retained {
-		t.Fatal("unreviewed replay")
+	if (action == offlinepull.Integrate) != (s.retained == [32]byte{}) {
+		t.Fatal("approval inconsistent with the retained replay")
 	}
-	index := sha256.Sum256(s.file(t, ".git/index"))
+	return replayOrder{s.target, s.generation, action, s.retained, sha256.Sum256(s.file(t, ".git/index"))}
+}
+
+func (s *writerReplaySession) execute(ctx context.Context, action offlinepull.Action, order replayOrder) (offlinepull.Result, error) {
 	target := s.target
 	common := target.Span.Base
 	j := s.decisions
@@ -158,7 +170,8 @@ func (s *writerReplaySession) run(t *testing.T, action offlinepull.Action, repla
 	transform := datajournal.Replay{Base: common.String(), Tip: target.Original.String(), Onto: target.Checkpoint.Tip}
 	j.Data.Host = writerReplayApproval{clock, s.host.pin, transform, current}
 	authorize := func(ctx context.Context, d offlinepull.Decision) error {
-		if d.Target != target || d.Action != action || d.Index != index || d.Replay != replay || d.Common != common ||
+		if order.target != target || order.generation != s.generation || order.replay != s.retained ||
+			d.Target != order.target || d.Action != order.action || d.Index != order.index || d.Replay != order.replay || d.Common != common ||
 			!slices.Equal(d.Transform, s.sources) {
 			return ErrChanged
 		}
@@ -175,13 +188,42 @@ func (s *writerReplaySession) run(t *testing.T, action offlinepull.Action, repla
 			}
 			return authorize(ctx, d)
 		}}
-	out, err := bridge.Run(t.Context(), action, target, s.received.Data, replay)
+	return bridge.Run(ctx, action, target, s.received.Data, s.retained)
+}
+
+func (s *writerReplaySession) run(t *testing.T, order replayOrder) offlinepull.Result {
+	t.Helper()
+	out, err := s.execute(t.Context(), order.action, order)
 	must(t, err)
-	if out.Incoming != target.Span.Tip || out.Outer.String() != target.Checkpoint.Commit || out.Outer.Format() == out.Incoming.Format() {
+	if out.Incoming != order.target.Span.Tip || out.Outer.String() != order.target.Checkpoint.Commit || out.Outer.Format() == out.Incoming.Format() {
 		t.Fatal("mixed outer and inner tips")
 	}
 	s.retained = out.Replay
 	return out
+}
+
+// A stale order cannot discard a later edit or accept an unreviewed
+// resolution. All private replay bytes must survive each refusal.
+func (s *writerReplaySession) refuseOrder(t *testing.T, action offlinepull.Action, order replayOrder) {
+	t.Helper()
+	files := []string{".git/HEAD", ".git/index", ".git/engram/replay/state-v1.json",
+		".git/engram/replay/plan-v1.json", replayOwn, replayShared}
+	before := make([][]byte, len(files))
+	for i, path := range files {
+		before[i] = s.file(t, path)
+	}
+	refs := git(t, s.target.Root, "show-ref")
+	retained := s.retained
+	_, err := s.execute(t.Context(), action, order)
+	if !errors.Is(err, offlinepull.ErrAuthority) || s.retained != retained || s.transfers.calls != 0 ||
+		!bytes.Equal(refs, git(t, s.target.Root, "show-ref")) {
+		t.Fatalf("mismatched replay approval did not stop safely: %v", err)
+	}
+	for i, path := range files {
+		if !bytes.Equal(before[i], s.file(t, path)) {
+			t.Fatal("denied replay changed the worktree, index or replay evidence")
+		}
+	}
 }
 
 func (s *writerReplaySession) assertBlocked(t *testing.T, peer *replayWriter, conflict offlinepull.Result) {

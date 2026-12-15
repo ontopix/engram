@@ -205,7 +205,8 @@ func TestWriterReplayRace(t *testing.T) {
 				t.Fatal("observation installed the incoming commit")
 			}
 			session := a.replaySession(t, received, original)
-			result := session.run(t, offlinepull.Integrate, [32]byte{})
+			initial := session.review(t, offlinepull.Integrate)
+			result := session.run(t, initial)
 			if result.Replayed != 1 || result.Head == first || result.Head == incoming ||
 				strings.TrimSpace(string(git(t, root, "rev-parse", "HEAD^"))) != incoming.String() ||
 				!bytes.Equal(a.file(t, replayOwn), own) || !bytes.Equal(a.file(t, replayShared), remote) {
@@ -218,13 +219,20 @@ func TestWriterReplayRace(t *testing.T) {
 				}
 				checkClean(t, root, result.Head.String())
 				session.assertBlocked(t, b, result)
-				resolved := a.stage(t, replayShared, "Alpha shared edit")
-				action := offlinepull.Continue
+				action, other := offlinepull.Continue, offlinepull.Abort
 				if scenario == "abort" {
-					action = offlinepull.Abort
+					action, other = other, action
 				}
+				stale := session.review(t, action)
+				resolved := a.stage(t, replayShared, "Alpha shared edit")
+				session.refuseOrder(t, action, stale)
+				approved := session.review(t, action)
+				session.refuseOrder(t, other, approved)
+				wrong := approved
+				wrong.replay[0] ^= 1
+				session.refuseOrder(t, action, wrong)
 				privateTip := result.Head
-				result = session.run(t, action, result.Replay)
+				result = session.run(t, approved)
 				if action == offlinepull.Abort {
 					if result.State != "aborted" || result.Head != original || !bytes.Equal(a.file(t, replayShared), shared) {
 						t.Fatal("abort failed to restore the complete original branch")
