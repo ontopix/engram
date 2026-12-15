@@ -4,6 +4,7 @@ package cloneflow
 
 import (
 	"context"
+	"crypto/ed25519"
 	"os"
 	"path/filepath"
 	"strings"
@@ -55,7 +56,7 @@ func cutoverPlaintext(t *testing.T, inner string) *cutoverSource {
 
 func (src *cutoverSource) intact(t *testing.T, report cutoverInventory) bool {
 	t.Helper()
-	if !src.census.settled(report) || !cutoverLocked(src.sourceLock) || !cutoverLocked(src.cloneLock) {
+	if !src.census.settled(report) || !cutoverLocked(src.sourceLock, src.dir) || !cutoverLocked(src.cloneLock, src.clone) {
 		return false
 	}
 	b, err := os.ReadFile(src.backup)
@@ -118,6 +119,10 @@ func TestE8CutoverPlaintext(t *testing.T) {
 			// The authority inventories both writers independently of Git.
 			// Even a self-consistent report with an outstanding transfer fails.
 			src.cloneLock = cutoverLock(t, src.clone)
+			src.sourceLock = src.cloneLock
+			if src.freeze(t, a, src.census) == nil {
+				t.Fatal("clone descriptor substituted for the source lock")
+			}
 			unlocked, err := os.Open(src.dir)
 			must(t, err)
 			src.sourceLock = unlocked
@@ -178,7 +183,8 @@ func TestE8CutoverPlaintext(t *testing.T) {
 			seed := cutoverSeed{Physical: f.cfg.Identity, Head: pub.release.Result, A1: pub.creation.Authorization,
 				Span: cutoverSpan(full), Operation: pub.creation.Operation, CreationReceipt: pub.receipt,
 				Audit: pub.audit, Roster: membershipDigest("cutover policy", baseline.Active),
-				Writers: writers, Verifier: f.member.Grant.Recipient, PolicyExpires: pub.release.PolicyExpires}
+				Writers: writers, Verifier: f.member.Grant.Recipient, PolicyExpires: pub.release.PolicyExpires,
+				Signers: [2]string{hash(f.writer.Public().(ed25519.PublicKey)), hash(f.additional.signing.Public().(ed25519.PublicKey))}}
 			if !seed.covers(frozen.Source, full) || seed.covers(frozen.Source, src.prefix.Range()) ||
 				baseline.Frozen() || baseline.Floor != seed.Head || baseline.Audit != seed.Audit || len(baseline.Active.Members) != 3 {
 				t.Fatal("inconsistent signed seed or membership")

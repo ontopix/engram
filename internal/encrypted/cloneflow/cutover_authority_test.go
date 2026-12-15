@@ -63,6 +63,8 @@ const (
 	cutoverVerified
 	cutoverSwitched
 	cutoverPilot
+	cutoverBound
+	cutoverExposed
 	cutoverChecking
 	cutoverLive
 )
@@ -74,6 +76,9 @@ type cutoverState struct {
 	Plan           evidence.Plan
 	Request, Reply []byte
 	Comparison     string
+	Permit         cutoverPermit
+	Decision       datajournal.Request
+	Flight         datajournal.Attempt
 	Pilot          datajournal.Receipt
 }
 
@@ -83,6 +88,7 @@ type cutoverSeed struct {
 	Span                                      datajournal.Span
 	Operation, CreationReceipt, Audit, Roster string
 	Writers                                   [2]string
+	Signers                                   [2]string
 	Verifier                                  string
 	PolicyExpires                             int64
 }
@@ -100,7 +106,8 @@ func (s cutoverSeed) covers(source cutoverInventory, r bundle.Range) bool {
 		s.Head.Sequence == 3 && s.Head.Record != s.Head.Policy && s.Head.Target == "" &&
 		s.Head.Destination != source.Endpoint && s.A1.Sequence == 1 && s.A1.Binding == s.Head.Binding &&
 		s.Physical != (localbare.Identity{}) && s.Operation != "" && s.CreationReceipt != "" &&
-		s.Audit != "" && s.Roster != "" && s.Verifier != "" && s.Writers[0] != s.Writers[1]
+		s.Audit != "" && s.Roster != "" && s.Verifier != "" && s.Writers[0] != s.Writers[1] &&
+		s.Signers[0] != "" && s.Signers[1] != "" && s.Signers[0] != s.Signers[1]
 }
 
 func (s cutoverState) owner() string {
@@ -130,16 +137,21 @@ func (s cutoverState) valid() bool {
 		(s.Phase >= cutoverSwitched) != (s.Comparison != "") {
 		return false
 	}
+	if !s.validFlight() {
+		return false
+	}
 	if s.Phase < cutoverChecking {
 		return s.Pilot == (datajournal.Receipt{})
 	}
-	return s.Pilot.Parent == s.Seed.Head && s.Pilot.Head == s.Pilot.Child.Head &&
+	return s.Pilot.Attempt == s.Flight.Attempt && s.Pilot.Operation == s.Flight.Child.Operation &&
+		s.Pilot.Child == s.Flight.Child && s.Pilot.Parent == s.Seed.Head && s.Pilot.Head == s.Pilot.Child.Head &&
 		s.Pilot.Head.Binding == s.Seed.Head.Binding && s.Pilot.Head.Sequence == s.Seed.Head.Sequence+1 &&
 		s.Pilot.Child.Range.Base == s.Source.Tip && s.Pilot.Occurrences == 1
 }
 
 // The old grants/jobs remain in the audit inventory, never in the new ACL.
-// Pilot permission is limited to one explicitly selected writer.
+// The pilot has no standing permission. Only its original in-process
+// capability can drive the reserved request before exposure.
 func (s cutoverState) allows(endpoint, principal string) bool {
 	if endpoint == "" || endpoint != s.owner() || principal == "" {
 		return false
@@ -147,8 +159,6 @@ func (s cutoverState) allows(endpoint, principal string) bool {
 	switch s.Phase {
 	case cutoverOld:
 		return principal == s.Source.Writers[0].Grant || principal == s.Source.Writers[1].Grant
-	case cutoverPilot:
-		return principal == s.Seed.Writers[0]
 	case cutoverLive:
 		return principal == s.Seed.Writers[0] || principal == s.Seed.Writers[1]
 	}
@@ -180,6 +190,9 @@ func (a cutoverAuthority) advance(ctx context.Context, before, after cutoverStat
 		before.Phase >= cutoverSeeded && (before.Seed != after.Seed || before.Plan != after.Plan || !bytes.Equal(before.Request, after.Request)) ||
 		before.Phase >= cutoverVerified && !bytes.Equal(before.Reply, after.Reply) ||
 		before.Phase >= cutoverSwitched && before.Comparison != after.Comparison ||
+		before.Phase >= cutoverPilot && before.Permit != after.Permit ||
+		before.Phase >= cutoverBound && before.Decision != after.Decision ||
+		before.Phase >= cutoverExposed && before.Flight != after.Flight ||
 		before.Phase >= cutoverChecking && before.Pilot != after.Pilot {
 		return ErrTrust
 	}
@@ -220,7 +233,7 @@ func (a cutoverAuthority) check(t *testing.T, phase cutoverPhase, old cutoverInv
 	}
 	for n, w := range old.Writers {
 		plain, encrypted := s.allows(old.Endpoint, w.Grant), s.allows(target, writers[n])
-		if plain != (phase == cutoverOld) || encrypted != (phase == cutoverLive || phase == cutoverPilot && n == 0) ||
+		if plain != (phase == cutoverOld) || encrypted != (phase == cutoverLive) ||
 			s.allows(target, w.Grant) || s.allows(old.Endpoint, writers[n]) || plain && encrypted {
 			t.Fatal("wrong publication authority or reused grant")
 		}
@@ -239,12 +252,16 @@ func cutoverLock(t *testing.T, dir string) *os.File {
 
 // Require both the original physical directory and actual exclusion. All
 // synthetic operators cooperate with flock. This cannot fence a rogue Git.
-func cutoverLocked(fd *os.File) bool {
+func cutoverLocked(fd *os.File, path string) bool {
 	held, err := fd.Stat()
-	if err != nil {
+	if err != nil || !held.IsDir() {
 		return false
 	}
-	other, err := os.Open(fd.Name())
+	named, err := os.Lstat(path)
+	if err != nil || !named.IsDir() || !os.SameFile(held, named) {
+		return false
+	}
+	other, err := os.Open(path)
 	if err != nil {
 		return false
 	}

@@ -8,40 +8,14 @@ import (
 	"time"
 
 	"github.com/ontopix/engram/internal/encrypted/adminjournal"
-	"github.com/ontopix/engram/internal/encrypted/clonejournal"
 	"github.com/ontopix/engram/internal/encrypted/datajournal"
 )
-
-// Restrict the administrative view consumed by the E6 writer at each
-// CheckDecision, including the last transport gate. A pilot session loses
-// its authorization as soon as the operator advances the authority image.
-type cutoverAccess struct {
-	images              adminjournal.Images
-	operator            cutoverAuthority
-	phase               cutoverPhase
-	destination, writer string
-}
-
-func (g cutoverAccess) Get(ctx context.Context, seal clonejournal.Seal) ([]byte, error) {
-	s, err := g.operator.read(ctx)
-	if err != nil || s.Phase != g.phase || !s.allows(g.destination, g.writer) || time.Now().Unix() >= s.Seed.PolicyExpires {
-		return nil, ErrTrust
-	}
-	return g.images.Get(ctx, seal)
-}
-
-func (cutoverAccess) Put(context.Context, clonejournal.Seal, []byte) error { return ErrTrust }
-
-func (a cutoverAuthority) writer(admin adminjournal.Journal, phase cutoverPhase, who string) adminjournal.Journal {
-	admin.Images = cutoverAccess{admin.Images, a, phase, admin.Binding.Destination, who}
-	return admin
-}
 
 // Confirm the pilot against the independent reader's own complete walk.
 // A valid observation of the original D1 is now only a historical prefix.
 func (a cutoverAuthority) resume(ctx context.Context, pilot datajournal.Attempt, client membershipClient, got Result, trail *auditTrail) error {
 	s, err := a.read(ctx)
-	if err != nil || s.Phase != cutoverChecking || pilot.Phase != datajournal.Confirmed || pilot.Receipt != s.Pilot ||
+	if err != nil || s.Phase != cutoverChecking || !s.included(pilot) || pilot.Receipt != s.Pilot ||
 		s.Pilot.Parent != s.Seed.Head || s.Pilot.Head != got.Checkpoint || s.Pilot.Child.Head != got.Checkpoint ||
 		s.Pilot.Occurrences != 1 || got.Data == nil || trail == nil || len(trail.positions) != 4 ||
 		trail.positions[2].head != s.Seed.Head || !s.Seed.covers(s.Source, trail.positions[2].span) ||
@@ -95,33 +69,8 @@ func cutoverResume(t *testing.T, a cutoverAuthority, switched cutoverState, f *f
 		t.Fatal("migrated reader missed the verified checkpoint")
 	}
 
-	one := a.writer(admin, cutoverPilot, f.author.Grant.Recipient)
-	two := a.writer(admin, cutoverLive, f.additional.material.Grant.Recipient)
-	if _, err := one.Read(ctx); err == nil {
-		t.Fatal("switch alone enabled publication")
-	}
-	reserved := switched
-	reserved.Phase = cutoverPilot
-	must(t, a.advance(ctx, switched, reserved))
-	permit := check(cutoverPilot)
-	if _, err := a.writer(admin, cutoverPilot, seed.Writers[1]).Read(ctx); err == nil {
-		t.Fatal("pilot grant leaked to the second writer")
-	}
-	pilot := publishFromInstallation(t, f.cfg, additionalWriter{signing: f.writer, material: f.author},
-		seed.Head, receipt, seed.Head, one, f.expires, true)
-	if pilot.Phase != datajournal.Confirmed || pilot.Receipt.Parent != seed.Head ||
-		pilot.Receipt.Head.Sequence != 4 || pilot.Authority.Member != seed.Writers[0] {
-		t.Fatal("pilot publication did not confirm the expected child")
-	}
-	wait := permit
-	wait.Phase, wait.Pilot = cutoverChecking, pilot.Receipt
-	must(t, a.advance(ctx, permit, wait))
+	pilot := cutoverInterrupt(t, a, switched, f, admin, check)
 	check(cutoverChecking)
-	for _, writer := range []adminjournal.Journal{one, two} {
-		if _, err := writer.Read(ctx); err == nil {
-			t.Fatal("unconfirmed pilot left a writer authorized")
-		}
-	}
 	if a.resume(ctx, pilot, reader, prefix, first) == nil {
 		t.Fatal("valid old prefix released the remaining writer")
 	}
@@ -129,15 +78,21 @@ func cutoverResume(t *testing.T, a cutoverAuthority, switched cutoverState, f *f
 	var trail *auditTrail
 	_, got, err := reader.reader.receive(ctx, reader.log, before.Generation, reader.key, nil, &trail)
 	must(t, err)
+	changed := pilot
+	changed.Dispatch.Handle = hash([]byte(nonce()))
+	if a.resume(ctx, changed, reader, got, trail) == nil {
+		t.Fatal("different exposure released a second writer")
+	}
 	must(t, a.resume(ctx, pilot, reader, got, trail))
 	live := check(cutoverLive)
-	if _, err := one.Read(ctx); err == nil || !live.allows(f.cfg.Binding.Destination, f.additional.material.Grant.Recipient) {
+	if !live.allows(f.cfg.Binding.Destination, f.additional.material.Grant.Recipient) {
 		t.Fatal("remaining writer not explicitly resumed")
 	}
 	// B starts from the independently confirmed D2 minimum. Confirm its
 	// separate D3 from the same reader and preserve all D1/D2 evidence.
-	second := publishFromInstallation(t, f.cfg, *f.additional, got.Checkpoint, pilot.Receipt.Audit,
-		got.Checkpoint, two, f.expires, true)
+	two := cutoverOpen(t, a, live, f.cfg, admin)
+	writer, initial := two.install(t, *f.additional)
+	second := writer.publish(t, initial, additionalWriter{})
 	_, last, err := reader.membershipRead(ctx, second.Receipt.Head)
 	must(t, err)
 	if second.Receipt.Parent != got.Checkpoint || second.Receipt.Head.Sequence != 5 ||
@@ -148,4 +103,65 @@ func cutoverResume(t *testing.T, a cutoverAuthority, switched cutoverState, f *f
 	inspectOuter(t, reader.reader, last.Checkpoint, []byte("E8 private deletion"), []byte("Private update by an authorized restored writer"),
 		[]byte(seed.Head.Tip), []byte(got.Checkpoint.Tip), switched.Reply)
 	check(cutoverLive)
+}
+
+// Exercise the same entry point as the successful writer. A failed gate
+// must return before even issuing the invitation that enables the read.
+func cutoverRefuse(t *testing.T, g *cutoverAccess, keys additionalWriter, p cutoverPermit) {
+	t.Helper()
+	err := g.launch(t.Context(), keys, p, func() error {
+		t.Fatal("unauthorized credentials reached observation, signing or dispatch")
+		return nil
+	})
+	if err != ErrTrust {
+		t.Fatal("missing explicit cutover denial")
+	}
+}
+
+func cutoverInterrupt(t *testing.T, a cutoverAuthority, switched cutoverState, f *fixture, admin adminjournal.Journal,
+	check func(cutoverPhase) cutoverState) datajournal.Attempt {
+	t.Helper()
+	ctx := t.Context()
+	one := cutoverOpen(t, a, switched, f.cfg, admin)
+	check(cutoverPilot)
+	alice, bob := additionalWriter{f.writer, f.author}, *f.additional
+	cutoverRefuse(t, one, bob, one.permit)
+	cutoverRefuse(t, one, additionalWriter{bob.signing, alice.material}, one.permit)
+	forged := bob.material
+	forged.Grant = alice.material.Grant
+	cutoverRefuse(t, one, additionalWriter{alice.signing, forged}, one.permit)
+	swapped := one.permit
+	swapped.Authority.Member, swapped.Authority.Writer = switched.Seed.Writers[1], switched.Seed.Signers[1]
+	cutoverRefuse(t, one, bob, swapped)
+	reopened := *one
+	reopened.capability = ""
+	cutoverRefuse(t, &reopened, alice, reopened.permit)
+
+	host, initial := one.install(t, alice)
+	stale := *one
+	recovery := cutoverRecovery{operator: a, log: host.writer.acquisition, member: f.author, disk: one.disk, slot: one.slot}
+	host.publish(t, initial, bob)
+	// Interrupt immediately after dispatch. Drop every writer-side handle,
+	// including the candidate, private signer and original response.
+	host, one = nil, nil
+	pending := check(cutoverExposed)
+	if stale.check(ctx, alice, stale.permit, pending.Decision) == nil {
+		t.Fatal("cached pilot session survived exposure")
+	}
+	cutoverRefuse(t, &reopened, alice, pending.Permit)
+	cutoverRefuse(t, &reopened, bob, pending.Permit)
+	clear(f.writer)
+	cfg := f.cfg
+	cfg.Scratch = private(t)
+	var err error
+	recovery.reader, err = Open(ctx, cfg)
+	must(t, err)
+	lost := recovery
+	lost.slot = &witness{}
+	if _, err := lost.open(ctx, pending); err == nil {
+		t.Fatal("missing publication slot reopened the pilot")
+	}
+	check(cutoverExposed)
+	t.Log("R · interrupted after D2 dispatch, both writers denied, only the original attempt can reconcile")
+	return recovery.reconcile(t, pending)
 }
