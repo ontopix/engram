@@ -1,4 +1,4 @@
-//go:build darwin && arm64
+//go:build (darwin && arm64 && !ios) || (linux && (amd64 || arm64) && !android)
 
 // Package clonejournal records private evidence for the local E4 experiment.
 // It never grants access, drives a transport or installs a checkout.

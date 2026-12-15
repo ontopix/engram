@@ -1,8 +1,11 @@
-//go:build darwin && arm64 && !ios
+//go:build (darwin && arm64 && !ios) || (linux && (amd64 || arm64) && !android)
 
 // Package datapublish privately prepares one post-genesis draft.2 data
-// record for the synthetic macOS ARM64 lab. It never observes a destination,
+// record for the synthetic lab. It never observes a destination,
 // advances a checkpoint, persists intent or performs a transfer.
+// Ordinary builds on Darwin arm64 and Linux amd64/arm64 expose Open.
+// It requires pinned native point validation and age executables for the
+// target host. The ed25519lab tag enables native tests only.
 //
 // The host holds the operation and source locks, checks guards and recovery
 // state, and supplies a fresh audited observation. Keep Prepared and its
@@ -39,8 +42,8 @@ import (
 	"github.com/ontopix/engram/internal/encrypted/wire"
 )
 
-// Publisher is bound to one protected destination. Only the ed25519lab
-// build provides Open. The host serializes access to its private scratch.
+// Publisher is bound to one protected destination. The host serializes
+// access to its private scratch.
 type Publisher struct {
 	binding evidence.Binding
 	admin   string

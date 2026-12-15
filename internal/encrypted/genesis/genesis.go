@@ -1,4 +1,4 @@
-//go:build darwin && arm64 && !ios
+//go:build (darwin && arm64 && !ios) || (linux && (amd64 || arm64) && !android)
 
 // Package genesis constructs the two private creation attempts for the
 // synthetic E4 lab. It has no transport, journal I/O or activation path.

@@ -1,6 +1,10 @@
 # Synthetic E4 checkout installation
 
-Local macOS ARM64 experiment for [ET §§5 and 7.1](../../../docs/proposals/encrypted-transport.md).
+Local experiment for [ET §§5 and 7.1](../../../docs/proposals/encrypted-transport.md).
+Ordinary builds target Darwin arm64 and Linux amd64/arm64. Installation
+requires the platform checkout implementation to verify physical identities,
+lock staging and perform an exclusive move. A path alone cannot identify
+the approved checkout or resolve an interrupted move.
 Only generated data, a trusted system Git and a private host are in scope.
 This package has no CLI, transport, key provider or automatic retry.
 

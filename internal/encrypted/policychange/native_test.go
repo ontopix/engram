@@ -1,4 +1,4 @@
-//go:build darwin && arm64 && !ios && ed25519lab
+//go:build ed25519lab && ((darwin && arm64 && !ios) || (linux && (amd64 || arm64) && !android))
 
 package policychange
 

@@ -1,4 +1,4 @@
-//go:build darwin && arm64 && !ios
+//go:build (darwin && arm64 && !ios) || (linux && (amd64 || arm64) && !android)
 
 package datapublish
 
@@ -147,13 +147,16 @@ func TestConcurrentCopiesDeliverOnce(t *testing.T) {
 func TestPrivateEvidenceAndEmptyCapabilities(t *testing.T) {
 	now := int64(100)
 	h := handoff(t, &now)
-	for _, v := range []any{Input{Identity: []byte("private identity")}, Publisher{}, h, h.Metadata(), Exposure{Intent: h.Metadata()}} {
+	for _, v := range []any{Config{PointHelper: "private path"}, Input{Identity: []byte("private identity")}, Publisher{}, h, h.Metadata(), Exposure{Intent: h.Metadata()}} {
 		if fmt.Sprintf("%#v", v) != "[private data publication]" {
 			t.Fatal("unredacted private value")
 		}
 		if _, err := json.Marshal(v); err == nil {
 			t.Fatal("implicit JSON export")
 		}
+	}
+	if got, err := Open(t.Context(), Config{}); err != ErrInvalid || got != nil {
+		t.Fatal("empty configuration accepted")
 	}
 	if got, err := new(Publisher).Prepare(t.Context(), Input{}); err != ErrCapability || got != nil {
 		t.Fatal("zero publisher usable")

@@ -1,6 +1,6 @@
 # E4 local genesis builder
 
-Synthetic macOS ARM64 experiment for [encrypted transport](../../../docs/proposals/encrypted-transport.md)
+Synthetic experiment for [encrypted transport](../../../docs/proposals/encrypted-transport.md)
 §§4, 6.1 and 7.1. The builder constructs one A1 and, under a separate
 mandate, its exact P1/D1 pair. It has no CLI, endpoint access, journal I/O,
 receiver or checkout. Use only generated identities and disposable data.
@@ -74,12 +74,14 @@ per signed record. Tight budgets can therefore reject a borderline input.
 The actual emitted bytes undergo separate length, digest, signature, Git ID
 and chain checks. There is no alternate signing domain or encryption mode.
 
-The tagged tests require the reviewed helper, pin and native age directory
+Ordinary builds target Darwin arm64 and Linux amd64/arm64. Execution
+requires native signing and age capabilities for the target platform.
+The `ed25519lab` tests require the reviewed helper, pin and native age directory
 in the test process via `ENGRAM_ED25519_LAB_HELPER`,
-`ENGRAM_ED25519_LAB_SHA256` and `ENGRAM_TEST_AGE_DIR`. The untagged build
-has no usable profile constructor. The native test generates a local Git
-source, enrollment proofs and keys, exercises the journal with a synthetic
-anchor and comparison, and verifies the recovered bundle and operation.
+`ENGRAM_ED25519_LAB_SHA256` and `ENGRAM_TEST_AGE_DIR`. The native test
+generates a local Git source, enrollment proofs and keys, exercises the
+journal with a synthetic anchor and comparison, and verifies the recovered
+bundle and operation.
 
 ```sh
 go test -p 1 -count=1 ./internal/encrypted/genesis ./internal/encrypted/bundle

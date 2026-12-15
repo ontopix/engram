@@ -1,7 +1,10 @@
-//go:build darwin && arm64 && !ios
+//go:build (darwin && arm64 && !ios) || (linux && (amd64 || arm64) && !android)
 
 // Package datajournal models protected incremental D attempts in the local
 // draft.2 laboratory. It has no transport, key material or checkout access.
+// Ordinary builds on Darwin arm64 and Linux amd64/arm64 require a host
+// Store with durable compare-and-swap and a separately protected Anchor.
+// The ed25519lab incremental test also requires ENGRAM_TEST_NATIVE_CROSS=1.
 //
 // The host holds the operation lock across local checks, observation and
 // handoff. Supply the verified E4 floor and restrictions to every audit and

@@ -1,8 +1,11 @@
-//go:build darwin && arm64 && !ios
+//go:build (darwin && arm64 && !ios) || (linux && (amd64 || arm64) && !android)
 
 // Package policychange prepares post-genesis A and P records in the synthetic
 // draft.2 lab. The trusted controller owns authentication, serialization,
 // durable evidence, transport and verification of activation.
+// Ordinary builds target Darwin arm64 and Linux amd64/arm64. Both native
+// providers must be available on the host. The ed25519lab tag enables
+// the synthetic native tests.
 //
 // Hold the binding lock from review through each handoff. Use the same
 // labsign.Profile and pinned native age provider for the audit, proofs,

@@ -1,4 +1,4 @@
-//go:build darwin && arm64
+//go:build (darwin && arm64 && !ios) || (linux && (amd64 || arm64) && !android)
 
 package clonejournal
 
@@ -163,6 +163,30 @@ func TestStorageLossCorruptionAndLinks(t *testing.T) {
 				t.Fatal("reinitialized uncertain controller")
 			}
 		})
+	}
+}
+
+func TestFlushRejectsUnavailableBarrier(t *testing.T) {
+	dir, err := os.Open(fixture(t, false).Dir)
+	must(t, err)
+	must(t, flush(dir))
+	must(t, dir.Close())
+	want(t, flush(dir), ErrStorage)
+}
+
+func TestReplacedDirectoryCannotCommitUnderOldLock(t *testing.T) {
+	j := fixture(t, false)
+	s := bootstrap(t, j)
+	locked := j.Dir + "-locked"
+	out, err := j.Receive(t.Context(), s.Generation, func(_ context.Context, _ wire.RestrictiveFloor, _ Keep) (Audit, error) {
+		must(t, os.Rename(j.Dir, locked))
+		must(t, os.Mkdir(j.Dir, 0700))
+		return audited(j.Pin.Minimum), nil
+	})
+	want(t, err, ErrStorage)
+	j.Dir = locked
+	if out.Generation != 0 || !read(t, j).Receiving {
+		t.Fatal("directory replacement cleared the receiving marker")
 	}
 }
 

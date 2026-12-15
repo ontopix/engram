@@ -1,8 +1,9 @@
 # E4 private acquisition journal
 
-Local macOS ARM64 experiment for [encrypted transport](../../../docs/proposals/encrypted-transport.md)
+Local experiment for [encrypted transport](../../../docs/proposals/encrypted-transport.md)
 §§3.4, 5, 7.1 and 7.3. All fixtures are generated. The package has no CLI,
 network, signing, key provider, checkout or repository-writing path.
+Ordinary builds target Darwin arm64 and Linux amd64/arm64.
 
 ## Host contract
 
@@ -134,10 +135,15 @@ owned mode 0700, on a private local volume outside both repositories.
 The host also excludes extended permissions, external object stores and
 future repository locations. The journal rejects Git markers in ancestors,
 unexpected directory entries, linked files, wrong owner and non-private
-modes. It uses a directory lock, 0600 files, exclusive staging, Darwin
-`F_FULLFSYNC`, byte verification, external compare-and-swap and atomic
-rename. All users of the binding must share the directory and anchor.
-This assumes a trusted host account and filesystem.
+modes. It holds a nonblocking exclusive directory lock across the operation
+and rechecks the locked directory's identity before committing. It flushes
+the exclusive 0600 stage and its directory before external compare-and-swap,
+verifies the bytes and flushes the directory again after atomic rename.
+Darwin requires `F_FULLFSYNC` and Linux requires `fsync` for both files
+and directories. A failed barrier blocks success. All participants must
+share the directory and anchor. The host must provide a trusted local
+filesystem that honors these barriers, atomic rename and `flock`. Network
+filesystems and volatile storage are outside the experiment.
 
 The anchor covers the exact versioned image, including time, restrictions,
 unresolved attempts, exposure, observation and installation. Only an

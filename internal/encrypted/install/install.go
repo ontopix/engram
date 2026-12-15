@@ -1,4 +1,4 @@
-//go:build darwin && arm64
+//go:build (darwin && arm64 && !ios) || (linux && (amd64 || arm64) && !android)
 
 // Package install binds a synthetic E4 receiver's last verified range to one
 // local checkout. It has no transport, signature provider or grant authority.
