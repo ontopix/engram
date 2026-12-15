@@ -54,6 +54,19 @@ func (r Range) pack(raw []byte) ([]byte, error) {
 // then round-trips the exact bundle bytes before returning anything sealable.
 // An empty base is permitted only for an initial full package.
 func (c Codec) Export(ctx context.Context, root string, base, tip gitraw.OID) (*Verified, error) {
+	return c.export(ctx, root, base, tip, nil)
+}
+
+// ExportAfter validates every new transition against an independently
+// verified base. Check its local bytes again before using that evidence.
+func (c Codec) ExportAfter(ctx context.Context, root string, previous *Verified, tip gitraw.OID) (*Verified, error) {
+	if previous == nil || previous.operation == "" || len(previous.objects) == 0 || c.Limits.SnapshotBytes == 0 {
+		return nil, ErrInvalid
+	}
+	return c.export(ctx, root, previous.span.Tip, tip, previous.objects)
+}
+
+func (c Codec) export(ctx context.Context, root string, base, tip gitraw.OID, verified objects) (*Verified, error) {
 	if !c.Limits.valid() {
 		return nil, ErrCapability
 	}
@@ -68,12 +81,19 @@ func (c Codec) Export(ctx context.Context, root string, base, tip gitraw.OID) (*
 		return nil, err
 	}
 	repo := store.Repository()
-	all, prefix, err := audit(ctx, database(repo.Root), span, c.Limits)
+	var all, prefix objects
+	if verified != nil {
+		all, prefix, err = streamAudit(ctx, database(repo.Root), span, c.Limits, verified, true)
+	} else {
+		all, prefix, err = audit(ctx, database(repo.Root), span, c.Limits)
+	}
 	if err != nil {
 		return nil, err
 	}
-	evidence, err := store.AuditAccepted(ctx)
-	if err != nil || evidence.Tip != tip.String() || evidence.Validation.Status != checker.StatusComplete || evidence.Validation.HasErrors() {
+	// The range audit above covered all transitions. Check the actual
+	// local presentation with its own start/end observations.
+	evidence, err := store.InspectAcceptedState(ctx)
+	if err != nil || evidence.Tip != tip || evidence.Validation.Status != checker.StatusComplete || evidence.Validation.HasErrors() {
 		return nil, failure(ctx, ErrHistory)
 	}
 	delta := make(objects)
@@ -213,12 +233,23 @@ func (c Codec) reconstruct(ctx context.Context, span Range, raw []byte, prefix o
 		return nil, err
 	}
 	var all objects
-	err = c.quarantine(ctx, format, prefix, int64(len(pack)), func(db database) error {
+	seed := prefix
+	if c.Limits.SnapshotBytes > 0 && len(inv.refs) == 0 {
+		// Self-contained packs cannot use external bases. Read the
+		// verified prefix directly instead of copying it into quarantine.
+		seed = nil
+	}
+	err = c.quarantine(ctx, format, seed, int64(len(pack)), func(db database) error {
 		sent, err := inv.index(ctx, db, pack, format, prefix)
 		if err != nil {
 			return err
 		}
-		got, base, err := audit(ctx, db, span, c.Limits)
+		var got, base objects
+		if c.Limits.SnapshotBytes > 0 {
+			got, base, err = streamAudit(ctx, db, span, c.Limits, prefix, false)
+		} else {
+			got, base, err = audit(ctx, db, span, c.Limits)
+		}
 		if err != nil {
 			return err
 		}

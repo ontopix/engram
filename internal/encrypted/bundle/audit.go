@@ -94,6 +94,9 @@ func (all objects) closure(ctx context.Context, tip gitraw.OID) (objects, error)
 }
 
 func audit(ctx context.Context, db database, span Range, l Limits) (objects, objects, error) {
+	if l.SnapshotBytes > 0 {
+		return streamAudit(ctx, db, span, l, nil, false)
+	}
 	seen := make(objects)
 	var raw *gitraw.Audit
 	cmd := db.command(ctx, "cat-file", "--batch")

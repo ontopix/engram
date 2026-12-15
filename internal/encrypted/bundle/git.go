@@ -166,6 +166,16 @@ func (c Codec) quarantine(ctx context.Context, format gitraw.ObjectFormat, seed 
 	if _, err = db.run(ctx, nil, 1024, "init", "--quiet", "--bare", "--template=", "--object-format="+string(format)); err != nil {
 		return err
 	}
+	if len(seed) > 0 && c.Limits.SnapshotBytes > 0 {
+		pack, err := ObjectPack(ctx, format, seed)
+		if err != nil {
+			return err
+		}
+		if _, err = db.run(ctx, bytes.NewReader(pack), 128, "index-pack", "--stdin", "--threads=1"); err != nil {
+			return failure(ctx, ErrHistory)
+		}
+		return use(db)
+	}
 	for id, obj := range seed {
 		out, err := db.run(ctx, bytes.NewReader(obj.Data), 128, "hash-object", "--no-filters", "-w", "-t", string(obj.Type), "--stdin")
 		if err != nil || string(out) != id.String()+"\n" {

@@ -49,6 +49,20 @@ type Limits struct {
 	PackageBytes, ObjectBytes, ExpandedBytes, DiskBytes int64
 	Objects, Reads, Commits, Records                    int
 	Timeout                                             time.Duration
+	// A nonzero value enables rolling validation. ExpandedBytes bounds
+	// unique resident objects, SnapshotBytes bounds every projection,
+	// including repeated references. Zero preserves the draft.2 budget.
+	SnapshotBytes int64
+}
+
+// ScopedLimits separates the cost of the retained Git closure from the
+// cost of walking a single tree. The deadline bounds the complete range.
+func ScopedLimits() Limits {
+	l := SyntheticLimits()
+	l.SnapshotBytes = l.ExpandedBytes
+	l.Commits, l.Objects = 16384, 65536
+	l.Timeout = 5 * time.Minute
+	return l
 }
 
 // SyntheticLimits deliberately restricts the in-memory experiment. Hosts
@@ -63,7 +77,8 @@ func SyntheticLimits() Limits {
 }
 
 func (l Limits) valid() bool {
-	return l.PackageBytes > 0 && l.PackageBytes <= maxPackage &&
+	return l.SnapshotBytes >= 0 && l.SnapshotBytes <= l.ExpandedBytes &&
+		l.PackageBytes > 0 && l.PackageBytes <= maxPackage &&
 		l.ObjectBytes > 0 && l.ObjectBytes <= maxPackage && l.ObjectBytes <= l.ExpandedBytes &&
 		l.Objects > 0 && l.Objects <= 1_000_000 && l.Reads > 0 && l.Reads <= 10_000_000 &&
 		l.Commits > 0 && l.Commits <= l.Objects && l.Records > 0 && l.Records <= 1_000_000 &&
