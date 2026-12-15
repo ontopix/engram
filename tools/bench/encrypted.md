@@ -109,6 +109,32 @@ and zero historical bundles. The directory occupied 11,703 bytes and the
 ring 6,584 bytes. Policy history verification took 4,989 ms and the
 isolated ring probe 50 ms. Rotation also uploaded zero historical bundles.
 
+## Integrated repeat, 2026-12-15
+
+The same test passed with the integrated E8 code at `3db0ad7`, Go 1.26.3
+and `-race`. Other tests ran concurrently on the same host. The three
+pairs below use a fresh synthetic history. Keep each run separate since
+load varied. The elapsed time for this run was 370.31 s. Peak self RSS
+at the last sample was 132.06 MiB.
+
+| Phase | Pair 1, ms | Pair 2, ms | Pair 3, ms | PATH Git calls per sample |
+| --- | ---: | ---: | ---: | ---: |
+| Plain clone and audit | 550 | 526 | 535 | 43 |
+| Encrypted receive | 7,135 | 6,629 | 5,225 | 85 |
+| Installation and recheck | 7,629 | 5,856 | 5,605 | 256 |
+| Encrypted total | 14,764 | 12,484 | 10,830 | 341 |
+
+Totals use the original microsecond observations before rounding. The
+median was 535 ms for the plaintext comparison and 12,484 ms for the
+encrypted path. The admission history check took 4,433 ms and the
+isolated keyring probe took 39 ms. Both control changes added four
+authorization objects and six policy objects each, with zero data
+records and zero history bundles uploaded. Both one-note updates used
+one stanza. The failed third import and cancellation retained D1, all
+four restrictions and no installation. The control accepted D3.
+
+## Remaining release measurements
+
 Section 7 still needs service-level transfer totals, peak scratch and
 process-tree resource measurements, independent workload sweeps, replay,
 guarded publication, recovery and release-grade distributions and budgets.
