@@ -33,6 +33,8 @@ type Request struct {
 	NewEmpty, Continue, Abort               bool
 	Queue, Drain                            bool
 	Watch                                   time.Duration
+	Pending                                 bool
+	ExpectBackup                            string
 }
 
 // QueueStatus describes the accepted branch relative to the sealed local
@@ -44,14 +46,16 @@ type QueueStatus struct {
 }
 
 type Result struct {
-	Profile     string       `json:"profile"`
-	State       string       `json:"state"`
-	Recovery    bool         `json:"recovery_required"`
-	Fingerprint string       `json:"fingerprint,omitempty"`
-	Pin         string       `json:"pin,omitempty"`
-	Keys        *[]string    `json:"keys,omitempty"`
-	Queue       *QueueStatus `json:"queue,omitempty"`
-	Batches     *int         `json:"batches,omitempty"`
+	Profile        string       `json:"profile"`
+	State          string       `json:"state"`
+	Recovery       bool         `json:"recovery_required"`
+	Fingerprint    string       `json:"fingerprint,omitempty"`
+	Pin            string       `json:"pin,omitempty"`
+	Keys           *[]string    `json:"keys,omitempty"`
+	Queue          *QueueStatus `json:"queue,omitempty"`
+	Batches        *int         `json:"batches,omitempty"`
+	BackupSHA256   string       `json:"backup_sha256,omitempty"`
+	PendingCommits int          `json:"pending_commits,omitempty"`
 }
 
 func result(state string) Result { return Result{Profile: outergit.ScopedProfile, State: state} }
@@ -120,6 +124,18 @@ func resolve(req Request) (Result, error) {
 // Run borrows master for the duration of the request. Public inspection is
 // available even where private cryptographic providers are unavailable.
 func Run(ctx context.Context, req Request, master []byte) (Result, error) {
+	if req.Pending {
+		backup, restore := req.Action == "encrypted.backup", req.Action == "encrypted.restore"
+		if !backup && !restore || req.Home == "" || req.Path != "" || req.Ref != "" || req.Pin != "" || req.RootKey != "" ||
+			req.Revision != "" || req.Name != "" || req.Email != "" || req.NewEmpty || req.Abort || req.Continue || req.Remote != "" || req.Store != "" ||
+			backup && (req.Out == "" || req.In != "" || req.To != "" || req.ExpectBackup != "") ||
+			restore && (req.In == "" || req.To == "" || req.Out != "" || len(req.ExpectBackup) != 64 ||
+				strings.Trim(req.ExpectBackup, "0123456789abcdef") != "") {
+			return Result{}, ErrConflict
+		}
+	} else if req.ExpectBackup != "" || req.Action == "encrypted.restore" && req.To != "" {
+		return Result{}, ErrConflict
+	}
 	if req.Queue && req.Action != "encrypted.status" ||
 		(req.Drain || req.Watch != 0) && (req.Action != "encrypted.sync" || req.NewEmpty || req.Abort || req.Continue) ||
 		req.Watch != 0 && (req.Drain || req.Watch < time.Second || req.Watch > 5*time.Minute) {

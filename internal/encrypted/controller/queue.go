@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/ontopix/engram/internal/encrypted/bundle"
 	"github.com/ontopix/engram/internal/gitraw"
 	"github.com/ontopix/engram/internal/pubkeys"
 )
@@ -41,24 +42,46 @@ func (s *session) canCheckBatch(previous *flight) bool {
 		len(next.Proof.Operations) == len(base.Proof.Operations)+1
 }
 
+func (s *session) queueKeys(ctx context.Context, previous *bundle.Verified) (map[string][]byte, error) {
+	m, err := materialize(ctx, previous)
+	if err != nil || !slices.Contains(writers(m.keys), s.member()) {
+		return nil, ErrAccess
+	}
+	keys := make(map[string][]byte)
+	for p, b := range m.files {
+		if pubkeys.IsKeyPath(p) {
+			keys[p] = b
+		}
+	}
+	return keys, nil
+}
+
+func (s *session) queueBlock() (string, error) {
+	switch {
+	case s.state.Pending != nil:
+		return "pending", ErrPending
+	case s.state.Install != nil:
+		return "install", ErrPending
+	case s.state.Replay != nil:
+		return "replay", ErrPending
+	case s.state.Root == "":
+		return "unbound", ErrConflict
+	}
+	cp := s.state.Checked
+	if cp == nil || cp.Outer == "" || cp.Outer != s.state.Pin || cp.Digest != s.state.Digest || len(cp.Proof.Operations) == 0 {
+		return "checkpoint", ErrConflict
+	}
+	return "", nil
+}
+
 func (s *session) inspectQueue(ctx context.Context) (*QueueStatus, error) {
 	blocked := func(reason string, err error) (*QueueStatus, error) {
 		return &QueueStatus{State: "blocked", Reason: reason}, err
 	}
-	switch {
-	case s.state.Pending != nil:
-		return blocked("pending", ErrPending)
-	case s.state.Install != nil:
-		return blocked("install", ErrPending)
-	case s.state.Replay != nil:
-		return blocked("replay", ErrPending)
-	case s.state.Root == "":
-		return blocked("unbound", ErrConflict)
+	if reason, err := s.queueBlock(); err != nil {
+		return blocked(reason, err)
 	}
 	cp := s.state.Checked
-	if cp == nil || cp.Outer == "" || cp.Outer != s.state.Pin || cp.Digest != s.state.Digest || len(cp.Proof.Operations) == 0 {
-		return blocked("checkpoint", ErrConflict)
-	}
 	base, err := gitraw.ParseOID(cp.Proof.ObjectFormat, cp.Proof.Tip)
 	if err != nil {
 		return blocked("checkpoint", ErrTrust)
@@ -84,15 +107,9 @@ func (s *session) inspectQueue(ctx context.Context) (*QueueStatus, error) {
 	if err != nil {
 		return blocked("history", ErrConflict)
 	}
-	m, err := materialize(ctx, previous)
-	if err != nil || !slices.Contains(writers(m.keys), s.member()) {
-		return blocked("membership", ErrAccess)
-	}
-	keys := make(map[string][]byte)
-	for p, b := range m.files {
-		if pubkeys.IsKeyPath(p) {
-			keys[p] = b
-		}
+	keys, err := s.queueKeys(ctx, previous)
+	if err != nil {
+		return blocked("membership", err)
 	}
 	n, changed, err := previous.PendingRange(ctx, s.state.Root, tip, keys)
 	if err != nil || n < 1 {

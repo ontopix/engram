@@ -15,6 +15,13 @@ Provision and verify the external providers separately on each supported
 host. An encrypted data queue can reconcile a competing update or a lost
 acknowledgement within one command. Inspect the queue after any failure.
 
+To protect accepted data before its next sync, use a separate
+`encrypted backup --pending` and retain the digest independently.
+After restoring the writer identity and acquiring the published history,
+`encrypted restore --pending` can reconstruct a private review checkout.
+It leaves the active clone unchanged. Drafts and uncertain deliveries
+require separate recovery.
+
 ### Upgrade from rc.12
 
 Ordinary keyless stores retain their existing workflow. Review any

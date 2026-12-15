@@ -140,6 +140,16 @@ python3 -I -B tools/scoped/queue_rehearsal.py "$NEW"
 python3 -I -B tools/scoped/load.py "$NEW" --agents 2 --rate 10 --duration 2m --burst 2 --queue
 ```
 
+Exercise recovery of accepted work after deleting a disposable writer's
+checkout and private home. The rehearsal disconnects the local transport
+during backup and review, checks the exact history of a deleted attachment,
+rejects altered archives and key changes, then explicitly accepts two
+selected notes and verifies one copy of each from a fresh clone.
+
+```sh
+python3 -I -B tools/scoped/pending_rehearsal.py "$NEW"
+```
+
 Each load test prints the report directory. Use a new directory with `--out` or
 let the script choose a temporary one. The `events.jsonl` file records each
 scheduled change, agent, relative times and CLI results. The `summary.json`

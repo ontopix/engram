@@ -691,7 +691,7 @@ func releaseAssets(ctx context.Context, root string, tracked map[string]struct{}
 		"internal/encrypted/githubgit/README.md", "internal/encrypted/labsign/README.md",
 		"tools/ed25519check/README.md", "tools/ed25519check/check.c", "tools/ed25519check/build-linux.sh",
 		"tools/scoped/README.md", "tools/scoped/github-pilot.md", "tools/scoped/rehearse.sh",
-		"tools/scoped/scale.py", "tools/scoped/load.py", "tools/scoped/queue_rehearsal.py",
+		"tools/scoped/scale.py", "tools/scoped/load.py", "tools/scoped/queue_rehearsal.py", "tools/scoped/pending_rehearsal.py",
 	}
 	for _, tree := range []struct {
 		root       string

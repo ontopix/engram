@@ -71,8 +71,8 @@ var protocolCommandGoldens = []commandGolden{
 	{CommandSync, []string{"sync"}, "engram sync [REMOTE [BRANCH]] [--max-attempts N] [--keep-replay] [--expect-remote BASE] [--lock-timeout DURATION]", []string{"sync", "origin", "main", "--max-attempts", "2", "--lock-timeout", "5s"}, StoreAllowed},
 	{CommandEncryptedIdentity, []string{"encrypted", "identity"}, "engram encrypted identity --home DIR --out FILE", []string{"encrypted", "identity", "--home", "local", "--out", "key.pub"}, StoreForbidden},
 	{CommandEncryptedPublic, []string{"encrypted", "public"}, "engram encrypted public --home DIR --out FILE", []string{"encrypted", "public", "--home", "local", "--out", "key.pub"}, StoreForbidden},
-	{CommandEncryptedBackup, []string{"encrypted", "backup"}, "engram encrypted backup --home DIR --out FILE", []string{"encrypted", "backup", "--home", "local", "--out", "backup"}, StoreForbidden},
-	{CommandEncryptedRestore, []string{"encrypted", "restore"}, "engram encrypted restore --home DIR --in FILE", []string{"encrypted", "restore", "--home", "local", "--in", "backup"}, StoreForbidden},
+	{CommandEncryptedBackup, []string{"encrypted", "backup"}, "engram encrypted backup --home DIR --out FILE [--pending]", []string{"encrypted", "backup", "--home", "local", "--out", "backup"}, StoreForbidden},
+	{CommandEncryptedRestore, []string{"encrypted", "restore"}, "engram encrypted restore --home DIR --in FILE [--pending --expect-backup SHA256 --to PATH]", []string{"encrypted", "restore", "--home", "local", "--in", "backup"}, StoreForbidden},
 	{CommandEncryptedKeys, []string{"encrypted", "keys"}, "engram encrypted keys --store PATH [--path DIRECTORY]", []string{"encrypted", "keys", "--store", "memory"}, StoreRequired},
 	{CommandEncryptedPush, []string{"encrypted", "push"}, "engram encrypted push --home DIR [--store PATH --remote REMOTE --ref REF --new-empty]", []string{"encrypted", "push", "--home", "local"}, StoreConditional},
 	{CommandEncryptedClone, []string{"encrypted", "clone"}, "engram encrypted clone --home DIR --remote REMOTE --ref REF --pin PIN --to PATH [--root-key FILE] [--name NAME --email EMAIL]", []string{"encrypted", "clone", "--home", "local", "--remote", "example", "--ref", "refs/heads/main", "--pin", strings.Repeat("b", 40), "--to", "target"}, StoreForbidden},
@@ -206,8 +206,8 @@ const encryptedHelpGolden = "Usage:\n  engram encrypted COMMAND [OPTIONS]\n\n" +
 	"Commands:\n" +
 	"  identity  Create a local identity and write its public key\n" +
 	"  public    Export the public key\n" +
-	"  backup    Back up the local identity\n" +
-	"  restore   Restore a local identity\n" +
+	"  backup    Back up the local identity or accepted pending commits\n" +
+	"  restore   Restore an identity or recover pending commits for review\n" +
 	"  keys      List effective public key fingerprints for a directory\n" +
 	"  push      Publish encrypted history\n" +
 	"  clone     Clone a store with a verified outer commit pin\n" +

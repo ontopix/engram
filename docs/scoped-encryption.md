@@ -309,17 +309,74 @@ checkout and inspect the queue again. A request still waiting to be
 written belongs to the calling agent until it creates a local commit.
 Keep source identifiers and a durable request inbox if that gap matters.
 Only accepted commits are durable in this queue. A lost checkout can
-still lose unpublished work. Keep a separate offline backup.
+still lose unpublished work. Keep a separate offline backup of pending
+commits if the writing environment can be lost before the next sync.
 
 Use an independently pinned [batch helper](../tools/ed25519check/README.md)
 to group point checks within each command.
+
+## Recovering a writer with unpublished work
+
+Keep three items separately under your control. Preserve the unlock
+key, an identity backup, and the most recent encrypted archive of the
+accepted work you still need. Both backups belong to the same writer.
+Use absolute physical paths outside Git. Prepare a private directory
+(mode `0700`) for the exchange files outside the writer's home. Use a
+fresh filename for each backup. Keep an independent record of the
+writer fingerprint, destination, initial root key and recent trusted pin.
+
+```sh
+engram encrypted backup --home "$home_a" --out "$safe/identity.enc" <"$unlock_a"
+engram encrypted status --home "$home_a" --queue <"$unlock_a"
+engram encrypted backup --home "$home_a" --out "$safe/work-1.enc" --pending <"$unlock_a"
+```
+
+The last command needs a ready queue. Retain the returned
+`backup_sha256` and commit count through a trusted channel independent
+of the archive. Transfer the encrypted files to independent storage.
+The archive covers this invocation's accepted data suffix. Later commits,
+drafts, staged work and requests waiting in a host inbox require separate
+care. Key edits, an incomplete installation, a conflict in progress or an
+uncertain publication block this operation. Preserve that environment
+until the issue is reconciled. The archive has the data packet size limit.
+
+After losing a test writer, restore the identity in a new private home.
+Verify its fingerprint. Clone the original destination with an
+independently confirmed root and pin. The remote can have advanced.
+
+```sh
+engram encrypted restore --home "$new_home" --in "$safe/identity.enc" <"$unlock_a"
+engram encrypted clone --home "$new_home" --remote "$remote" --ref "$ref" \
+  --pin "$trusted_pin" --root-key "$root_pub" --to "$new_checkout" \
+  --name "$writer_name" --email "$writer_email" <"$unlock_a"
+engram encrypted restore --home "$new_home" --in "$safe/work-1.enc" \
+  --pending --expect-backup "$trusted_digest" --to "$review" <"$unlock_a"
+```
+
+Keep the active clone clean and at its verified base until the review
+copy is ready. Both backup commands and both restore commands run
+offline. Only the clone above needs the destination. An identity that
+cannot acquire the full memory cannot use this procedure. The archived
+base must still be verifiable under the current audit rules.
+
+The new review directory holds **readable Git history**, including old
+versions and deleted files. It has no remote and carries the local
+plaintext publication veto. Protect it like a full memory. Review the
+last `pending_commits` commits against the current clone, including
+source IDs and the present access declarations. Some work may already
+have reached the remote since the backup. Accept only the missing,
+approved changes through the active writer. Restore never publishes
+or changes the active checkout. After an interrupted operation inspect
+the destination and any private staging before choosing a new output
+path. An older valid archive and its matching digest cannot establish
+that this was the newest copy.
 
 ## Recovery and limits
 
 - `encrypted public` writes the same public bytes again. `encrypted backup`
   exports the authenticated private identity. `encrypted restore` requires
   that backup, its original unlock key and a new private home. Verify
-  the returned fingerprint independently. A backup does not restore a
+  the returned fingerprint independently. An identity backup does not restore a
   checkout, a pending write or the latest trusted checkpoint.
 - After an uncertain transfer, keep the same home. `encrypted status`
   reports the outstanding operation. `encrypted recover` checks inclusion

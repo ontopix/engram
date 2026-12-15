@@ -17,6 +17,10 @@ import (
 
 const maxSize = 9 << 20
 
+// Keep ordinary exchange files and the journal at their existing limit.
+// A pending archive can also carry one encrypted scoped data packet.
+const MaxArchiveSize = maxSize + 64<<20
+
 var (
 	// ErrConflict means the expected bytes or required absence did not match.
 	ErrConflict = errors.New("private state changed")
@@ -30,10 +34,11 @@ var (
 type Store struct{ d *directory }
 
 type directory struct {
-	mu   sync.Mutex
-	path string
-	fd   int
-	ops  operations
+	mu    sync.Mutex
+	path  string
+	fd    int
+	ops   operations
+	limit int
 }
 
 func (Store) Format(f fmt.State, _ rune) { fmt.Fprint(f, "[private storage]") }
@@ -153,10 +158,20 @@ func parent(path string) (*directory, string, error) {
 // ReadPrivate reads an existing private exchange file without taking the
 // directory lock. A missing file is an error.
 func ReadPrivate(path string) ([]byte, error) {
+	return readPrivate(path, maxSize)
+}
+
+// ReadArchive is reserved for sealed pending work, outside the private home.
+func ReadArchive(path string) ([]byte, error) {
+	return readPrivate(path, MaxArchiveSize)
+}
+
+func readPrivate(path string, limit int) ([]byte, error) {
 	d, name, err := parent(path)
 	if err != nil {
 		return nil, err
 	}
+	d.limit = limit
 	data, err := d.read(name)
 	if d.close() != nil || err != nil || data == nil {
 		return nil, errStorage
@@ -167,10 +182,20 @@ func ReadPrivate(path string) ([]byte, error) {
 // WritePrivate publishes an exchange file only if absent. It never acquires
 // the Store lock. Reserve distinct names for state and exchange files.
 func WritePrivate(path string, data []byte) error {
+	return writePrivate(path, data, maxSize)
+}
+
+// WriteArchive publishes a sealed pending archive without replacing a file.
+func WriteArchive(path string, data []byte) error {
+	return writePrivate(path, data, MaxArchiveSize)
+}
+
+func writePrivate(path string, data []byte, limit int) error {
 	d, name, err := parent(path)
 	if err != nil {
 		return err
 	}
+	d.limit = limit
 	err = d.replace(name, nil, data)
 	if d.close() != nil && err == nil {
 		return ErrUncertain

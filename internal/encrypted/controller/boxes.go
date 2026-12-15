@@ -314,8 +314,8 @@ func split(raw []byte) []bundle.Part {
 	return parts
 }
 
-func (s *session) openRange(ctx context.Context, p publication, key []byte, prev *bundle.Verified) (*bundle.Verified, *image, error) {
-	opened, err := s.codec.Open(ctx, p.binding(), split(p.boxes[0].data), func(ctx context.Context, in io.Reader, out io.Writer) error {
+func (s *session) openPacket(ctx context.Context, binding bundle.Binding, packet, key []byte, prev *bundle.Verified) (*bundle.Verified, error) {
+	opened, err := s.codec.Open(ctx, binding, split(packet), func(ctx context.Context, in io.Reader, out io.Writer) error {
 		plain, err := s.age.Decrypt(ctx, ageprovider.Data, 1, key, io.NopCloser(in))
 		if err != nil {
 			return err
@@ -325,9 +325,13 @@ func (s *session) openRange(ctx context.Context, p publication, key []byte, prev
 		return err
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	v, err := s.codec.Verify(ctx, opened, prev, nil)
+	return s.codec.Verify(ctx, opened, prev, nil)
+}
+
+func (s *session) openRange(ctx context.Context, p publication, key []byte, prev *bundle.Verified) (*bundle.Verified, *image, error) {
+	v, err := s.openPacket(ctx, p.binding(), p.boxes[0].data, key, prev)
 	if err != nil {
 		return nil, nil, err
 	}

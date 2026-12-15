@@ -14,7 +14,7 @@ func openDirectory(path string) (*directory, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &directory{path: path, fd: fd, ops: diskOperations()}, nil
+	return &directory{path: path, fd: fd, ops: diskOperations(), limit: maxSize}, nil
 }
 
 // Rewalk after waiting and around file operations. A moved directory must

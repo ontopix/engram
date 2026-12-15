@@ -590,7 +590,7 @@ flags do not change JSON shape.
 | `pull` | `state`, `remote`, full `remote_ref`, `before`, `after`, `fetched`, `replayed`, `conflicts`, nullable `changes`, managed-store `validation`, nullable `candidate_validation`, root-to-tip `audits` |
 | `push` | `state`, `remote`, full `remote_ref`, `remote_observed`, nullable remote `before`, local `after`, `commits`, nullable `changed`, managed-store `validation`, root-to-tip `audits` |
 | `sync` | `state`, `remote`, full `remote_ref`, `attempts`, `before` and `after` Git states, nullable `remote_before` and `remote_after`, `fetched`, `replayed`, `published`, nullable `stop`, nullable managed-store `validation` |
-| `encrypted.<action>` | `profile` string, `state` string, `recovery_required` boolean, optional strings `fingerprint` and `pin`, optional `keys` array of strings, optional `queue` object and `batches` integer (§10.5) |
+| `encrypted.<action>` | `profile` string, `state` string, `recovery_required` boolean, optional strings `fingerprint` and `pin`, optional `keys` array of strings, optional `queue` object, `batches` integer, `backup_sha256` string and `pending_commits` integer (§10.5) |
 | `version` | `cli_version`, ordered `core_versions`, `annex_versions`, `git` capability object, `build` object |
 
 Nested objects are closed in protocol v1:
@@ -1625,8 +1625,8 @@ grants future access. A failed refresh never falls back to cached success.
 ```text
 engram encrypted identity --home DIR --out FILE
 engram encrypted public --home DIR --out FILE
-engram encrypted backup --home DIR --out FILE
-engram encrypted restore --home DIR --in FILE
+engram encrypted backup --home DIR --out FILE [--pending]
+engram encrypted restore --home DIR --in FILE [--pending --expect-backup SHA256 --to PATH]
 engram encrypted keys --store PATH [--path DIRECTORY]
 engram encrypted push --home DIR [--store PATH --remote REMOTE --ref REF --new-empty]
 engram encrypted clone --home DIR --remote REMOTE --ref REF --pin PIN --to PATH [--root-key FILE] [--name NAME --email EMAIL]
@@ -1716,6 +1716,35 @@ both the accepted and incoming suffixes, including changes reverted in
 a later commit. Review key changes and use explicit pull or publication.
 No data worker stages files, creates notes, resolves a conflict, or
 automatically resumes a prior invocation's uncertain handoff.
+
+#### Offline recovery of accepted work
+
+Without `--pending`, backup and restore operate on the environment
+identity alone. Preserve the unlock input independently. Restoring an
+identity requires a new private home.
+
+With `--pending`, backup seals the exact data commits after the verified
+base for that same identity. It requires a clean checkout, root membership,
+a nonempty ready queue and no outstanding delivery, replay or installation.
+Every snapshot in the range must preserve all public declarations. One
+encrypted data packet (up to 64 MiB) must hold the increment. Store the
+new file in a private directory outside the home and Git. Success returns
+`backed-up-pending`. Keep its `backup_sha256` independently.
+
+For pending work, restore requires all three options `--pending`,
+`--expect-backup` (64 lowercase hexadecimal digits) and `--to`. First
+acquire an independently trusted, clean clone with the original identity,
+destination, branch and root signer. Its local queue must be empty and
+its verified history must include the archived base. Restore verifies
+the file digest, authenticated manifest, Git objects and each transition.
+It installs a separate, readable review checkout on branch `recovered`,
+with the original commits and no remote. The destination must be absent
+under a private parent outside Git and the home. Success returns
+`restored-for-review`. Both pending actions return the archive digest and
+a positive `pending_commits` count. The returned `pin` describes the active
+home. Neither command changes that pin, integrates data, contacts a remote
+or authorizes publication. Review against the latest memory before
+accepting any recovered changes.
 
 #### Publication and access
 

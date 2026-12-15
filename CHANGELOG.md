@@ -2,6 +2,11 @@
 
 ## Unreleased — 2026-12-15
 
+- The experimental CLI can back up a verified queue of accepted data
+  commits offline and recover its exact Git history for separate review.
+  `encrypted backup --pending` returns the archive digest required by
+  `encrypted restore --pending`. Existing identity backups are unchanged.
+
 - Release archives include the scoped encryption prerequisites, point
   validator source and standalone rehearsal tools. The host supplies
   the independently verified native executables.

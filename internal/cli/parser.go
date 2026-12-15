@@ -292,6 +292,12 @@ func validateInvocation(invocation *Invocation) *ProtocolError {
 }
 
 func validateEncrypted(invocation *Invocation) *ProtocolError {
+	if invocation.Command.Name == CommandEncryptedRestore {
+		pending := invocation.Options.Has("pending")
+		if invocation.Options.Has("expect-backup") != pending || invocation.Options.Has("to") != pending {
+			return usageError("--pending, --expect-backup and --to must be provided together")
+		}
+	}
 	if v, ok := invocation.Options.One("watch"); ok {
 		if invocation.Options.Has("drain") {
 			return usageError("--drain and --watch are mutually exclusive")
@@ -320,6 +326,10 @@ func validateEncrypted(invocation *Invocation) *ProtocolError {
 			return usageError("option --%s requires %s", option.Name, option.ValueName)
 		}
 		switch option.Name {
+		case "expect-backup":
+			if len(text) != 64 || strings.Trim(text, "0123456789abcdef") != "" {
+				return usageError("--expect-backup requires a lowercase SHA-256 digest")
+			}
 		case "pin", "revision":
 			if (len(text) != 40 && len(text) != 64) || strings.Trim(text, "0123456789abcdef") != "" {
 				return usageError("--%s requires a full lowercase hexadecimal outer commit ID", option.Name)

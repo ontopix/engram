@@ -164,8 +164,7 @@ func cycle(ctx context.Context, req Request, master []byte, w *worker) (Result, 
 		return Result{}, ErrCapability
 	}
 	vault := filepath.Join(req.Home, "identity")
-	switch req.Action {
-	case "encrypted.identity", "encrypted.restore":
+	if !req.Pending && (req.Action == "encrypted.identity" || req.Action == "encrypted.restore") {
 		if b, e := state.Read(stateName); e != nil || b != nil {
 			return Result{}, ErrConflict
 		}
@@ -209,6 +208,9 @@ func cycle(ctx context.Context, req Request, master []byte, w *worker) (Result, 
 		}
 		return s.status("public"), nil
 	case "encrypted.backup":
+		if req.Pending {
+			break
+		}
 		data, err := keyvault.Backup(ctx, vault, master, age)
 		if err != nil || securestate.WritePrivate(req.Out, data) != nil {
 			return Result{}, ErrConflict
@@ -284,8 +286,13 @@ func cycle(ctx context.Context, req Request, master []byte, w *worker) (Result, 
 			s.closeTransport()
 		}
 	}()
-	res, err := s.run(ctx)
-	if err == nil {
+	var res Result
+	if req.Pending {
+		res, err = s.pendingArchive(ctx)
+	} else {
+		res, err = s.run(ctx)
+	}
+	if err == nil && !req.Pending {
 		s.cacheOuter(ctx)
 		if w != nil {
 			w.checkpoint = hash(s.old)

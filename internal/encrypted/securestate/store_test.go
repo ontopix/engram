@@ -73,3 +73,48 @@ func TestStore(t *testing.T) {
 	}
 	expect(t, acquire(t, dir), name, next)
 }
+
+func TestArchiveLimitSeparateFromExchangeAndState(t *testing.T) {
+	d := home(t)
+	path := filepath.Join(d, "queue.enc")
+	image := bytes.Repeat([]byte{7}, maxSize+1)
+	if WritePrivate(path, image) == nil || WriteArchive(path, image) != nil {
+		t.Fatal("archive limit")
+	}
+	if data, err := ReadArchive(path); err != nil || !bytes.Equal(data, image) {
+		t.Fatal("archive read")
+	}
+	if _, err := ReadPrivate(path); err == nil {
+		t.Fatal("exchange read crossed limit")
+	}
+	if _, err := acquire(t, d).Read("queue.enc"); err == nil {
+		t.Fatal("state read crossed limit")
+	}
+	if WriteArchive(path, []byte("overwrite")) == nil {
+		t.Fatal("overwritten")
+	}
+	if err := os.Link(path, filepath.Join(d, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadArchive(path); err == nil {
+		t.Fatal("aliased archive")
+	}
+	if err := os.Remove(filepath.Join(d, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadArchive(path); err == nil {
+		t.Fatal("public archive")
+	}
+	if err := os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(path, MaxArchiveSize+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadArchive(path); err == nil {
+		t.Fatal("excessive archive")
+	}
+}

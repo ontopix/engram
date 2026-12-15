@@ -412,6 +412,15 @@ func TestEncryptedQueueSelection(t *testing.T) {
 		ok     bool
 	}{
 		{"status", []string{"--queue"}, true},
+		{"backup", []string{"--out", "path", "--pending"}, true},
+		{"restore", []string{"--in", "path", "--pending", "--to", "review", "--expect-backup", strings.Repeat("a", 64)}, true},
+		{"restore", []string{"--in", "path", "--to", "review", "--expect-backup", strings.Repeat("a", 64)}, false},
+		{"restore", []string{"--in", "path", "--pending", "--to", "review"}, false},
+		{"restore", []string{"--in", "path", "--pending", "--expect-backup", strings.Repeat("a", 64)}, false},
+		{"restore", []string{"--in", "path", "--pending", "--to", "review", "--expect-backup", strings.Repeat("A", 64)}, false},
+		{"restore", []string{"--in", "path", "--pending", "--to", "review", "--expect-backup", strings.Repeat("a", 40)}, false},
+		{"backup", []string{"--out", "path", "--pending", "--to", "review"}, false},
+		{"sync", []string{"--pending"}, false},
 		{"sync", []string{"--drain"}, true},
 		{"sync", []string{"--watch", "1s"}, true},
 		{"sync", []string{"--watch", "5m"}, true},

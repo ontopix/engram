@@ -2,6 +2,7 @@ package bundle
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -45,7 +46,30 @@ func TestPendingRange(t *testing.T) {
 			}
 			outgoing, err := c.ExportAfter(ctx, f.root, one, tip)
 			check(t, err)
-			if !outgoing.UnchangedKeys(ctx, keys) {
+			two := roundTrip(t, c, outgoing, one)
+			if !two.IncludesBase(ctx, one) || !one.IncludesBase(ctx, one) || one.IncludesBase(ctx, two) || two.IncludesBase(ctx, nil) || two.IncludesBase(ctx, outgoing) {
+				t.Fatal("bad prefix comparison")
+			}
+			altered := *one
+			altered.source.Channel = "invalid"
+			if two.IncludesBase(ctx, &altered) {
+				t.Fatal("cross-channel base")
+			}
+			altered = *one
+			altered.operations = maps.Clone(one.operations)
+			altered.operations["other"] = true
+			if two.IncludesBase(ctx, &altered) {
+				t.Fatal("extra operation")
+			}
+			altered = *one
+			altered.objects = maps.Clone(one.objects)
+			o := altered.objects[base]
+			o.Data = []byte("tamper")
+			altered.objects[base] = o
+			if two.IncludesBase(ctx, &altered) {
+				t.Fatal("modified object")
+			}
+			if !outgoing.UnchangedKeys(ctx, keys) || outgoing.DataCommits(ctx, keys) != 2 || two.DataCommits(ctx, keys) != 2 {
 				t.Fatal("ordinary data blocked")
 			}
 			check(t, os.Remove(filepath.Join(f.root, child)))

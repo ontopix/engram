@@ -25,7 +25,7 @@ func diskOperations() operations {
 
 func private(st syscall.Stat_t) bool {
 	return st.Uid == uint32(os.Geteuid()) && st.Mode == syscall.S_IFREG|0600 &&
-		st.Nlink == 1 && st.Size >= 0 && st.Size <= maxSize
+		st.Nlink == 1 && st.Size >= 0
 }
 
 type image struct {
@@ -59,7 +59,7 @@ func (d *directory) load(name string) (image, error) {
 	if err == syscall.ENOENT {
 		return image{}, nil
 	}
-	if err != nil || !private(st) {
+	if err != nil || !private(st) || st.Size > int64(d.limit) {
 		return image{}, errStorage
 	}
 	fd, err := openAt(d.fd, name, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_NOCTTY|syscall.O_CLOEXEC)
@@ -86,7 +86,7 @@ func (d *directory) load(name string) (image, error) {
 }
 
 func (d *directory) replace(name string, old, next []byte) (err error) {
-	if next == nil || len(next) > maxSize || len(old) > maxSize || !d.valid() {
+	if next == nil || len(next) > d.limit || len(old) > d.limit || !d.valid() {
 		return errStorage
 	}
 	before, err := d.load(name)
