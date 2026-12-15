@@ -25,6 +25,15 @@ func reject(t *testing.T, files map[string][]byte, want error) {
 	}
 }
 
+func assertDiagnostics(t *testing.T, files map[string][]byte, want ...Diagnostic) {
+	t.Helper()
+	tree, got := BuildWithDiagnostics(files)
+	if tree != nil || !slices.Equal(got, want) {
+		t.Fatalf("diagnostics = %v, want %v and no tree", got, want)
+	}
+	reject(t, files, want[0].Err)
+}
+
 func assertSet(t *testing.T, tree *Tree, dir, scope string, want ...Key) {
 	t.Helper()
 	if got := tree.Scope(dir); got != scope {
@@ -150,6 +159,36 @@ func TestReuseAcrossDisjointSubtrees(t *testing.T) {
 	}
 }
 
+func TestDiagnosticsIncludeEveryAliasAndIndependentError(t *testing.T) {
+	a, b, c := sample(1), sample(2), sample(3)
+	mixed := Key{Recipient: a.Recipient, Signing: b.Signing}
+	invalid := Key{Recipient: c.Recipient, Signing: a.Signing}.Bytes()
+	files := map[string][]byte{
+		zone + "first.pub":                 a.Bytes(),
+		"a/" + zone + "alias.pub":          a.Bytes(),
+		"b/" + zone + "other.pub":          b.Bytes(),
+		"b/" + zone + "unrelated.pub":      c.Bytes(),
+		"c/" + zone + "mixed.pub":          mixed.Bytes(),
+		"c/deep/" + zone + "also.pub":      mixed.Bytes(),
+		"d/" + zone + "missing-lf.pub":     invalid[:len(invalid)-1],
+		"d/" + zone + "empty.pub":          nil,
+		"e/" + zone + "bad.name.pub":       invalid,
+		"e/" + zone + "nested/invalid.pub": invalid,
+	}
+	// Malformed and pruned declarations cannot implicate c. A file that
+	// conflicts on both components still gets exactly one diagnostic.
+	assertDiagnostics(t, files,
+		Diagnostic{zone + "first.pub", errReuse},
+		Diagnostic{"a/" + zone + "alias.pub", errReuse},
+		Diagnostic{"b/" + zone + "other.pub", errReuse},
+		Diagnostic{"c/" + zone + "mixed.pub", errReuse},
+		Diagnostic{"c/deep/" + zone + "also.pub", errReuse},
+		Diagnostic{"d/" + zone + "empty.pub", errKey},
+		Diagnostic{"d/" + zone + "missing-lf.pub", errKey},
+		Diagnostic{"e/.engram/pubkeys", errPath},
+	)
+}
+
 func TestEffectiveLimit(t *testing.T) {
 	files := map[string][]byte{}
 	for i := range 255 {
@@ -163,9 +202,20 @@ func TestEffectiveLimit(t *testing.T) {
 		t.Fatal("limit must count distinct pairs per effective set")
 	}
 	files["a/x/"+zone+"overflow.pub"] = sample(257).Bytes()
-	reject(t, files, errLimit)
-	delete(files, "a/x/"+zone+"overflow.pub")
+	files["a/x/deep/"+zone+"more.pub"] = sample(258).Bytes()
+	files["a/y/"+zone+"overflow.pub"] = sample(259).Bytes()
+	files["b/deep/x/"+zone+"overflow.pub"] = sample(260).Bytes()
+	files["b/"+zone+"bad.pub"] = nil
+	assertDiagnostics(t, files,
+		Diagnostic{"a/x/.engram/pubkeys", errLimit},
+		Diagnostic{"a/y/.engram/pubkeys", errLimit},
+		Diagnostic{"b/" + zone + "bad.pub", errKey},
+		Diagnostic{"b/deep/x/.engram/pubkeys", errLimit},
+	)
 	files[zone+"more.pub"] = sample(258).Bytes()
 	files[zone+"overflow.pub"] = sample(259).Bytes()
-	reject(t, files, errLimit)
+	assertDiagnostics(t, files,
+		Diagnostic{".engram/pubkeys", errLimit},
+		Diagnostic{"b/" + zone + "bad.pub", errKey},
+	)
 }

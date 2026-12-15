@@ -11,6 +11,7 @@ import (
 
 	"github.com/ontopix/engram/internal/documentprofile"
 	"github.com/ontopix/engram/internal/markdownprofile"
+	"github.com/ontopix/engram/internal/pubkeys"
 	"github.com/ontopix/engram/internal/schemaprofile"
 	"github.com/ontopix/engram/internal/snapshot"
 	"github.com/ontopix/engram/internal/typeref"
@@ -86,9 +87,7 @@ func (a *snapshotAnalysis) run() error {
 	if err := a.checkManifest(); err != nil {
 		return err
 	}
-	// Integrate pubkeys.Build here, once per snapshot. Use a.tree.Files
-	// with snapshot.RolePubkey and preserve the original paths and bytes.
-	// Add declaration findings to a.findings, never to traversal issues.
+	a.checkPubkeys()
 	a.collectRoutines()
 	a.checkRetiredRoutines()
 	a.parseDocuments()
@@ -103,6 +102,24 @@ func (a *snapshotAnalysis) run() error {
 	a.checkCatalogs()
 	a.checkRoutineListings()
 	return nil
+}
+
+// Only the traversal can reject a boundary. Content findings leave the
+// byte-exact files available for changesets and preparation.
+func (a *snapshotAnalysis) checkPubkeys() {
+	files := make(map[string][]byte)
+	for name, file := range a.tree.Files {
+		if file.Role == snapshot.RolePubkey {
+			files[name] = file.Data
+		}
+	}
+	if len(files) == 0 {
+		return
+	}
+	_, diagnostics := pubkeys.BuildWithDiagnostics(files)
+	for _, diagnostic := range diagnostics {
+		a.findings.add("E111", diagnostic.Path, diagnostic.Err.Error())
+	}
 }
 
 func (a *snapshotAnalysis) checkMapsPresent() {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io/fs"
 	"maps"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -42,10 +43,11 @@ func declaration(path string) (string, bool, error) {
 	if loc == nil {
 		return "", false, nil
 	}
+	dir := path[:loc[0]]
 	if !validPath(path) || !keyFile.MatchString(path[loc[1]:]) {
-		return "", false, errPath
+		return dir, false, errPath
 	}
-	return path[:loc[0]], true, nil
+	return dir, true, nil
 }
 
 // Tree stores immutable effective sets, indexed only at real additions.
@@ -58,41 +60,70 @@ type Tree struct {
 // reject links and non-regular entries before projecting a snapshot into
 // this map. A tree with no root keys is valid for local inspection.
 func Build(files map[string][]byte) (*Tree, error) {
+	tree, diagnostics := BuildWithDiagnostics(files)
+	if len(diagnostics) != 0 {
+		return nil, diagnostics[0].Err
+	}
+	return tree, nil
+}
+
+// Diagnostic identifies one E111 subject. Err never contains declaration bytes.
+type Diagnostic struct {
+	Path string
+	Err  error
+}
+
+// BuildWithDiagnostics applies the same checks as Build and reports every
+// independently evaluable violation, once per path in lexical order. It
+// returns no tree when any diagnostic is present.
+func BuildWithDiagnostics(files map[string][]byte) (*Tree, []Diagnostic) {
 	t := &Tree{keys: make(map[string]Key), byDir: make(map[string][]string)}
 	declared := make(map[string]map[string]bool)
-	recipients := make(map[string]bool)
-	signers := make(map[[ed25519.PublicKeySize]byte]bool)
-	for path, data := range files {
-		dir, ok, err := declaration(path)
+	recipients := make(map[string]string)
+	signers := make(map[[ed25519.PublicKeySize]byte]string)
+	reused := make(map[string]bool)
+	byFile := make(map[string]string)
+	issues := make(map[string]error)
+	for name, data := range files {
+		dir, ok, err := declaration(name)
 		if err != nil {
-			return nil, err
+			issues[path.Join(dir, ".engram/pubkeys")] = err
+			continue
 		}
 		if !ok {
 			continue
 		}
 		k, err := Parse(data)
 		if err != nil {
-			return nil, err
+			issues[name] = err
+			continue
 		}
 		id := fingerprint(data)
+		byFile[name] = id
 		if old, known := t.keys[id]; known {
 			if old.Recipient != k.Recipient || !old.Signing.Equal(k.Signing) {
-				return nil, errReuse
+				reused[id] = true
 			}
 		} else {
-			signer := [ed25519.PublicKeySize]byte(k.Signing)
-			if recipients[k.Recipient] || signers[signer] {
-				return nil, errReuse
-			}
-			recipients[k.Recipient], signers[signer] = true, true
 			t.keys[id] = k
 		}
+		recordComponent(recipients, k.Recipient, id, reused)
+		recordComponent(signers, [ed25519.PublicKeySize]byte(k.Signing), id, reused)
 		if declared[dir] == nil {
 			declared[dir] = make(map[string]bool)
 		}
-		declared[dir][id] = true
-		if len(declared[dir]) > maxEffective {
-			return nil, errLimit
+		// One excess pair proves overflow. Keep checking every file for
+		// reuse without building an unbounded local set to sort later.
+		if len(declared[dir]) <= maxEffective {
+			declared[dir][id] = true
+		}
+	}
+
+	// Report all aliases, including copies in unrelated branches. A parsed
+	// pair still counts towards the limit even when a component is reused.
+	for name, id := range byFile {
+		if reused[id] {
+			issues[name] = errReuse
 		}
 	}
 
@@ -101,17 +132,35 @@ func Build(files map[string][]byte) (*Tree, error) {
 	for _, dir := range slices.Sorted(maps.Keys(declared)) {
 		set := declared[dir]
 		_, inherited := t.lookup(dir)
+		// The first overflowing ancestor already accounts for this branch.
+		if len(inherited) > maxEffective {
+			continue
+		}
 		for _, id := range inherited {
 			set[id] = true
 		}
 		if len(set) > maxEffective {
-			return nil, errLimit
+			issues[path.Join(dir, ".engram/pubkeys")] = errLimit
 		}
 		if len(set) > len(inherited) {
 			t.byDir[dir] = slices.Sorted(maps.Keys(set))
 		}
 	}
+	if len(issues) != 0 {
+		diagnostics := make([]Diagnostic, 0, len(issues))
+		for _, name := range slices.Sorted(maps.Keys(issues)) {
+			diagnostics = append(diagnostics, Diagnostic{Path: name, Err: issues[name]})
+		}
+		return nil, diagnostics
+	}
 	return t, nil
+}
+
+func recordComponent[T comparable](owners map[T]string, component T, id string, reused map[string]bool) {
+	if previous, found := owners[component]; found && previous != id {
+		reused[previous], reused[id] = true, true
+	}
+	owners[component] = id
 }
 
 // Effective returns the union for dir in fingerprint order. The root is "".
