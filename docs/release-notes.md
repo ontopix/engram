@@ -25,11 +25,20 @@ available space and protect the plaintext workspace on each host. The
 first publication must still fit one bundle. Large histories can still
 require a longer cold acquisition than the command deadline permits.
 
+For a large offline queue, `encrypted sync --drain` and the foreground
+watcher can send several conditional updates at existing commit
+boundaries. Each intermediate publication preserves the previous
+subtree projections. Ordinary push and sync still use one publication.
+After a stop, check the queue and reconcile any uncertain delivery.
+
 To protect accepted data before its next sync, use a separate
 `encrypted backup --pending` and retain the digest independently.
 After restoring the writer identity and acquiring the published history,
 `encrypted restore --pending` can reconstruct a private review checkout.
-It leaves the active clone unchanged. Drafts and uncertain deliveries
+A pending archive can now carry multiple sequential bundles within a
+64 MiB total ciphertext budget. Use this version to restore those
+archives. An older single-bundle archive remains readable. Restore
+leaves the active clone unchanged. Drafts and uncertain deliveries
 require separate recovery.
 
 ### Upgrade from rc.12

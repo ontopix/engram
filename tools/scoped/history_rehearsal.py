@@ -21,7 +21,11 @@ def main():
     p.add_argument("--rounds", type=int, choices=range(3, 10))
     p.add_argument("--size", type=int, choices=(2560, 4096))
     p.add_argument("--journal", action="store_true", help="two days of 1,000 accepted appends each")
+    p.add_argument("--offline", action="store_true", help="queue every range before backing up and draining")
+    p.add_argument("--transient", action="store_true", help="require refusal of an unsafe subtree boundary")
     args = p.parse_args()
+    if args.transient and not (args.offline and args.journal):
+        p.error("--transient requires --offline --journal")
     if args.journal and (args.rounds or args.size):
         p.error("--journal uses a fixed two-day workload")
     binary = args.binary.resolve(strict=True)
@@ -30,11 +34,12 @@ def main():
     with tempfile.TemporaryDirectory(prefix="engram-history-", dir=Path("/tmp").resolve()) as tmp:
         tr = lib["Trial"](Path(tmp), opts)
         tr.setup()
-        exercise(tr, 2 if args.journal else args.rounds or 3, args.size or 2560, args.journal)
+        exercise(tr, 2 if args.journal else args.rounds or 3, args.size or 2560, args.journal,
+                 args.offline, args.transient)
     print("PASS segmented history", flush=True)
 
 
-def exercise(tr, rounds, size, journal):
+def exercise(tr, rounds, size, journal, offline=False, transient=False):
     steps = 1000 if journal else 40
     a, b, fresh = tr.stores
     env = dict(tr.env, GIT_AUTHOR_NAME="A", GIT_AUTHOR_EMAIL="a@example.invalid")
@@ -59,6 +64,10 @@ def exercise(tr, rounds, size, journal):
                 buf.extend(b"commit refs/heads/load\ncommitter A <a@example.invalid> 1700000000 +0000\ndata 4\nstep\n")
                 if step == 0:
                     buf.extend(b"from " + old + b"\n")
+                    if transient:
+                        body = b"unpublished\n" if batch == 0 else b"original\n"
+                        buf.extend(b"M 100644 inline notes/content.txt\ndata %d\n" % len(body))
+                        buf.extend(body + b"\n")
                 if journal:
                     log.extend((f"- source {batch * steps + step:012} ".ljust(191, "x") + "\n").encode())
                     buf.extend(b"M 100644 inline %s\ndata %d\n" % (day, len(log)))
@@ -87,14 +96,92 @@ def exercise(tr, rounds, size, journal):
         print(action, i, result["state"], "%.2fs" % (time.monotonic() - then), flush=True)
         return result
 
+    outer, away = tr.root / "outer", tr.root / "disconnected"
+    if transient:
+        # A fourth identity sees published notes/ snapshots only. The first
+        # day changes this subtree and the second restores its original bytes.
+        tr.homes.append(tr.root / "extra")
+        tr.keys.append(os.urandom(32))
+        tr.homes[3].mkdir()
+        pub = tr.root / "extra.pub"
+        tr.enc(3, "identity", "--out", pub)
+        d = a / "notes"
+        (d / ".engram/pubkeys").mkdir(parents=True)
+        (d / ".engram/pubkeys/extra.pub").write_bytes(pub.read_bytes())
+        (d / "README.md").write_text("---\ndescription: Synthetic subset.\ncatalog: none\n---\n# Notes\n")
+        (d / "content.txt").write_bytes(b"original\n")
+        tr.cli(0, "add", "-s", a, "add", "--all")
+        tr.cli(0, "commit", "-s", a, "commit", "--no-sync", "-m", "Share subset",
+               "--key-home", tr.homes[0], private=True)
+        assert enc(0, "push")["state"] == "published"
+    if offline:
+        outer.rename(away)
     for j in range(rounds):
         advance(a, j)
         count, total = inventory(a)
         print("range", j + 1, "objects", count, "expanded bytes", total, flush=True)
         q = enc(0, "status", "--queue")["queue"]
-        assert q == {"state": "ready", "commits": steps}, q
-        assert enc(0, "push")["state"] == "published"
+        assert q == {"state": "ready", "commits": steps * (j + 1 if offline else 1)}, q
+        if not offline:
+            assert enc(0, "push")["state"] == "published"
     assert (journal or count > 65536) and total > 128 << 20
+    if offline:
+        head = git(a, "rev-parse", "HEAD")
+        try:
+            tr.cli(0, "plain", "-s", a, "push")
+        except RuntimeError as err:
+            assert str(err) == "plain/trust", err
+        else:
+            raise AssertionError("ordinary push was permitted")
+        archive = tr.root / "offline.enc"
+        saved = enc(0, "backup", "--out", archive, "--pending")
+        assert saved["pending_commits"] == steps * rounds
+        away.rename(outer)
+        remote = outer / "outer.git"
+
+        def changes():
+            return int(git(remote, "rev-list", "--count", "refs/heads/main"))
+
+        start = changes()
+        try:
+            tr.enc(0, "push")
+        except RuntimeError as err:
+            assert str(err) == "push/capability", err
+        else:
+            raise AssertionError("one-shot push exceeded a single transfer")
+        assert changes() == start
+        if transient:
+            before = git(remote, "rev-parse", "refs/heads/main")
+            try:
+                tr.enc(0, "sync", "--drain")
+            except RuntimeError as err:
+                assert str(err) == "sync/capability", err
+            else:
+                raise AssertionError("published an intermediate subtree")
+            assert git(remote, "rev-parse", "refs/heads/main") == before
+            assert git(a, "rev-parse", "HEAD") == head
+            assert enc(0, "status", "--queue")["queue"] == q
+            export = tr.root / "reader"
+            enc(3, "export", *tr.access, "--path", "notes", "--to", export)
+            assert (export / "content.txt").read_bytes() == b"original\n"
+            print("transient subtree withheld, queue preserved", flush=True)
+            return
+        result = enc(0, "sync", "--drain")
+        assert result["state"] == "drained" and result["batches"] == changes() - start > 1
+        assert enc(0, "sync", "--drain")["state"] == "idle"
+        assert git(a, "rev-parse", "HEAD") == head
+        print("offline commits", saved["pending_commits"], "publications", result["batches"], flush=True)
+        outer.rename(away)
+        review = tr.root / "offline-review"
+        restored = enc(0, "restore", "--in", archive, "--pending", "--to", review,
+                       "--expect-backup", saved["backup_sha256"])
+        assert restored["pending_commits"] == saved["pending_commits"]
+        assert git(review, "rev-parse", "HEAD") == head
+        assert git(review, "rev-list", "--objects", "HEAD") == git(a, "rev-list", "--objects", "HEAD")
+        assert git(review, "ls-files", "-s") == git(a, "ls-files", "-s")
+        assert not git(review, "remote") and not git(review, "status", "--porcelain")
+        git(review, "fsck", "--strict", "--full")
+        away.rename(outer)
     # Catch up in one operation on a writer that missed every range.
     assert enc(1, "pull")["state"] == "integrated"
     assert inventory(b) == inventory(a)

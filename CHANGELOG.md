@@ -2,6 +2,10 @@
 
 ## Unreleased — 2026-12-15
 
+- Encrypted queue workers divide large data-only backlogs at verified
+  Git commits. Partial publications preserve previously shared subtree
+  snapshots. Pending backups can contain several encrypted ranges
+  within the existing combined ciphertext limit.
 - Scoped encryption can verify and install histories spanning more than
   65,536 objects and 128 MiB across multiple bundles. Each bundle and
   snapshot retains its own limits. Large operations use a private disk

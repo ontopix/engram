@@ -64,6 +64,9 @@ use the standalone history rehearsal with the same providers.
 python3 -I -B tools/scoped/history_rehearsal.py /absolute/path/to/engram
 python3 -I -B tools/scoped/history_rehearsal.py /absolute/path/to/engram --rounds 6 --size 4096
 python3 -I -B tools/scoped/history_rehearsal.py /absolute/path/to/engram --journal
+python3 -I -B tools/scoped/history_rehearsal.py /absolute/path/to/engram --offline
+python3 -I -B tools/scoped/history_rehearsal.py /absolute/path/to/engram --journal --offline
+python3 -I -B tools/scoped/history_rehearsal.py /absolute/path/to/engram --journal --offline --transient
 ```
 
 The first two exercises add 40 synthetic commits replacing 560 small
@@ -82,6 +85,17 @@ file bytes and external plaintext probes. It uses only local transport.
 Allow several minutes and free space for multiple independent copies.
 Reported child RSS is the maximum for one child process, in the host's
 native units. It is not the memory footprint of the process tree.
+
+With `--offline`, the sender accumulates all ranges with the transport
+disconnected. It must reject ordinary plaintext publication, back up
+the entire queue and refuse a single encrypted push above its budget.
+The data worker must deliver several contiguous batches, report an
+empty queue on repetition and leave the original Git head unchanged.
+Restore then checks the exact offline archive with no transport.
+The separate `--transient` test changes a shared subtree and restores its
+original bytes the next day. It requires the worker to stop before
+exposing the intermediate version, preserve the queue and leave the
+subtree reader's original view intact.
 
 The writer exercise makes two concurrent local commits against the same
 base, races the encrypted pushes and requires exactly one winner. It

@@ -62,7 +62,8 @@ type session struct {
 	line       history
 	cached     string
 	verifyErr  error
-	retryTip   gitraw.OID
+	retryTip   gitraw.OID // full accepted head, including any unsent tail
+	partialTip gitraw.OID // exact shorter prefix chosen by this live data worker
 	integrated gitraw.OID
 	previous   *bundle.Verified
 	baseline   *image
@@ -304,7 +305,7 @@ func cycle(ctx context.Context, req Request, master []byte, w *worker) (Result, 
 	switch {
 	case errors.Is(err, bundle.ErrLimit), errors.Is(err, ageprovider.ErrLimit), errors.Is(err, outergit.ErrLimit):
 		return Result{}, ErrLimit
-	case errors.Is(err, outergit.ErrChanged), errors.Is(err, bundle.ErrHistory):
+	case errors.Is(err, outergit.ErrChanged), errors.Is(err, bundle.ErrHistory), errors.Is(err, bundle.ErrDeclarations):
 		return Result{}, ErrConflict
 	case errors.Is(err, outergit.ErrUnavailable), errors.Is(err, bundle.ErrCapability), errors.Is(err, ageprovider.ErrCapability):
 		return Result{}, ErrCapability

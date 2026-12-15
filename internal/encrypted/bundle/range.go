@@ -9,6 +9,7 @@ import (
 
 	"github.com/ontopix/engram/internal/checker"
 	"github.com/ontopix/engram/internal/gitraw"
+	"github.com/ontopix/engram/internal/managedread"
 )
 
 const syntheticRef = "refs/heads/engram"
@@ -90,20 +91,35 @@ func (c Codec) export(ctx context.Context, root string, base, tip gitraw.OID, ve
 	if err != nil {
 		return nil, err
 	}
+	return c.assemble(ctx, store, tip, span, all, prefix)
+}
+
+// The accepted checkout must stay at head even when a data worker is
+// sealing a shorter, independently audited prefix of its accepted queue.
+func (c Codec) assemble(ctx context.Context, store *managedread.Store, head gitraw.OID, span Range, all, prefix objects) (*Verified, error) {
+	repo := store.Repository()
 	// The range audit above covered all transitions. Check the actual
 	// local presentation with its own start/end observations.
 	evidence, err := store.InspectAcceptedState(ctx)
-	if err != nil || evidence.Tip != tip || evidence.Validation.Status != checker.StatusComplete || evidence.Validation.HasErrors() {
+	if err != nil || evidence.Tip != head || evidence.Validation.Status != checker.StatusComplete || evidence.Validation.HasErrors() {
 		return nil, failure(ctx, ErrHistory)
 	}
+	if len(all)-len(prefix) > c.Limits.Objects {
+		return nil, ErrLimit
+	}
+	left := c.Limits.ExpandedBytes
 	delta := make(objects)
 	for id, obj := range all {
 		if _, old := prefix[id]; !old {
+			left -= int64(len(obj.Data))
+			if left < 0 {
+				return nil, ErrLimit
+			}
 			delta[id] = obj
 		}
 	}
 	var raw []byte
-	err = c.quarantine(ctx, tip.Format(), delta, 0, func(db database) error {
+	err = c.quarantine(ctx, span.Format(), delta, 0, func(db database) error {
 		var err error
 		raw, err = c.encode(ctx, db, span, delta)
 		return err
@@ -125,7 +141,7 @@ func (c Codec) export(ctx context.Context, root string, base, tip gitraw.OID, ve
 			return nil, ErrHistory
 		}
 	}
-	final, err := accepted(ctx, root, tip)
+	final, err := accepted(ctx, repo.Root, head)
 	if err != nil || final.Repository().HeadRef != repo.HeadRef || final.Repository().CommonGitDir != repo.CommonGitDir {
 		return nil, failure(ctx, ErrHistory)
 	}

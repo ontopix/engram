@@ -32,6 +32,9 @@ type pendingManifest struct {
 	Base          bundle.Proof
 	Commits       int
 	Payload       string
+	// Absent for the original single packet. Otherwise every length is
+	// authenticated and commits to one complete sequential ciphertext.
+	Packets []int `json:",omitempty"`
 }
 
 func (s *session) pendingPurpose() string {
@@ -132,29 +135,41 @@ func (s *session) unchangedCheckout(ctx context.Context, tip gitraw.OID) bool {
 }
 
 func (s *session) backupPending(ctx context.Context, current *bundle.Verified, keys map[string][]byte, tip gitraw.OID) (Result, error) {
-	delta, err := s.codec.ExportAfter(ctx, s.state.Root, current, tip)
+	q, err := s.codec.PlanData(ctx, s.state.Root, current, tip, keys)
 	if err != nil {
 		return Result{}, err
 	}
 	cp := s.state.Checked
-	m := pendingManifest{Outer: cp.Outer, Digest: cp.Digest, Base: cp.Proof, Commits: delta.DataCommits(ctx, keys)}
-	if m.Commits < 1 {
-		return Result{}, ErrConflict
-	}
-	sealed, err := s.codec.Seal(ctx, delta, s.pendingBinding(m), func(ctx context.Context, src io.Reader, out io.Writer) error {
+	m := pendingManifest{Outer: cp.Outer, Digest: cp.Digest, Base: cp.Proof, Commits: q.Count()}
+	encrypt := func(ctx context.Context, src io.Reader, out io.Writer) error {
 		packet, err := s.age.Encrypt(ctx, ageprovider.Data, []string{s.keys.Public.Recipient}, io.NopCloser(src))
 		if err != nil {
 			return err
 		}
 		_, err = out.Write(packet)
 		return err
-	})
-	if err != nil {
-		return Result{}, err
 	}
 	var payload []byte
-	for _, part := range sealed.Parts {
-		payload = append(payload, part.Data...)
+	for start := 0; start < q.Count(); {
+		delta, end, err := q.Next(ctx, start)
+		if err != nil {
+			return Result{}, err
+		}
+		sealed, err := s.codec.Seal(ctx, delta, s.pendingBinding(m), encrypt)
+		if err != nil {
+			return Result{}, err
+		}
+		before := len(payload)
+		for _, part := range sealed.Parts {
+			if int64(len(part.Data)) > s.codec.Limits.PackageBytes-int64(len(payload)) {
+				return Result{}, ErrLimit
+			}
+			payload = append(payload, part.Data...)
+		}
+		if start != 0 || end != q.Count() {
+			m.Packets = append(m.Packets, len(payload)-before)
+		}
+		start = end
 	}
 	m.Payload = hash(payload)
 	plain, err := json.Marshal(m)
@@ -216,14 +231,53 @@ func (s *session) decodePending(ctx context.Context, data []byte, current *bundl
 	if err != nil {
 		return reviewCopy{}, err
 	}
-	v, err := s.openPacket(ctx, s.pendingBinding(m), packet, s.keys.Identity, base)
+	packets, err := m.split(packet)
 	if err != nil {
 		return reviewCopy{}, err
 	}
-	if v.DataCommits(ctx, keys) != m.Commits {
+	remaining := m.Commits
+	for _, ciphertext := range packets {
+		v, err := s.openPacket(ctx, s.pendingBinding(m), ciphertext, s.keys.Identity, base)
+		if err != nil {
+			return reviewCopy{}, err
+		}
+		n := v.DataCommits(ctx, keys)
+		if n <= 0 || n > remaining {
+			return reviewCopy{}, ErrTrust
+		}
+		remaining -= n
+		base = v
+	}
+	if remaining != 0 {
 		return reviewCopy{}, ErrTrust
 	}
-	return reviewCopy{v, m.Commits}, nil
+	return reviewCopy{base, m.Commits}, nil
+}
+
+// Validate every offset before asking the private provider to open data.
+// Alternate encodings of a single-packet backup are not accepted.
+func (m pendingManifest) split(payload []byte) ([][]byte, error) {
+	if len(payload) == 0 || m.Commits < 1 {
+		return nil, ErrTrust
+	}
+	if m.Packets == nil {
+		return [][]byte{payload}, nil
+	}
+	if len(m.Packets) < 2 || len(m.Packets) > m.Commits {
+		return nil, ErrTrust
+	}
+	parts := make([][]byte, 0, len(m.Packets))
+	for _, n := range m.Packets {
+		if n <= 0 || n > len(payload) {
+			return nil, ErrTrust
+		}
+		parts = append(parts, payload[:n:n])
+		payload = payload[n:]
+	}
+	if len(payload) != 0 {
+		return nil, ErrTrust
+	}
+	return parts, nil
 }
 
 // Build the historical checkout under private custody. Mark it before

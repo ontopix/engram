@@ -96,3 +96,42 @@ func TestPendingRequestIsolation(t *testing.T) {
 		}
 	}
 }
+
+func TestPendingPacketLengths(t *testing.T) {
+	payload := []byte("firstsecond")
+	m := pendingManifest{Commits: 2}
+	p, err := m.split(payload)
+	if err != nil || len(p) != 1 || !bytes.Equal(p[0], payload) {
+		t.Fatal("single-packet archive rejected")
+	}
+	m.Packets = []int{5, 6}
+	p, err = m.split(payload)
+	if err != nil || len(p) != 2 || string(p[0]) != "first" || string(p[1]) != "second" || cap(p[0]) != 5 {
+		t.Fatal("bad packet boundaries")
+	}
+	for _, sizes := range [][]int{{}, {11}, {5, 0, 6}, {0, 11}, {6, -1}, {5, 5}, {5, 7}, {1, int(^uint(0) >> 1)}, {1, 1, 9}} {
+		m.Packets = sizes
+		if p, err := m.split(payload); err != ErrTrust || p != nil {
+			t.Fatalf("accepted invalid lengths %v", sizes)
+		}
+	}
+}
+
+func TestPartialQueuePreservesSubtreeProjections(t *testing.T) {
+	frame := func(scope, value string) *image {
+		return &image{
+			files:   map[string][]byte{".engram/pubkeys/key.pub": []byte("stable")},
+			byScope: map[string]map[string][]byte{scope: {"file": []byte(value)}},
+		}
+	}
+	a, same := frame("notes", "old"), frame("notes", "old")
+	same.files["root"] = []byte("root change")
+	if !sameProjections(a, same) || sameProjections(a, nil) || sameProjections(a, frame("other", "old")) ||
+		sameProjections(a, frame("notes", "intermediate")) || sameProjections(a, &image{files: a.files}) {
+		t.Fatal("projection comparison")
+	}
+	same.files[".engram/pubkeys/key.pub"] = []byte("moved")
+	if sameProjections(a, same) {
+		t.Fatal("allowed different keys")
+	}
+}

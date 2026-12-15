@@ -37,6 +37,22 @@ func TestBatchReadbackNeedsNewLiveReceipt(t *testing.T) {
 	if !s.canCheckBatch(nil) || s.canCheckBatch(s.retryFlight) || s.canRetry(ErrPending, 0, s.state.Pin) {
 		t.Fatal("one observation per closed sender, never a blind retry")
 	}
+	partial := makeSession()
+	partial.partialTip, err = gitraw.ParseOID(gitraw.SHA1, strings.Repeat("b", 40))
+	replayOK(t, err)
+	partial.retryFlight.Inner = partial.partialTip.String()
+	partial.state.Pending.Inner = partial.partialTip.String()
+	if partial.canCheckBatch(nil) {
+		t.Fatal("prefix without its own proof")
+	}
+	partial.candidate.Proof.Tip = partial.partialTip.String()
+	if !partial.canCheckBatch(nil) {
+		t.Fatal("verified prefix cannot be reconciled")
+	}
+	partial.partialTip = gitraw.OID{}
+	if partial.canCheckBatch(nil) {
+		t.Fatal("prefix receipt reused for full queue")
+	}
 	for name, modify := range map[string]func(*session){
 		"manual":            func(s *session) { s.req.Drain = false },
 		"restarted":         func(s *session) { s.retryFlight = nil },

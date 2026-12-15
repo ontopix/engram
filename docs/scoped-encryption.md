@@ -297,6 +297,23 @@ remaining work. It never schedules a future invocation. Use the normal
 encrypted pull or sync to learn about other writers when you have no
 local changes.
 
+If the data queue outgrows one bundle, the worker can publish it in
+several updates. It checks every transition and declaration before
+selecting a prefix, then verifies each update separately. For example,
+after two days offline a writer can send the first day's commits and
+then the second day's commits without resetting the branch. A stop
+between batches leaves the remaining commits in the same checkout.
+Inspect the queue after any interruption and reconcile uncertain
+delivery before starting another drain.
+
+Only the worker may divide a publication. The selected intermediate
+commit must leave all subtree projections identical to the last
+published version. This prevents a temporary edit from reaching a
+subtree reader solely because the queue grew. If that check fails, the
+worker stops and preserves the queue. A single oversized commit still
+requires operator attention. Keep a pending backup and the full local
+checkout until the work is accounted for.
+
 When many writers compete, a queued batch can keep going beyond the
 five basic retries. A stale parent before handoff then requires verified
 progress and a longer randomized delay. For an update attempted and
@@ -350,7 +367,10 @@ The archive covers this invocation's accepted data suffix. Later commits,
 drafts, staged work and requests waiting in a host inbox require separate
 care. Key edits, an incomplete installation, a conflict in progress or an
 uncertain publication block this operation. Preserve that environment
-until the issue is reconciled. The archive has the data packet size limit.
+until the issue is reconciled. Several Git bundles can share one private
+archive. Their combined ciphertext must fit 64 MiB. The same identity
+can restore an older, single-bundle archive. Use an updated reader for
+multi-bundle archives. A failed backup leaves no usable partial archive.
 
 After losing a test writer, restore the identity in a new private home.
 Verify its fingerprint. Clone the original destination with an
@@ -432,8 +452,8 @@ that this was the newest copy.
   earlier. Links expose previous windows only to the same continuous
   scope. Changing the effective set always wraps the new grant for that
   set. No history rewrite, ref reset or deletion is required.
-- Each individual Git bundle, including the first publication and a
-  pending backup, admits at most 65,536 objects, 16 MiB per object and
+- Each individual Git bundle, including the first publication and each
+  range in a pending backup, admits at most 65,536 objects, 16 MiB per object and
   128 MiB of expanded object data. The 64 MiB encrypted data packet
   limit also applies. The reader budgets each new bundle independently.
   A snapshot still allows 128 MiB and 100,000 reads, counting repeated

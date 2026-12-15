@@ -1698,6 +1698,16 @@ serialize on the same home. An empty queue needs no remote access. Use
 ordinary `encrypted sync` or `encrypted pull` to acquire remote changes
 even when the local queue is empty.
 
+A worker can divide an oversized, verified data suffix at existing Git
+commits. Each publication uses a separate conditional update, durable
+attempt and readback. The checkout stays at the accepted head. Each
+successful update acknowledges only the exact prefix it included. On
+interruption, reconcile any uncertain handoff and inspect the queue again.
+An intermediate boundary must preserve every previously published
+subtree projection byte for byte. An unsafe cut or a commit that does
+not fit stops the worker with a capability error. Ordinary push and sync
+retain their single-publication behavior.
+
 `encrypted sync --watch DURATION` runs the same data worker in the foreground
 and checks for more work during a window of 1 second to 5 minutes. An
 admitted batch can finish after the window, subject to the ten-minute
@@ -1726,8 +1736,11 @@ identity requires a new private home.
 With `--pending`, backup seals the exact data commits after the verified
 base for that same identity. It requires a clean checkout, root membership,
 a nonempty ready queue and no outstanding delivery, replay or installation.
-Every snapshot in the range must preserve all public declarations. One
-encrypted data packet (up to 64 MiB) must hold the increment. Store the
+Every snapshot in the range must preserve all public declarations. The
+archive may contain several contiguous encrypted Git bundles. The total
+encrypted payload must fit 64 MiB. The authenticated manifest binds the
+packet boundaries and complete payload. Single-packet backups retain
+their original encoding. Store the
 new file in a private directory outside the home and Git. Success returns
 `backed-up-pending`. Keep its `backup_sha256` independently.
 
@@ -1736,7 +1749,8 @@ For pending work, restore requires all three options `--pending`,
 acquire an independently trusted, clean clone with the original identity,
 destination, branch and root signer. Its local queue must be empty and
 its verified history must include the archived base. Restore verifies
-the file digest, authenticated manifest, Git objects and each transition.
+the file digest, authenticated manifest, packet order, Git objects and
+each transition. A failed packet leaves no partial review checkout.
 It installs a separate, readable review checkout on branch `recovered`,
 with the original commits and no remote. The destination must be absent
 under a private parent outside Git and the home. Success returns

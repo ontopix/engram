@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -115,8 +116,15 @@ const (
 // these from a checkpoint left behind by a previous invocation.
 func (s *session) liveFlight() bool {
 	f := s.state.Pending
-	return f != nil && s.retryFlight != nil && *f == *s.retryFlight && f.Parent != "" &&
-		s.state.Pin == f.Parent && s.retryTip.Valid() && f.Inner == s.retryTip.String()
+	if f == nil || s.retryFlight == nil || *f != *s.retryFlight || f.Parent == "" ||
+		s.state.Pin != f.Parent || !s.retryTip.Valid() {
+		return false
+	}
+	if !s.partialTip.Valid() {
+		return f.Inner == s.retryTip.String()
+	}
+	return s.batch != nil && s.partialTip != s.retryTip && s.integrated == s.retryTip &&
+		f.Inner == s.partialTip.String() && s.candidate != nil && s.candidate.Proof.Tip == f.Inner
 }
 
 func (s *session) canRetry(err error, retry int, parent string) bool {
@@ -156,6 +164,16 @@ func sameKeys(a, b *image) bool {
 		}
 	}
 	return true
+}
+
+// A root reader already receives every Git commit. A subtree reader
+// receives only published projections. Splitting a data queue must not
+// disclose a transient subtree version between two ordinary publications.
+func sameProjections(a, b *image) bool {
+	return a != nil && b != nil && sameKeys(a, b) &&
+		maps.EqualFunc(a.byScope, b.byScope, func(x, y map[string][]byte) bool {
+			return maps.EqualFunc(x, y, bytes.Equal)
+		})
 }
 
 func backoff(ctx context.Context, retry int) error {
@@ -235,7 +253,9 @@ func (s *session) exchange(ctx context.Context, before gitraw.OID, retry int) (R
 			return s.status("integrated"), nil
 		}
 		if confirmed {
-			if s.integrated != received.Range().Tip {
+			// A successor can include our prefix while replay leaves the
+			// unsent tail ahead. Reopen and inspect it in a fresh cycle.
+			if s.integrated != received.Range().Tip && !s.partialTip.Valid() {
 				return Result{}, ErrConflict
 			}
 			return s.status("published"), nil
@@ -360,9 +380,16 @@ func (s *session) publish(ctx context.Context, h history, received *bundle.Verif
 		}
 		s.retryTip = tip
 	}
+	s.partialTip = gitraw.OID{}
 	var v *bundle.Verified
 	if initial {
 		v, err = s.codec.Export(ctx, s.state.Root, base, tip)
+	} else if s.batch != nil {
+		q, e := s.codec.PlanData(ctx, s.state.Root, received, tip, s.batch.keys)
+		if e != nil {
+			return Result{}, e
+		}
+		v, _, err = q.Next(ctx, 0)
 	} else {
 		v, err = s.codec.ExportAfter(ctx, s.state.Root, received, tip)
 	}
@@ -373,8 +400,12 @@ func (s *session) publish(ctx context.Context, h history, received *bundle.Verif
 	if err != nil {
 		return Result{}, err
 	}
-	if s.batch != nil && !v.UnchangedKeys(ctx, s.batch.keys) {
-		return Result{}, ErrConflict
+	inner := v.Range().Tip
+	if inner != tip {
+		if s.batch == nil || !sameProjections(s.baseline, view) {
+			return Result{}, ErrLimit
+		}
+		s.partialTip = inner
 	}
 	// A key change requires its own reviewed base. Never carry it over
 	// to a competing parent's tree or reconcile it automatically.
@@ -414,7 +445,7 @@ func (s *session) publish(ctx context.Context, h history, received *bundle.Verif
 				return err
 			}
 		}
-		s.state.Pending = &flight{r.Parent, id, digest, tip.String()}
+		s.state.Pending = &flight{r.Parent, id, digest, inner.String()}
 		return s.save()
 	}
 	var observed history
@@ -429,7 +460,7 @@ func (s *session) publish(ctx context.Context, h history, received *bundle.Verif
 		if s.req.Action == "encrypted.sync" && s.retryTip.Valid() && ctx.Err() == nil &&
 			proof.Dispatch == outergit.TransferPossible && proof.Local.Closed && proof.Local.CASAttempted &&
 			proof.Tip == id && proof.Expected == r.Parent && proof.Binding == s.binding() {
-			s.retryFlight = &flight{r.Parent, id, digest, tip.String()}
+			s.retryFlight = &flight{r.Parent, id, digest, inner.String()}
 		}
 		return Result{}, ErrPending
 	}
