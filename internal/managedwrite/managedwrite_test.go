@@ -1221,21 +1221,24 @@ func TestCommitVersionsPubkeys(t *testing.T) {
 		writeFile(t, filepath.Join(f.root, filepath.FromSlash(name)), alice, 0o644)
 	}
 	gitRun(t, f.root, "add", first, second)
-	commit := func(want ...changeset.Change) {
+	commit := func(ctx context.Context, want ...changeset.Change) {
 		t.Helper()
-		result, err := f.engine.Commit(t.Context(), Request{Store: f.root, Message: "Update public declarations"})
+		result, err := f.engine.Commit(ctx, Request{Store: f.root, Message: "Update public declarations"})
 		if err != nil || result == nil || !result.Created || result.Validation == nil || result.Validation.HasErrors() || !slices.Equal(result.Changes, want) {
 			t.Fatalf("commit = %#v, %v", result, err)
 		}
 		assertNoTransactionArtifacts(t, f.root)
 	}
-	commit(changeset.Change{Operation: changeset.Added, Path: first}, changeset.Change{Operation: changeset.Added, Path: second})
+	both := map[string][]byte{first: alice, second: alice}
+	commit(expectKeyApproval(t, f, nil, both),
+		changeset.Change{Operation: changeset.Added, Path: first}, changeset.Change{Operation: changeset.Added, Path: second})
 	writeFile(t, filepath.Join(f.root, filepath.FromSlash(first)), bob, 0o644)
 	if err := os.Remove(filepath.Join(f.root, filepath.FromSlash(second))); err != nil {
 		t.Fatal(err)
 	}
 	gitRun(t, f.root, "add", "-u")
-	commit(changeset.Change{Operation: changeset.Modified, Path: first}, changeset.Change{Operation: changeset.Deleted, Path: second})
+	commit(expectKeyApproval(t, f, both, map[string][]byte{first: bob}),
+		changeset.Change{Operation: changeset.Modified, Path: first}, changeset.Change{Operation: changeset.Deleted, Path: second})
 	for revision, want := range map[string][]byte{"HEAD:" + first: bob, "HEAD^:" + first: alice, "HEAD^:" + second: alice} {
 		if got, err := gitCombined(f.root, "show", revision); err != nil || !bytes.Equal(got, want) {
 			t.Errorf("wrong committed bytes for %s: %v", revision, err)

@@ -251,6 +251,9 @@ func (e *Engine) commit(ctx context.Context, input commitInput) (result *Result,
 	if err := e.checkpoint(PhasePrepared); err != nil {
 		return resultFromPrepared(observation, input.dryRun, initialization, prepared), typed(FailureIO, PhasePrepared, err)
 	}
+	if err := authorizeKeyChanges(ctx, observation.repository, base.Snapshot, initial.Snapshot, prepared.Final, input.dryRun); err != nil {
+		return resultFromPrepared(observation, input.dryRun, initialization, prepared), typed(FailureTrust, PhasePrepared, err)
+	}
 
 	proof, err := provePreservation(ctx, git, observation, reconciliationInitialImage, prepared.Capture)
 	if err != nil {
