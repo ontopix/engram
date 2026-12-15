@@ -181,26 +181,54 @@ func validate(ctx context.Context, u outergit.Update, frames []byte) error {
 }
 
 func (s store) CompareAndSwap(ctx context.Context, u outergit.Update, input io.Reader) (outergit.LocalResult, error) {
-	return s.compare(ctx, u, input, nil)
+	return s.compare(ctx, u, input, nil, nil)
 }
 
 func (s store) CompareScoped(ctx context.Context, u outergit.Update, input io.Reader, prior *outergit.ScopedBase) (outergit.LocalResult, error) {
 	if !prior.BoundTo(s.binding) || prior.Tip() != u.Expected {
 		return outergit.LocalResult{Closed: true}, outergit.ErrInvalid
 	}
-	return s.compare(ctx, u, input, prior)
+	return s.compare(ctx, u, input, prior, nil)
 }
 
-func (s store) compare(ctx context.Context, u outergit.Update, input io.Reader, prior *outergit.ScopedBase) (outergit.LocalResult, error) {
+// CompareScopedReady checks the parent under the transport lock before
+// recording a flight. A competing writer cannot pass this gate against
+// the same parent. The release callback must not reenter this transport.
+func (s store) CompareScopedReady(ctx context.Context, u outergit.Update, prior *outergit.ScopedBase, release func(context.Context) (io.Reader, error)) (outergit.LocalResult, error) {
+	if release == nil || !prior.BoundTo(s.binding) || prior.Tip() != u.Expected || u.Kind != outergit.Data || u.Intermediate != "" {
+		return outergit.LocalResult{Closed: true}, outergit.ErrInvalid
+	}
+	if !host.TrustedGit() {
+		return outergit.LocalResult{Closed: true}, outergit.ErrUnavailable
+	}
+	return s.compare(ctx, u, nil, prior, release)
+}
+
+func (s store) compare(ctx context.Context, u outergit.Update, input io.Reader, prior *outergit.ScopedBase, release func(context.Context) (io.Reader, error)) (outergit.LocalResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	result := outergit.LocalResult{Closed: true}
 	err := s.access(ctx, u.Binding, func(lock *os.File, state catalog) error {
 		if state.tip != u.Expected {
+			if release != nil && state.tip != "" {
+				return outergit.ErrMoved
+			}
 			return outergit.ErrChanged
 		}
 		if !validID(u.Format, u.Tip) || u.Intermediate != "" && !validID(u.Format, u.Intermediate) {
 			return outergit.ErrInvalid
+		}
+		if release != nil {
+			var err error
+			input, err = release(ctx)
+			if err != nil {
+				return outergit.ErrBlocked
+			}
+			// The controller can block while checking the local checkout.
+			// Verify the physical reservation and parent again before staging.
+			if err = s.recheck(ctx, lock, u.Expected, nil); err != nil {
+				return err
+			}
 		}
 		// outergit hands off a bytes.Reader. Arbitrary io.Reader values
 		// cannot guarantee synchronous cancellation and local closure.

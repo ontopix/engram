@@ -196,3 +196,52 @@ func TestPersistentGitIsolation(t *testing.T) {
 		t.Fatal("ran shadow Git")
 	}
 }
+
+func TestConcurrentScopedRelease(t *testing.T) {
+	for _, format := range []gitraw.ObjectFormat{gitraw.SHA1, gitraw.SHA256} {
+		t.Run(string(format), func(t *testing.T) {
+			ctx := t.Context()
+			s := persistentFixture(t, format)
+			packet := func(id string) outergit.Envelope { return envelope(outergit.Data, outergit.ScopedProfile+"\n"+id) }
+			_, base, err := s.client(t).PublishScoped(ctx, nil, packet("first"), allow)
+			must(t, err)
+			type outcome struct {
+				prepares int
+				proof    outergit.Evidence
+				err      error
+			}
+			start := make(chan struct{})
+			results := make(chan outcome, 2)
+			for _, name := range []string{"left", "right"} {
+				c := s.client(t)
+				go func() {
+					<-start
+					var out outcome
+					out.proof, _, out.err = c.PublishScoped(ctx, base, packet(name), func(context.Context, outergit.Update) error {
+						out.prepares++
+						return nil
+					})
+					results <- out
+				}()
+			}
+			close(start)
+			first, second := <-results, <-results
+			if first.err != nil {
+				first, second = second, first
+			}
+			if first.err != nil || first.prepares != 1 || !first.proof.ExactReadback || !first.proof.Local.CASAttempted {
+				t.Fatalf("no unique winner: %+v", first)
+			}
+			if !errors.Is(second.err, outergit.ErrMoved) || !errors.Is(second.err, outergit.ErrChanged) ||
+				second.prepares != 0 || second.proof.Dispatch != outergit.BeforeHandoff ||
+				!second.proof.Local.Closed || second.proof.Local.CASAttempted {
+				t.Fatalf("loser acquired a publication intent: %+v", second)
+			}
+			latest, err := s.client(t).ObserveScoped(ctx, base.Tip(), base)
+			must(t, err)
+			if latest.Tip() != first.proof.Tip || len(latest.Entries()) != 2 {
+				t.Fatal("wrong accepted branch")
+			}
+		})
+	}
+}
