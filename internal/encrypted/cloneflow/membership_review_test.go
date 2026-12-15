@@ -17,6 +17,7 @@ import (
 	"github.com/ontopix/engram/internal/encrypted/access"
 	"github.com/ontopix/engram/internal/encrypted/adminjournal"
 	"github.com/ontopix/engram/internal/encrypted/ageprovider"
+	"github.com/ontopix/engram/internal/encrypted/datajournal"
 	"github.com/ontopix/engram/internal/encrypted/evidence"
 	"github.com/ontopix/engram/internal/encrypted/outergit"
 	"github.com/ontopix/engram/internal/encrypted/policychange"
@@ -36,6 +37,7 @@ type membershipLab struct {
 	state            adminjournal.State
 	line             []outergit.Entry
 	transfers        []outergit.Evidence
+	uploads          []datajournal.Attempt
 }
 
 func membershipStart(t *testing.T, f *fixture, p publication) *membershipLab {
@@ -125,11 +127,12 @@ func (l *membershipLab) membershipFenced(s adminjournal.State) bool {
 func (l *membershipLab) membershipPauseFor(t *testing.T, action, nextWriter string) {
 	t.Helper()
 	ctx, s, r := t.Context(), l.state, l.f.publisher
-	if s.Frozen() || len(l.transfers) != 2*len(s.Changes) {
+	head, inventory, err := l.settledTransfers(s)
+	if s.Frozen() || err != nil {
 		t.Fatal("unsettled previous operation")
 	}
 	stop := adminjournal.Freeze{ID: nonce(), Parent: s.Floor, Scope: membershipDigest("freeze", s.Floor, s.Audit, action, l.applicant.Grant, nextWriter)}
-	s, err := l.j.Freeze(ctx, s.Generation, stop, membershipVerify(r, s, s.Floor, stop))
+	s, err = l.j.Freeze(ctx, s.Generation, stop, membershipVerify(r, s, head, stop))
 	must(t, err)
 	if !s.Frozen() {
 		t.Fatal("writer shutdown started without a freeze")
@@ -142,21 +145,22 @@ func (l *membershipLab) membershipPauseFor(t *testing.T, action, nextWriter stri
 	if !l.membershipFenced(s) {
 		t.Fatal("incomplete writer shutdown")
 	}
-	_, current, err := l.author.membershipRead(ctx, s.Floor)
+	_, current, err := l.author.membershipRead(ctx, head)
 	must(t, err)
-	if current.Digest != s.Audit || current.Data.OperationID() != l.genesis.creation.Operation {
+	if head == s.Floor && current.Digest != s.Audit || !l.sameData(current) {
 		t.Fatal("unreviewed data at writer shutdown")
 	}
-	for i, sent := range l.transfers {
-		if !sent.Local.Closed || !sent.ExactReadback || sent.Tip != l.line[i+3].ID {
-			t.Fatal("writer shutdown ignored an outstanding transfer")
-		}
-	}
-	pause := adminjournal.Pause{Freeze: stop.ID, Head: s.Floor, Audit: current.Digest,
+	pause := adminjournal.Pause{Freeze: stop.ID, Head: head, Audit: current.Digest,
 		Writers:   membershipDigest("signers disabled", s.Active.Members),
-		Transfers: membershipDigest("settled", l.genesis.release, l.genesis.receipt, l.transfers),
+		Transfers: inventory,
 		Fence:     membershipDigest("exclusive binding", stop, l.j.Branch)}
-	l.state, err = l.j.Pause(ctx, s.Generation, pause, membershipVerify(r, s, s.Floor, pause))
+	l.state, err = l.j.Pause(ctx, s.Generation, pause, func(ctx context.Context, before adminjournal.State, got adminjournal.Pause) error {
+		floor, digest, e := l.settledTransfers(before)
+		if e != nil || !l.membershipFenced(before) || floor != head || digest != got.Transfers {
+			return ErrTrust
+		}
+		return membershipVerify(r, s, head, pause)(ctx, before, got)
+	})
 	must(t, err)
 }
 

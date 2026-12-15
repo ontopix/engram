@@ -262,7 +262,7 @@ func (c *membershipChange) membershipActivate(t *testing.T, fault string) string
 	}
 	_, got, err := c.author.membershipRead(ctx, head)
 	must(t, err)
-	if got.Data.OperationID() != c.genesis.creation.Operation || got.Data.Range() != c.f.export.Range() || got.Expires != c.proposed.Expires {
+	if !c.sameData(got) || got.Expires != c.proposed.Expires {
 		t.Fatal("policy changed the data history or expiry")
 	}
 	inc.Audit = got.Digest

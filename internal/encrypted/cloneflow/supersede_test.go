@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/ontopix/engram/internal/encrypted/access"
 	"github.com/ontopix/engram/internal/encrypted/adminjournal"
@@ -90,6 +91,7 @@ func (c *supersedeChange) finish(t *testing.T, env outergit.Envelope) string {
 func TestSupersedeInterruptedPolicyRun(t *testing.T) {
 	ctx := t.Context()
 	f := fixtureFor(t, "sha1", "sha256")
+	f.expires = time.Now().Add(45 * time.Minute).Unix()
 	l := membershipStart(t, f, f.publish(t))
 	l.membershipPause(t, true)
 	var discarded, targets []string
@@ -141,7 +143,8 @@ func TestSupersedeInterruptedPolicyRun(t *testing.T) {
 	for _, key := range keys {
 		membershipCannotOpen(t, f.publisher, ageprovider.SingleControl, 1, key, final["access.age"])
 	}
-	next := publishRestored(t, f.cfg, additionalWriter{signing: f.writer, material: f.author}, s.Floor, receipt, s.Floor, l.j, f.expires)
+	upload := publishFromInstallation(t, f.cfg, additionalWriter{signing: f.writer, material: f.author}, s.Floor, receipt, s.Floor, l.j, f.expires, false)
+	next := upload.Receipt.Head
 	before, err := l.observer.log.Read(ctx)
 	must(t, err)
 	var trail *auditTrail
@@ -158,4 +161,5 @@ func TestSupersedeInterruptedPolicyRun(t *testing.T) {
 	}
 	checkClean(t, f.origin, s.Floor.Tip)
 	t.Log("verified A, A', A'', P2 and D2 with both abandoned K[2] candidates denied")
+	l.rotateAfterUpload(t, upload, trail, res)
 }

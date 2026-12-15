@@ -49,17 +49,17 @@ func publishFromSecondWriter(t *testing.T, a *fixture, initial publication, expe
 	if a.additional == nil || a.additional.signing.Equal(a.writer) || a.additional.material.Grant.Recipient == a.author.Grant.Recipient {
 		t.Fatal("writer identities overlap")
 	}
-	return publishFromInstallation(t, a.cfg, *a.additional, initial.release.Result, initial.receipt, expected, admin, a.expires, true)
+	return publishFromInstallation(t, a.cfg, *a.additional, initial.release.Result, initial.receipt, expected, admin, a.expires, true).Receipt.Head
 }
 
 // The writer receives just its own signing and decryption identities and
 // an independently authorized checkpoint. Its inner clone starts absent.
 func publishRestored(t *testing.T, cfg Config, keys additionalWriter, minimum evidence.Checkpoint, receipt string, expected evidence.Checkpoint, admin adminjournal.Journal, expires int64) evidence.Checkpoint {
 	t.Helper()
-	return publishFromInstallation(t, cfg, keys, minimum, receipt, expected, admin, expires, false)
+	return publishFromInstallation(t, cfg, keys, minimum, receipt, expected, admin, expires, false).Receipt.Head
 }
 
-func publishFromInstallation(t *testing.T, cfg Config, keys additionalWriter, minimum evidence.Checkpoint, receipt string, expected evidence.Checkpoint, admin adminjournal.Journal, expires int64, automatic bool) evidence.Checkpoint {
+func publishFromInstallation(t *testing.T, cfg Config, keys additionalWriter, minimum evidence.Checkpoint, receipt string, expected evidence.Checkpoint, admin adminjournal.Journal, expires int64, automatic bool) datajournal.Attempt {
 	t.Helper()
 	ctx := t.Context()
 	cfg.Scratch = private(t)
@@ -171,5 +171,5 @@ func publishFromInstallation(t *testing.T, cfg Config, keys additionalWriter, mi
 		final.Receipt.Parent != got.Checkpoint {
 		t.Fatal("restored writer failed to confirm the update")
 	}
-	return final.Receipt.Head
+	return final
 }

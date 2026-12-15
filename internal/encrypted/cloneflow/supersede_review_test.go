@@ -226,7 +226,7 @@ func supersedeReview(t *testing.T, l *membershipLab, discarded []string) (*super
 	ring, err := codec.NewRing(ctx, d.Scope, keys)
 	must(t, err)
 	defer ring.Destroy()
-	c := &supersedeChange{membershipChange: &membershipChange{membershipLab: l, review: review, deadline: l.f.expires - 90, proposed: proposed, proofs: proofs,
+	c := &supersedeChange{membershipChange: &membershipChange{membershipLab: l, review: review, deadline: min(l.f.expires-90, s.TimeFloor+540), proposed: proposed, proofs: proofs,
 		writers: membershipWriters(history), nextWriters: reviewedWriters(t, d)}, run: run}
 	if len(run) == 0 {
 		c.review.Scope = membershipDigest("authorize", s.Stops[0], review.Attempt, s.Floor, s.Audit, proposed, review.Directory, proofs, c.deadline, review.Expires)

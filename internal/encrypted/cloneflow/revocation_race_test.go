@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/ontopix/engram/internal/encrypted/adminjournal"
 	"github.com/ontopix/engram/internal/encrypted/ageprovider"
@@ -30,6 +31,7 @@ func TestRevocationRace(t *testing.T) {
 			t.Setenv("PATH", "/usr/bin:/bin")
 			ctx := t.Context()
 			f := fixtureFor(t, "sha1", "sha256")
+			f.expires = time.Now().Add(45 * time.Minute).Unix()
 			dest := filepath.Join(private(t), "writer")
 			must(t, os.Rename(f.origin, dest)) // retain the original directory lock
 			f.origin = dest
@@ -105,6 +107,11 @@ func TestRevocationRace(t *testing.T) {
 				t.Fatal("in-flight exposure did not match the journaled data")
 			}
 			checkClean(t, f.origin, q.upload.Child.Head.Tip)
+			if order == "D-first" {
+				done, err := q.log.Read(ctx)
+				must(t, err)
+				l.uploads = append(l.uploads, done.Last())
+			}
 			checkRevocationEpoch(t, l, rotated, proof, old, q.upload.Child)
 		})
 	}
@@ -244,7 +251,8 @@ func pauseRevocation(t *testing.T, l *membershipLab, w *incrementalWriter, q *re
 func checkRevocationEpoch(t *testing.T, l *membershipLab, head evidence.Checkpoint, proof string, old []byte, exposed datajournal.Child) {
 	t.Helper()
 	ctx, f := t.Context(), l.f
-	next := publishRestored(t, f.cfg, additionalWriter{signing: f.writer, material: f.author}, head, proof, head, l.j, f.expires)
+	upload := publishFromInstallation(t, f.cfg, additionalWriter{signing: f.writer, material: f.author}, head, proof, head, l.j, f.expires, false)
+	next := upload.Receipt.Head
 	before, err := l.observer.log.Read(ctx)
 	must(t, err)
 	var trail *auditTrail
@@ -260,4 +268,7 @@ func checkRevocationEpoch(t *testing.T, l *membershipLab, head evidence.Checkpoi
 		t.Fatal("unexpected new D")
 	}
 	membershipCannotOpen(t, l.observer.reader, ageprovider.Data, 1, old, entry.Payloads["parts/00000000"])
+	if head.Tip == exposed.Head.Tip {
+		l.rotateAfterUpload(t, upload, trail, got)
+	}
 }
