@@ -15,6 +15,7 @@ import (
 
 	"github.com/ontopix/engram/internal/encrypted/bundle"
 	"github.com/ontopix/engram/internal/encrypted/checkout"
+	"github.com/ontopix/engram/internal/encrypted/offlinepull/localrepo"
 	"github.com/ontopix/engram/internal/encrypted/outergit"
 	"github.com/ontopix/engram/internal/gitraw"
 	"github.com/ontopix/engram/internal/pubkeys"
@@ -264,6 +265,11 @@ func (s *session) publish(ctx context.Context, h history, received *bundle.Verif
 		return Result{}, err
 	}
 	defer lock.Release()
+	// Before creating a remote or marking this store, check that the
+	// original checkout can also receive changes from another writer.
+	if initial && localrepo.InspectScoped(ctx, s.state.Root) == nil {
+		return Result{}, ErrConflict
+	}
 	tip, err := s.accepted(ctx, initial)
 	if err != nil {
 		return Result{}, err

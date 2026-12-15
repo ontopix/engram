@@ -39,6 +39,17 @@ func regular(info os.FileInfo) bool {
 // Inspect returns the exact local config or nil. No repository discovery
 // before excluding includes, drivers, remotes, borrowed stores and overlays.
 func Inspect(ctx context.Context, root string) []byte {
+	return inspect(ctx, root, false)
+}
+
+// InspectScoped also accepts a restored local checkout with self-contained,
+// verified packs. Keep installation receipts and the older laboratory
+// transport on their original loose-object profile.
+func InspectScoped(ctx context.Context, root string) []byte {
+	return inspect(ctx, root, true)
+}
+
+func inspect(ctx context.Context, root string, scoped bool) []byte {
 	if !host.TrustedGit() || !PrivateDirectory(root) {
 		return nil
 	}
@@ -74,7 +85,8 @@ func Inspect(ctx context.Context, root string) []byte {
 			return nil
 		}
 	}
-	if packs, err := os.ReadDir(filepath.Join(dir, "objects/pack")); err != nil || len(packs) != 0 {
+	packs, err := os.ReadDir(filepath.Join(dir, "objects/pack"))
+	if err != nil || !scoped && len(packs) != 0 {
 		return nil
 	}
 	fanout, err := os.ReadDir(filepath.Join(dir, "objects"))
@@ -93,7 +105,11 @@ func Inspect(ctx context.Context, root string) []byte {
 		}
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, "config"))
-	if err != nil || Settings(ctx, raw) == nil {
+	if err != nil {
+		return nil
+	}
+	settings := Settings(ctx, raw)
+	if settings == nil || len(packs) != 0 && !verifiedPacks(ctx, root, settings, packs) {
 		return nil
 	}
 	return raw

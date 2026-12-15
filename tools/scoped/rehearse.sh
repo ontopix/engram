@@ -193,6 +193,9 @@ check_keys . a.pub b.pub
 check_keys notes a.pub b.pub c.pub
 check_keys sibling a.pub b.pub
 
+# A restored store often has its current objects in a pack. Keep refs
+# loose and make the later pull into this checkout traverse both forms.
+git_local -C "$source_store" -c pack.writeReverseIndex=true repack -adq
 printf '%s\n' 'Publishing to a fresh local directory'
 remotes=$(git_local -C "$source_store" remote)
 [[ -z $remotes ]] || fail "unexpected source remote"

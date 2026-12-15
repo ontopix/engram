@@ -246,7 +246,11 @@ func (b Bridge) run(ctx context.Context, action Action, t Target, received *bund
 	ctx, cancel := context.WithTimeout(ctx, limits.Timeout)
 	defer cancel()
 	dir := filepath.Join(t.Root, ".git")
-	config := localrepo.Inspect(ctx, t.Root)
+	inspect := localrepo.Inspect
+	if t.Scoped {
+		inspect = localrepo.InspectScoped
+	}
+	config := inspect(ctx, t.Root)
 	if config == nil {
 		return Result{}, ErrBlocked
 	}
@@ -259,7 +263,7 @@ func (b Bridge) run(ctx context.Context, action Action, t Target, received *bund
 			out, err = Result{}, ErrUncertain
 		}
 	}()
-	if !bytes.Equal(localrepo.Inspect(ctx, t.Root), config) {
+	if !bytes.Equal(inspect(ctx, t.Root), config) {
 		return Result{}, ErrBlocked
 	}
 	store, e := managedread.Open(ctx, t.Root)
@@ -327,7 +331,7 @@ func (b Bridge) run(ctx context.Context, action Action, t Target, received *bund
 			if b.Guard(ctx, decision) != nil {
 				return ErrGuard
 			}
-			if ctx.Err() != nil || !bytes.Equal(localrepo.Inspect(ctx, t.Root), config) {
+			if ctx.Err() != nil || !bytes.Equal(inspect(ctx, t.Root), config) {
 				return ErrBlocked
 			}
 			if current, e := indexDigest(dir); e != nil || current != index {

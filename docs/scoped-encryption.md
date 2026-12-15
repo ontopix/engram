@@ -106,6 +106,14 @@ authorized, empty remote and two independently provisioned environments.
 ## Example with a dedicated store
 
 Use a fresh, private managed checkout without remotes or other worktrees.
+Keep its directory at mode `0700` and its refs loose. A restored local
+store can contain standard Git packs with matching indexes and optional
+reverse indexes. Before initial publication and during integration,
+Engram verifies each local pack and index with system Git. The local pack directory has a
+budget of 65,536 packed objects and 768 MiB including indexes. Unpaired
+files, links, promisor packs, auxiliary files and multi-pack indexes
+block integration. Keep a verified offline copy before maintenance.
+
 Choose separate absolute paths for `exchange`, `home_a`, `home_b`, `home_c`
 and `clone_parent`. Create the homes and exchange directory with mode
 `0700`. Each environment supplies its own independent 32 random byte
