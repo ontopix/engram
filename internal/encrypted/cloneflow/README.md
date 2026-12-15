@@ -151,6 +151,16 @@ receiver guarantee. A Git rejection alone cannot provide it. In either
 order the removed reader can open the captured upload with its old key.
 It cannot open the next increment encrypted under the new key.
 
+A subsequent ordinary rotation uses the [transfer inventory](membership_inventory_test.go).
+It matches each accepted authorization to its independent inclusion
+receipt, accounts for rejected releases through their closure receipts
+and checks each data operation against its own publication journal.
+This keeps a lost acknowledgment or an interleaved data record from
+shifting the expected policy sequence. The tests omit a data receipt
+or an earlier closure to check that an incomplete inventory fails.
+With complete evidence, the next policy preserves the latest audited
+inner tip, spent proofs and retired keys.
+
 ## E5 restricted custody
 
 The [custody experiment](custody_test.go) clears the ordinary identities,

@@ -30,6 +30,7 @@ import (
 func (l *membershipLab) membershipRoleStep(t *testing.T, action string, key ed25519.PrivateKey) string {
 	t.Helper()
 	before := l.state
+	transfers := len(l.transfers)
 	parent := before.Floor
 	c := l.membershipReviewFor(t, action, key)
 	c.membershipAuthorize(t, "")
@@ -41,7 +42,7 @@ func (l *membershipLab) membershipRoleStep(t *testing.T, action string, key ed25
 		epoch++
 	}
 	last := l.state.Changes[len(l.state.Changes)-1]
-	if receipt == "" || len(l.state.Changes) != len(before.Changes)+1 || len(l.transfers) != 2*len(l.state.Changes) ||
+	if receipt == "" || len(l.state.Changes) != len(before.Changes)+1 || len(l.transfers) != transfers+2 ||
 		a.Sequence != parent.Sequence+1 || head.Sequence != a.Sequence+1 || a.Tip != parent.Tip || head.Tip != parent.Tip ||
 		head.Revision != parent.Revision+1 || head.Epoch != epoch || head.Record != head.Policy || head.Policy == parent.Policy ||
 		last.Authorization.Head != a || last.Denial.Head != head || last.Confirmation.Head != head ||
