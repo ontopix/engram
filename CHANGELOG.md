@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased — 2026-12-15
+
+- Core v1 and the Git annex v1 now treat `.engram/pubkeys/` at every
+  content directory as managed configuration. Public age and Ed25519
+  pairs carry no roles. Each directory inherits its ancestors' pairs
+  by union, with a limit of 256 distinct fingerprints per effective set.
+  E111 covers invalid declarations, layout, component reuse and overflow.
+  Traversed symbolic links still produce E103.
+- Stores without declarations retain plaintext publication. With declarations
+  anywhere in the tree, publishers must refuse plaintext by default. The
+  first encrypted publication requires an independently pinned root signer.
+  Changes to declarations require a signer from the previously accepted
+  root set. Existing tool-specific files under `.engram/pubkeys/` now
+  fall under the closed declaration grammar.
+
 ## 1.0.0-rc.12 — 2026-12-14
 
 - Added `shared` with offline verification, explicit refresh and snapshot
