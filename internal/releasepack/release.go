@@ -807,8 +807,8 @@ func dependencyLicenseAssets(ctx context.Context, root string, targets []Target)
 		{"github.com/yuin/goldmark", "v1.8.5", "LICENSE", "goldmark.txt"},
 		{"go.yaml.in/yaml/v3", "v3.0.5", "LICENSE", "yaml-v3.txt"},
 		{"go.yaml.in/yaml/v3", "v3.0.5", "NOTICE", "yaml-v3-NOTICE.txt"},
-		{"golang.org/x/text", "v0.14.0", "LICENSE", "golang-x-text.txt"},
-		{"golang.org/x/text", "v0.14.0", "PATENTS", "golang-x-text-PATENTS.txt"},
+		{"golang.org/x/text", "v0.41.0", "LICENSE", "golang-x-text.txt"},
+		{"golang.org/x/text", "v0.41.0", "PATENTS", "golang-x-text-PATENTS.txt"},
 	}
 	expectedClosure := make(map[string]struct{})
 	for _, module := range modules {
