@@ -166,14 +166,32 @@ func cutoverInterrupt(t *testing.T, a cutoverAuthority, switched cutoverState, f
 	clear(f.writer)
 	cfg := f.cfg
 	cfg.Scratch = private(t)
-	recovery.reader, err = Open(ctx, cfg)
+	seal, err := recovery.slot.Load(ctx)
 	must(t, err)
-	lost := recovery
-	lost.slot = &witness{}
-	if _, err := lost.open(ctx, pending); err == nil {
-		t.Fatal("missing publication slot reopened the pilot")
+	for _, change := range []func(*cutoverRecovery){
+		func(r *cutoverRecovery) { r.member.Identity = bob.material.Identity },
+		func(r *cutoverRecovery) { r.slot = &witness{} },
+		func(r *cutoverRecovery) { r.log.Anchor = &witness{} },
+		func(r *cutoverRecovery) { r.operator.slot = &witness{} },
+	} {
+		invalid := recovery
+		change(&invalid)
+		reader, err := invalid.connect(ctx, cfg, func(context.Context, Config) (*Reader, error) {
+			t.Fatal("unauthorized recovery reached the first service advertisement")
+			return nil, ErrTrust
+		})
+		if reader != nil || err != ErrTrust {
+			t.Fatal("recovery without the original identity or anchors was admitted")
+		}
+		current, err := recovery.slot.Load(ctx)
+		must(t, err)
+		if current != seal || check(cutoverExposed).Flight != pending.Flight {
+			t.Fatal("refusal changed the uncertain pilot attempt")
+		}
 	}
+	recovery.reader, err = recovery.connect(ctx, cfg, Open)
+	must(t, err)
 	check(cutoverExposed)
 	t.Log("R · interrupted after D2 dispatch, both writers denied, only the original attempt can reconcile")
-	return recovery.reconcile(t, pending)
+	return recovery.reconcile(t, pending, cfg)
 }
