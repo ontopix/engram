@@ -80,11 +80,14 @@ func (x *cutoverTransfer) CompareAndSwap(ctx context.Context, u outergit.Update,
 }
 
 func (h *cutoverHost) send(ctx context.Context, state datajournal.State, draft *preparedIncrement, x *cutoverTransfer) (outergit.Evidence, error) {
-	if h.CheckDecision(ctx, h.pin, state.Last().Request) != nil {
+	if x == nil || x.host != h || h.transfer != nil || x.prepared != state.Last() || x.armed || x.calls != 0 {
 		return outergit.Evidence{Dispatch: outergit.BeforeHandoff}, ErrTrust
 	}
 	h.transfer = x
 	defer func() { h.transfer = nil; x.armed = false }()
+	if h.CheckDecision(ctx, h.pin, state.Last().Request) != nil {
+		return outergit.Evidence{Dispatch: outergit.BeforeHandoff}, ErrTrust
+	}
 	return h.writer.handoff(ctx, state, draft, x, x.handle)
 }
 
@@ -162,6 +165,23 @@ func (h *cutoverHost) publish(t *testing.T, initial datajournal.State, other add
 	must(t, err)
 	if g.pilot {
 		x := &cutoverTransfer{Transport: tx, host: h, prepared: state.Last(), handle: hash([]byte(nonce()))}
+		// A direct E6 call with a real, correctly signed candidate must
+		// fail before spending the envelope or entering the receiver.
+		direct := &transferCount{Transport: tx}
+		if h.CheckDecision(ctx, h.pin, req) != ErrTrust {
+			t.Fatal("pilot journal accepted a missing dispatcher")
+		}
+		refused, err := w.handoff(ctx, state, draft, direct, x.handle)
+		if err != ErrTrust || refused.Dispatch != outergit.BeforeHandoff || direct.calls != 0 {
+			t.Fatal("ordinary handoff bypassed the pilot exposure journal")
+		}
+		state, err = w.decisions.Data.Read(ctx)
+		must(t, err)
+		bound, err := g.operator.read(ctx)
+		must(t, err)
+		if state.Last() != x.prepared || bound.Phase != cutoverBound || bound.Decision != req {
+			t.Fatal("refusal changed the pilot attempt or its authority")
+		}
 		original := h.f.writer
 		h.f.writer = other.signing
 		blocked, e := h.send(ctx, state, draft, x)

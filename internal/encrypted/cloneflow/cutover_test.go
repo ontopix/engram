@@ -129,8 +129,12 @@ func TestE8CutoverPlaintext(t *testing.T) {
 			if src.freeze(t, a, src.census) == nil {
 				t.Fatal("an open descriptor alone fenced the source")
 			}
+			locked := cutoverLock(t, src.dir)
+			if src.freeze(t, a, src.census) == nil {
+				t.Fatal("borrowed another descriptor's lock on the same directory")
+			}
 			must(t, unlocked.Close())
-			src.sourceLock = cutoverLock(t, src.dir)
+			src.sourceLock = locked
 			for _, mutate := range []func(*cutoverInventory){
 				func(i *cutoverInventory) { i.Writers[1] = cutoverWriter{} },
 				func(i *cutoverInventory) { i.Writers[1] = i.Writers[0] },

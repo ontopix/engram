@@ -115,24 +115,64 @@ func (r cutoverRecovery) reconcile(t *testing.T, s cutoverState) datajournal.Att
 	}
 	state, err = log.Read(ctx)
 	must(t, err)
-	reconciled, err := log.Reconcile(ctx, state.Generation, s.Flight.Attempt,
+	inspect := func(ctx context.Context, p datajournal.Pin, i datajournal.Intent, d datajournal.Dispatch) (datajournal.Receipt, error) {
+		if p != s.Permit.Pin || i != s.Flight.Intent || d != s.Flight.Dispatch {
+			return datajournal.Receipt{}, ErrTrust
+		}
+		before, err := r.log.Read(ctx)
+		if err != nil || before.Installation.CompletedAt == 0 || before.Installation.Head != s.Seed.Head ||
+			before.RefreshRequired || before.Receiving || before.Conflict.Kind != "" || len(before.Holds) != 0 ||
+			before.Pending != (clonejournal.PendingAudit{}) {
+			return datajournal.Receipt{}, ErrTrust
+		}
+		// D2 may already be the protected acquisition floor after losing
+		// the receipt. Neither that floor nor a later head proves inclusion.
+		seen := before.Observed.Head == s.Flight.Child.Head
+		if !seen && (before.Observed.Head != s.Seed.Head || before.Observed.Digest != s.Seed.Audit) {
+			return datajournal.Receipt{}, ErrTrust
+		}
+		var trail *auditTrail
+		after, got, err := r.reader.receive(ctx, r.log, before.Generation, r.member, nil, &trail)
+		if err != nil || !exactObservation(after, got) || got.Checkpoint != s.Flight.Child.Head ||
+			seen && got.Digest != before.Observed.Digest {
+			return datajournal.Receipt{}, ErrAudit
+		}
+		return trail.receipt(i, got)
+	}
+
+	// Interrupt reconciliation itself. Acquisition has durably observed D2,
+	// but the publication journal has not received the inclusion receipt.
+	_, err = log.Reconcile(ctx, state.Generation, s.Flight.Attempt,
 		func(ctx context.Context, p datajournal.Pin, i datajournal.Intent, d datajournal.Dispatch) (datajournal.Receipt, error) {
-			if p != s.Permit.Pin || i != s.Flight.Intent || d != s.Flight.Dispatch {
-				return datajournal.Receipt{}, ErrTrust
+			receipt, err := inspect(ctx, p, i, d)
+			if err != nil || receipt.Child != s.Flight.Child || receipt.Occurrences != 1 {
+				t.Fatal("first inspection did not establish exact inclusion")
 			}
-			before, err := r.log.Read(ctx)
-			if err != nil || before.Installation.CompletedAt == 0 || before.Installation.Head != s.Seed.Head ||
-				before.Observed.Head != s.Seed.Head || before.RefreshRequired {
-				return datajournal.Receipt{}, ErrTrust
-			}
-			var trail *auditTrail
-			after, got, err := r.reader.receive(ctx, r.log, before.Generation, r.member, nil, &trail)
-			if err != nil || !exactObservation(after, got) || got.Checkpoint != s.Flight.Child.Head {
-				return datajournal.Receipt{}, ErrAudit
-			}
-			return trail.receipt(i, got)
+			return datajournal.Receipt{}, ErrChanged
 		})
+	if !errors.Is(err, datajournal.ErrUnknown) {
+		t.Fatal("interruption confirmed an unrecorded receipt")
+	}
+	log, err = r.open(ctx, s)
 	must(t, err)
+	state, err = log.Read(ctx)
+	must(t, err)
+	acquired, err := r.log.Read(ctx)
+	must(t, err)
+	if acquired.Observed.Head != s.Flight.Child.Head || state.Last() != s.Flight {
+		t.Fatal("expected an authenticated D2 and the original uncertain dispatch")
+	}
+	if r.confirm(ctx, datajournal.Receipt{}) == nil {
+		t.Fatal("the acquisition checkpoint alone confirmed the pilot")
+	}
+	reconciled, err := log.Reconcile(ctx, state.Generation, s.Flight.Attempt, inspect)
+	must(t, err)
+	checked, err := r.log.Read(ctx)
+	must(t, err)
+	if checked.Generation <= acquired.Generation || checked.Observed.Head != acquired.Observed.Head ||
+		checked.Observed.Digest != acquired.Observed.Digest {
+		t.Fatal("recovery skipped a fresh audit of the exact pilot")
+	}
 	x := reconciled.Last()
 	bad := x.Receipt
 	bad.Audit = hash([]byte(nonce()))

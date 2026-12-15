@@ -90,7 +90,8 @@ func cutoverResume(t *testing.T, a cutoverAuthority, switched cutoverState, f *f
 	}
 	// B starts from the independently confirmed D2 minimum. Confirm its
 	// separate D3 from the same reader and preserve all D1/D2 evidence.
-	two := cutoverOpen(t, a, live, f.cfg, admin)
+	two, err := cutoverOpen(t, a, live, f.cfg, admin, *f.additional, Open)
+	must(t, err)
 	writer, initial := two.install(t, *f.additional)
 	second := writer.publish(t, initial, additionalWriter{})
 	_, last, err := reader.membershipRead(ctx, second.Receipt.Head)
@@ -122,14 +123,26 @@ func cutoverInterrupt(t *testing.T, a cutoverAuthority, switched cutoverState, f
 	check func(cutoverPhase) cutoverState) datajournal.Attempt {
 	t.Helper()
 	ctx := t.Context()
-	one := cutoverOpen(t, a, switched, f.cfg, admin)
-	check(cutoverPilot)
 	alice, bob := additionalWriter{f.writer, f.author}, *f.additional
-	cutoverRefuse(t, one, bob, one.permit)
-	cutoverRefuse(t, one, additionalWriter{bob.signing, alice.material}, one.permit)
 	forged := bob.material
 	forged.Grant = alice.material.Grant
-	cutoverRefuse(t, one, additionalWriter{alice.signing, forged}, one.permit)
+	denied := []additionalWriter{bob, {bob.signing, alice.material}, {alice.signing, forged}}
+	for _, keys := range denied {
+		got, err := cutoverOpen(t, a, switched, f.cfg, admin, keys, func(context.Context, Config) (*Reader, error) {
+			t.Fatal("unauthorized credentials reached the first service advertisement")
+			return nil, ErrTrust
+		})
+		if got != nil || err != ErrTrust {
+			t.Fatal("failed to reject credentials before opening the pilot")
+		}
+		check(cutoverSwitched)
+	}
+	one, err := cutoverOpen(t, a, switched, f.cfg, admin, alice, Open)
+	must(t, err)
+	check(cutoverPilot)
+	for _, keys := range denied {
+		cutoverRefuse(t, one, keys, one.permit)
+	}
 	swapped := one.permit
 	swapped.Authority.Member, swapped.Authority.Writer = switched.Seed.Writers[1], switched.Seed.Signers[1]
 	cutoverRefuse(t, one, bob, swapped)
@@ -153,7 +166,6 @@ func cutoverInterrupt(t *testing.T, a cutoverAuthority, switched cutoverState, f
 	clear(f.writer)
 	cfg := f.cfg
 	cfg.Scratch = private(t)
-	var err error
 	recovery.reader, err = Open(ctx, cfg)
 	must(t, err)
 	lost := recovery

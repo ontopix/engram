@@ -7,11 +7,13 @@ import (
 	"context"
 	"crypto/ed25519"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/ontopix/engram/internal/encrypted/adminjournal"
+	"github.com/ontopix/engram/internal/encrypted/ageprovider"
 	"github.com/ontopix/engram/internal/encrypted/bindinggate"
 	"github.com/ontopix/engram/internal/encrypted/checkout"
 	"github.com/ontopix/engram/internal/encrypted/datajournal"
@@ -78,23 +80,53 @@ type cutoverAccess struct {
 	pilot                         bool
 }
 
-func cutoverOpen(t *testing.T, a cutoverAuthority, s cutoverState, cfg Config, admin adminjournal.Journal) *cutoverAccess {
+// Opening the reader already inspects the pinned service. Verify the real
+// signing seed and age identity locally before even that first inspection.
+func cutoverCredentials(ctx context.Context, age *ageprovider.Provider, keys additionalWriter, member, signer string) error {
+	if age == nil || len(keys.signing) != ed25519.PrivateKeySize ||
+		keys.material.Grant != (evidence.Grant{Recipient: member, Access: "writer"}) {
+		return ErrTrust
+	}
+	derived := ed25519.NewKeyFromSeed(keys.signing.Seed())
+	defer clear(derived)
+	if !derived.Equal(keys.signing) || hash(derived.Public().(ed25519.PublicKey)) != signer {
+		return ErrTrust
+	}
+	recipient, err := age.Recipient(ctx, keys.material.Identity)
+	if err != nil || hash([]byte(recipient)) != member {
+		return ErrTrust
+	}
+	return ctx.Err()
+}
+
+func cutoverOpen(t *testing.T, a cutoverAuthority, s cutoverState, cfg Config, admin adminjournal.Journal,
+	keys additionalWriter, open func(context.Context, Config) (*Reader, error)) (*cutoverAccess, error) {
 	t.Helper()
 	ctx := t.Context()
+	current, err := a.read(ctx)
+	if err != nil || !reflect.DeepEqual(current, s) || cfg.Binding != s.Seed.Head.Binding ||
+		cfg.Identity != s.Seed.Physical || open == nil || time.Now().Unix() >= s.Seed.PolicyExpires-65 {
+		return nil, ErrTrust
+	}
+	n, parent, receipt := 0, s.Seed.Head, hash(s.Reply)
+	if s.Phase == cutoverLive {
+		n, parent, receipt = 1, s.Pilot.Head, s.Pilot.Audit
+	} else if s.Phase != cutoverSwitched {
+		return nil, ErrTrust
+	}
+	age, err := ageprovider.Open(ctx, cfg.AgeDir)
+	if err != nil || cutoverCredentials(ctx, age, keys, s.Seed.Writers[n], s.Seed.Signers[n]) != nil {
+		return nil, ErrTrust
+	}
 	cfg.Scratch = private(t)
-	reader, err := Open(ctx, cfg)
-	must(t, err)
+	reader, err := open(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
 	g := &cutoverAccess{operator: a, admin: admin, reader: reader, cfg: cfg, destination: filepath.Join(private(t), "writer"),
 		disk: private(t), slot: &witness{}, capability: nonce(), pilot: s.Phase == cutoverSwitched}
 	id, err := checkout.DestinationID(g.destination)
 	must(t, err)
-	n, parent, receipt := 0, s.Seed.Head, hash(s.Reply)
-	if !g.pilot {
-		if s.Phase != cutoverLive {
-			t.Fatal("writer opened outside an authorized phase")
-		}
-		n, parent, receipt = 1, s.Pilot.Head, s.Pilot.Audit
-	}
 	g.permit = cutoverPermit{Parent: parent, Receipt: receipt, Journal: hash([]byte(g.disk)), Capability: hash([]byte(g.capability)),
 		Pin: datajournal.Pin{Binding: cfg.Binding, Branch: "refs/heads/local", Checkout: id},
 		Authority: datajournal.Authority{Grant: hash([]byte(nonce())), Limits: hash([]byte("one local synthetic D")),
@@ -105,7 +137,7 @@ func cutoverOpen(t *testing.T, a cutoverAuthority, s cutoverState, cfg Config, a
 		next.Phase, next.Permit = cutoverPilot, g.permit
 		must(t, a.advance(ctx, s, next))
 	}
-	return g
+	return g, nil
 }
 
 func (g *cutoverAccess) check(ctx context.Context, keys additionalWriter, p cutoverPermit, req datajournal.Request) error {
@@ -128,18 +160,7 @@ func (g *cutoverAccess) check(ctx context.Context, keys additionalWriter, p cuto
 	if req != (datajournal.Request{}) && req.Authority != p.Authority {
 		return ErrTrust
 	}
-	// Check the actual keys, including the private seed, before any read.
-	// An asserted fingerprint or the public suffix of a private key is insufficient.
-	if len(keys.signing) != ed25519.PrivateKeySize || keys.material.Grant != (evidence.Grant{Recipient: p.Authority.Member, Access: "writer"}) {
-		return ErrTrust
-	}
-	derived := ed25519.NewKeyFromSeed(keys.signing.Seed())
-	defer clear(derived)
-	if !derived.Equal(keys.signing) || hash(derived.Public().(ed25519.PublicKey)) != p.Authority.Writer {
-		return ErrTrust
-	}
-	recipient, err := g.reader.age.Recipient(ctx, keys.material.Identity)
-	if err != nil || hash([]byte(recipient)) != p.Authority.Member {
+	if cutoverCredentials(ctx, g.reader.age, keys, p.Authority.Member, p.Authority.Writer) != nil {
 		return ErrTrust
 	}
 	state, err := g.admin.Read(ctx)
@@ -163,9 +184,35 @@ type cutoverHost struct {
 	tip      gitraw.OID
 }
 
+// A reserved pilot may prepare without a dispatcher only while its E6
+// journal is empty. Once prepared, even the ordinary handoff entry point
+// must have the dedicated one-shot transport installed by send.
+func (h *cutoverHost) dispatchReady(ctx context.Context) bool {
+	if !h.view.pilot {
+		return true
+	}
+	if x := h.transfer; x != nil {
+		return x.host == h && x.prepared.Request == h.approved && x.calls == 0
+	}
+	s, err := h.writer.decisions.Data.Read(ctx)
+	return err == nil && len(s.Attempts) == 0
+}
+
+type cutoverGate struct {
+	bindinggate.Host
+	pilot *cutoverHost
+}
+
+func (g cutoverGate) Authorize(ctx context.Context, c bindinggate.Check) error {
+	if c.Step == bindinggate.Use && !g.pilot.dispatchReady(ctx) {
+		return ErrTrust
+	}
+	return g.Host.Authorize(ctx, c)
+}
+
 func (h *cutoverHost) CheckDecision(ctx context.Context, pin datajournal.Pin, r datajournal.Request) error {
 	g, w := h.view, h.writer
-	if pin != g.permit.Pin || r != h.approved || r != h.request || r.Authority != g.permit.Authority ||
+	if !h.dispatchReady(ctx) || pin != g.permit.Pin || r != h.approved || r != h.request || r.Authority != g.permit.Authority ||
 		w.reader != g.reader || w.acquisition.Pin.Grant != w.member.Grant || w.member.Grant != h.f.author.Grant ||
 		!bytes.Equal(w.member.Identity, h.f.author.Identity) || hash(w.writer) != r.Authority.Writer ||
 		g.check(ctx, additionalWriter{h.f.writer, w.member}, g.permit, r) != nil {
@@ -243,6 +290,9 @@ func (g *cutoverAccess) install(t *testing.T, keys additionalWriter) (*cutoverHo
 			Tip: p.Parent.Tip, Expires: p.Authority.Expires}
 		installation, gate := bindInstalled(t, cfg, j, g.destination, permission)
 		must(t, gate.Grant(ctx, permission))
+		if g.pilot {
+			gate.Host = cutoverGate{Host: installation, pilot: h}
+		}
 		h.writer = &incrementalWriter{reader: g.reader, acquisition: j, decisions: newDecisionJournal(t, base, log, j), member: b.author,
 			writer: b.writer.Public().(ed25519.PublicKey), publisher: publisher, permission: &gate}
 		tip := incrementSource(t, b, "Private update by an authorized restored writer")

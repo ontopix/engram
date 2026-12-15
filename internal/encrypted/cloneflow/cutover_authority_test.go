@@ -267,8 +267,13 @@ func cutoverLocked(fd *os.File, path string) bool {
 	}
 	defer other.Close()
 	info, err := other.Stat()
-	return err == nil && os.SameFile(held, info) &&
-		syscall.Flock(int(other.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == syscall.EWOULDBLOCK
+	if err != nil || !os.SameFile(held, info) ||
+		syscall.Flock(int(other.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != syscall.EWOULDBLOCK {
+		return false
+	}
+	// A conflicting lock alone says nothing about its owner. Only the
+	// original open file description can reaffirm the exclusive lock.
+	return syscall.Flock(int(fd.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil
 }
 
 // The source, backup restoration and independent checkout must reproduce
