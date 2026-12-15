@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/ontopix/engram/internal/encrypted/outergit"
 	"github.com/ontopix/engram/internal/pubkeys"
@@ -30,15 +31,27 @@ type Request struct {
 	Remote, Ref, Pin, RootKey, To, Revision string
 	Name, Email, Registry                   string
 	NewEmpty, Continue, Abort               bool
+	Queue, Drain                            bool
+	Watch                                   time.Duration
+}
+
+// QueueStatus describes the accepted branch relative to the sealed local
+// checkpoint. No filenames or inner object IDs leave the controller.
+type QueueStatus struct {
+	State   string `json:"state"`
+	Commits *int   `json:"commits"`
+	Reason  string `json:"reason,omitempty"`
 }
 
 type Result struct {
-	Profile     string    `json:"profile"`
-	State       string    `json:"state"`
-	Recovery    bool      `json:"recovery_required"`
-	Fingerprint string    `json:"fingerprint,omitempty"`
-	Pin         string    `json:"pin,omitempty"`
-	Keys        *[]string `json:"keys,omitempty"`
+	Profile     string       `json:"profile"`
+	State       string       `json:"state"`
+	Recovery    bool         `json:"recovery_required"`
+	Fingerprint string       `json:"fingerprint,omitempty"`
+	Pin         string       `json:"pin,omitempty"`
+	Keys        *[]string    `json:"keys,omitempty"`
+	Queue       *QueueStatus `json:"queue,omitempty"`
+	Batches     *int         `json:"batches,omitempty"`
 }
 
 func result(state string) Result { return Result{Profile: outergit.ScopedProfile, State: state} }
@@ -107,6 +120,11 @@ func resolve(req Request) (Result, error) {
 // Run borrows master for the duration of the request. Public inspection is
 // available even where private cryptographic providers are unavailable.
 func Run(ctx context.Context, req Request, master []byte) (Result, error) {
+	if req.Queue && req.Action != "encrypted.status" ||
+		(req.Drain || req.Watch != 0) && (req.Action != "encrypted.sync" || req.NewEmpty || req.Abort || req.Continue) ||
+		req.Watch != 0 && (req.Drain || req.Watch < time.Second || req.Watch > 5*time.Minute) {
+		return Result{}, ErrConflict
+	}
 	if req.Action == "encrypted.keys" {
 		return resolve(req)
 	}

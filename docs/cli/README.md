@@ -590,7 +590,7 @@ flags do not change JSON shape.
 | `pull` | `state`, `remote`, full `remote_ref`, `before`, `after`, `fetched`, `replayed`, `conflicts`, nullable `changes`, managed-store `validation`, nullable `candidate_validation`, root-to-tip `audits` |
 | `push` | `state`, `remote`, full `remote_ref`, `remote_observed`, nullable remote `before`, local `after`, `commits`, nullable `changed`, managed-store `validation`, root-to-tip `audits` |
 | `sync` | `state`, `remote`, full `remote_ref`, `attempts`, `before` and `after` Git states, nullable `remote_before` and `remote_after`, `fetched`, `replayed`, `published`, nullable `stop`, nullable managed-store `validation` |
-| `encrypted.<action>` | `profile` string, `state` string, `recovery_required` boolean, optional strings `fingerprint` and `pin`, optional `keys` array of strings |
+| `encrypted.<action>` | `profile` string, `state` string, `recovery_required` boolean, optional strings `fingerprint` and `pin`, optional `keys` array of strings, optional `queue` object and `batches` integer (§10.5) |
 | `version` | `cli_version`, ordered `core_versions`, `annex_versions`, `git` capability object, `build` object |
 
 Nested objects are closed in protocol v1:
@@ -1632,8 +1632,8 @@ engram encrypted push --home DIR [--store PATH --remote REMOTE --ref REF --new-e
 engram encrypted clone --home DIR --remote REMOTE --ref REF --pin PIN --to PATH [--root-key FILE] [--name NAME --email EMAIL]
 engram encrypted export --home DIR --remote REMOTE --ref REF --pin PIN --to PATH [--root-key FILE] [--path DIRECTORY] [--revision OID]
 engram encrypted pull --home DIR [--continue|--abort]
-engram encrypted sync --home DIR
-engram encrypted status --home DIR
+engram encrypted sync --home DIR [--drain|--watch DURATION]
+engram encrypted status --home DIR [--queue]
 engram encrypted recover --home DIR
 ```
 
@@ -1675,6 +1675,47 @@ count once. Reusing either component in a different key pair is an error.
 A store with no declarations remains valid in plaintext and returns
 `state` equal to `resolved` and `keys` equal to `[]`. If declarations exist,
 encrypted publication requires at least one key at the root.
+
+#### Accepted data queue
+
+`encrypted status --queue` adds a local `queue` object without contacting
+the destination. Each accepted commit after the last authenticated and
+locally verified base is a queue entry. The accepted branch and the
+sealed checkpoint survive process exits. The count excludes uncommitted
+work. The queue makes no claim about the current remote tip.
+
+| Field | Meaning |
+| --- | --- |
+| `queue.state` | `empty` at the local base, `ready` for a verified data suffix, or `blocked` |
+| `queue.commits` | Integer count, or null when the count cannot be established |
+| `queue.reason` | Present on a block. One of `unbound`, `checkout`, `checkpoint`, `history`, `draft`, `keys`, `membership`, `pending`, `install` or `replay` |
+| `batches` | Number of successfully processed batches in a data worker. Another writer may already have satisfied a batch. |
+
+`encrypted sync --drain` checks the queue and, if ready, runs the normal
+authenticated synchronization for the accepted suffix. It checks again
+after each successful batch until the queue is empty. Concurrent commands
+serialize on the same home. An empty queue needs no remote access. Use
+ordinary `encrypted sync` or `encrypted pull` to acquire remote changes
+even when the local queue is empty.
+
+`encrypted sync --watch DURATION` runs the same data worker in the foreground
+and checks for more work during a window of 1 second to 5 minutes. An
+admitted batch can finish after the window, subject to the ten-minute
+command deadline. The worker releases the checkout and home between
+scans. It does not create a service, install a grant or persist its
+unlock input. An idle watch waits for a clean checkout if it finds staged
+or unstaged work.
+
+Worker results include the final queue and `batches`. The top-level state
+is `idle` if no batch was needed, `drained` after processing and finding
+the queue empty, or `waiting` if the watch ended with remaining work.
+Only `idle` and `drained` establish an empty queue at the last inspection.
+A conflict, unverified history, interrupted delivery, change of authority
+or key edit stops automatic work. Workers check declarations throughout
+both the accepted and incoming suffixes, including changes reverted in
+a later commit. Review key changes and use explicit pull or publication.
+No data worker stages files, creates notes, resolves a conflict, or
+automatically resumes a prior invocation's uncertain handoff.
 
 #### Publication and access
 

@@ -403,3 +403,35 @@ func TestHelpMetadataCoversEveryTopLevelAndCanonicalCommand(t *testing.T) {
 		}
 	}
 }
+
+func TestEncryptedQueueSelection(t *testing.T) {
+	model := DefaultModel()
+	for _, tc := range []struct {
+		action string
+		extra  []string
+		ok     bool
+	}{
+		{"status", []string{"--queue"}, true},
+		{"sync", []string{"--drain"}, true},
+		{"sync", []string{"--watch", "1s"}, true},
+		{"sync", []string{"--watch", "5m"}, true},
+		{"sync", []string{"--watch=5m"}, false},
+		{"sync", []string{"--watch", "0s"}, false},
+		{"sync", []string{"--watch", "501ms"}, false},
+		{"sync", []string{"--watch", "1h"}, false},
+		{"sync", []string{"--watch", "5m", "--drain"}, false},
+		{"sync", []string{"--watch", "5m", "--watch", "1m"}, false},
+		{"sync", []string{"--drain", "--drain"}, false},
+		{"push", []string{"--drain"}, false},
+		{"pull", []string{"--watch", "5s"}, false},
+		{"status", []string{"--drain"}, false},
+		{"sync", []string{"--queue"}, false},
+		{"recover", []string{"--watch", "1m"}, false},
+	} {
+		args := append([]string{"encrypted", tc.action, "--home", "private"}, tc.extra...)
+		_, failure := Parse(model, args)
+		if (failure == nil) != tc.ok || failure != nil && failure.Error.Kind != ErrorUsage {
+			t.Errorf("%q: expected valid=%v, got %v", args, tc.ok, failure)
+		}
+	}
+}

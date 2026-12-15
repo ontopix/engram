@@ -78,8 +78,8 @@ var protocolCommandGoldens = []commandGolden{
 	{CommandEncryptedClone, []string{"encrypted", "clone"}, "engram encrypted clone --home DIR --remote REMOTE --ref REF --pin PIN --to PATH [--root-key FILE] [--name NAME --email EMAIL]", []string{"encrypted", "clone", "--home", "local", "--remote", "example", "--ref", "refs/heads/main", "--pin", strings.Repeat("b", 40), "--to", "target"}, StoreForbidden},
 	{CommandEncryptedExport, []string{"encrypted", "export"}, "engram encrypted export --home DIR --remote REMOTE --ref REF --pin PIN --to PATH [--root-key FILE] [--path DIRECTORY] [--revision OID]", []string{"encrypted", "export", "--home", "local", "--remote", "example", "--ref", "refs/heads/main", "--pin", strings.Repeat("a", 64), "--to", "target"}, StoreForbidden},
 	{CommandEncryptedPull, []string{"encrypted", "pull"}, "engram encrypted pull --home DIR [--continue|--abort]", []string{"encrypted", "pull", "--home", "local"}, StoreForbidden},
-	{CommandEncryptedSync, []string{"encrypted", "sync"}, "engram encrypted sync --home DIR", []string{"encrypted", "sync", "--home", "local"}, StoreForbidden},
-	{CommandEncryptedStatus, []string{"encrypted", "status"}, "engram encrypted status --home DIR", []string{"encrypted", "status", "--home", "local"}, StoreForbidden},
+	{CommandEncryptedSync, []string{"encrypted", "sync"}, "engram encrypted sync --home DIR [--drain|--watch DURATION]", []string{"encrypted", "sync", "--home", "local"}, StoreForbidden},
+	{CommandEncryptedStatus, []string{"encrypted", "status"}, "engram encrypted status --home DIR [--queue]", []string{"encrypted", "status", "--home", "local"}, StoreForbidden},
 	{CommandEncryptedRecover, []string{"encrypted", "recover"}, "engram encrypted recover --home DIR", []string{"encrypted", "recover", "--home", "local"}, StoreForbidden},
 	{CommandVersion, []string{"version"}, "engram version [--format text|json]", []string{"version"}, StoreForbidden},
 }

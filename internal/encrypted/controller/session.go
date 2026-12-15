@@ -67,6 +67,7 @@ type session struct {
 	baseline   *image
 	candidate  *checkedPrefix
 
+	batch          *dataBatch
 	retryFlight    *flight // only the closed sender from this live sync
 	closeTransport func()
 }
@@ -144,6 +145,15 @@ func (s *session) anchor() (signer, error) {
 func private(ctx context.Context, req Request, master []byte) (Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
+	if req.Drain || req.Watch != 0 {
+		return workQueue(ctx, req, master)
+	}
+	return cycle(ctx, req, master, nil)
+}
+
+// Each pass borrows the home lock and the identity only for the lifetime
+// of that pass. Never sleep between batches with a checkout or home locked.
+func cycle(ctx context.Context, req Request, master []byte, w *worker) (Result, error) {
 	state, err := securestate.Open(ctx, req.Home)
 	if err != nil {
 		return Result{}, ErrCapability
@@ -208,6 +218,29 @@ func private(ctx context.Context, req Request, master []byte) (Result, error) {
 	if err = s.load(); err != nil {
 		return Result{}, err
 	}
+	if req.Action != "encrypted.status" || req.Queue {
+		if !host.TrustedGit() {
+			return Result{}, ErrCapability
+		}
+		ctx = gitraw.WithSystemGit(ctx, host.Git)
+		s.codec = bundle.Codec{Limits: bundle.ScopedLimits()}
+	}
+	if w != nil {
+		if w.checkpoint != "" && w.checkpoint != hash(s.old) {
+			return Result{}, ErrConflict
+		}
+		w.checkpoint = hash(s.old)
+		w.hintBefore(s)
+		q, err := s.inspectQueue(ctx)
+		if err != nil && !(req.Watch > 0 && q.Reason == "draft") {
+			return Result{}, err
+		}
+		if q.State != "ready" || w.expired() {
+			r := s.status("idle")
+			r.Queue = q
+			return r, nil
+		}
+	}
 	if req.Action == "encrypted.status" {
 		st := "unbound"
 		if s.old != nil {
@@ -219,12 +252,15 @@ func private(ctx context.Context, req Request, master []byte) (Result, error) {
 		if s.state.Replay != nil {
 			st = "replay"
 		}
-		return s.status(st), nil
+		r := s.status(st)
+		if req.Queue {
+			r.Queue, _ = s.inspectQueue(ctx)
+			if err := ctx.Err(); err != nil {
+				return Result{}, err
+			}
+		}
+		return r, nil
 	}
-	if !host.TrustedGit() {
-		return Result{}, ErrCapability
-	}
-	ctx = gitraw.WithSystemGit(ctx, host.Git)
 	pk, err := hex.DecodeString(os.Getenv("ENGRAM_ED25519_SHA256"))
 	if err != nil || len(pk) != 32 {
 		return Result{}, ErrCapability
@@ -239,7 +275,7 @@ func private(ctx context.Context, req Request, master []byte) (Result, error) {
 		return Result{}, ErrCapability
 	}
 	defer os.RemoveAll(scratch)
-	s.codec = bundle.Codec{Scratch: scratch, Limits: bundle.ScopedLimits()}
+	s.codec.Scratch = scratch
 	var pages pageFiles
 	ctx = pages.attach(ctx, scratch)
 	defer pages.close()
@@ -251,6 +287,9 @@ func private(ctx context.Context, req Request, master []byte) (Result, error) {
 	res, err := s.run(ctx)
 	if err == nil {
 		s.cacheOuter(ctx)
+		if w != nil {
+			w.checkpoint = hash(s.old)
+		}
 	}
 	if errors.Is(err, outergit.ErrUnverified) && errors.Is(s.verifyErr, ErrCapability) {
 		return Result{}, ErrCapability

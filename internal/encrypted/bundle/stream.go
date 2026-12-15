@@ -7,6 +7,7 @@ import (
 
 	"github.com/ontopix/engram/internal/checker"
 	"github.com/ontopix/engram/internal/gitraw"
+	"github.com/ontopix/engram/internal/snapshot"
 )
 
 // Collect the exact closure once. Prefix must either be empty or the
@@ -165,6 +166,10 @@ func (all objects) line(ctx context.Context, tip, stop gitraw.OID, limit int) ([
 // the anchor snapshot for the boundary transition but never treat it as
 // an initialization or grant validity to an unchecked prefix.
 func (all objects) validate(ctx context.Context, line []gitraw.OID, anchored bool, l Limits) error {
+	return all.validateEach(ctx, line, anchored, l, nil)
+}
+
+func (all objects) validateEach(ctx context.Context, line []gitraw.OID, anchored bool, l Limits, visit func(*snapshot.Tree)) error {
 	var base *checker.Snapshot
 	for i, id := range line {
 		r := &projectionReader{all, l.Reads, l.SnapshotBytes}
@@ -187,6 +192,9 @@ func (all objects) validate(ctx context.Context, line []gitraw.OID, anchored boo
 			if v.Status != checker.StatusComplete || v.HasErrors() {
 				return ErrHistory
 			}
+		}
+		if visit != nil {
+			visit(candidate.Tree)
 		}
 		base = candidate
 	}

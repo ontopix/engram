@@ -95,8 +95,11 @@ func (s *session) accepted(ctx context.Context, initial bool) (gitraw.OID, error
 		return gitraw.OID{}, ErrConflict
 	}
 	status, err := store.Status(ctx)
-	if err != nil || status.Replay != nil || len(status.Staged) != 0 || len(status.Unstaged) != 0 {
+	if err != nil || status.Replay != nil {
 		return gitraw.OID{}, ErrConflict
+	}
+	if len(status.Staged) != 0 || len(status.Unstaged) != 0 {
+		return gitraw.OID{}, errDraft
 	}
 	return *repo.Head, nil
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/ontopix/engram/internal/cli"
 	"github.com/ontopix/engram/internal/encrypted/controller"
@@ -22,6 +23,14 @@ func registerEncrypted(app *cli.App, registry string) {
 			req := controller.Request{Action: string(inv.Command.Name), Store: inv.Globals.Store, Registry: registry, Continue: inv.Options.Has("continue"), Abort: inv.Options.Has("abort"),
 				Home: arg("home"), Path: arg("path"), In: arg("in"), Out: arg("out"), Remote: arg("remote"), Ref: arg("ref"),
 				Pin: arg("pin"), RootKey: arg("root-key"), To: arg("to"), Revision: arg("revision"), Name: arg("name"), Email: arg("email"), NewEmpty: inv.Options.Has("new-empty")}
+			req.Queue, req.Drain = inv.Options.Has("queue"), inv.Options.Has("drain")
+			if value, ok := inv.Options.One("watch"); ok {
+				duration, err := time.ParseDuration(value)
+				if err != nil || duration <= 0 {
+					return commandError(cli.ErrorUsage, "invalid observation window")
+				}
+				req.Watch = duration
+			}
 			var master []byte
 			if inv.Command.Name != cli.CommandEncryptedKeys {
 				if app.Stdin == nil {
@@ -61,6 +70,18 @@ func registerEncrypted(app *cli.App, registry string) {
 				}
 				if r.Keys != nil {
 					lines = append(lines, (*r.Keys)...)
+				}
+				if q := r.Queue; q != nil {
+					lines = append(lines, "queue "+q.State)
+					if q.Commits != nil {
+						lines = append(lines, fmt.Sprintf("commits %d", *q.Commits))
+					}
+					if q.Reason != "" {
+						lines = append(lines, "reason "+q.Reason)
+					}
+				}
+				if r.Batches != nil {
+					lines = append(lines, fmt.Sprintf("batches %d", *r.Batches))
 				}
 				if r.Recovery {
 					lines = append(lines, "recovery required")

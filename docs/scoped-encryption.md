@@ -255,11 +255,44 @@ All passes require the same clean local head and fresh remote evidence.
   changes, retained replay and incomplete installation require separate
   attention.
 
-For agents with bursts of independent notes, use one writer per checkout.
-Accept each change locally and let a single worker per checkout run
-`encrypted sync` for several accepted commits together. Keep each change's
-source identifier until you can verify its presence. A busy worker, an
-offline local commit and a confirmed publication are different outcomes.
+## Publishing accepted changes in batches
+
+Use one writer per checkout and keep ordinary background synchronization
+disabled. Each accepted local commit stays in Git, including when a worker
+stops or the remote is offline. Keep the identity home with its sealed
+checkpoint. For a service that can wake after a commit, check and drain
+the accepted suffix in one explicitly authorized invocation.
+
+```sh
+engram encrypted status --home "$home_a" --queue <"$unlock_a"
+engram encrypted sync --home "$home_a" --drain <"$unlock_a"
+```
+
+If three commits accumulated while the first request was being handled,
+the next pass can publish all three in one conditional update. A second
+drain against the same empty checkout leaves the remote alone. To watch
+for more work temporarily, use a foreground worker with a bounded window.
+
+```sh
+engram encrypted sync --home "$home_a" --watch 2m <"$unlock_a"
+```
+
+The foreground worker admits batches for up to five minutes. It closes the
+home and releases checkout locks between scans. Ref metadata can wake it
+early. Every dispatch still needs a fresh authenticated inspection. The
+worker may finish an admitted batch after its window and reports any
+remaining work. It never schedules a future invocation. Use the normal
+encrypted pull or sync to learn about other writers when you have no
+local changes.
+
+A key change at any depth, even if later undone, needs manual review.
+A different authenticated home image, a replay or an unresolved transfer
+stops the worker. If a local edit races an operation, preserve the
+checkout and inspect the queue again. A request still waiting to be
+written belongs to the calling agent until it creates a local commit.
+Keep source identifiers and a durable request inbox if that gap matters.
+Only accepted commits are durable in this queue. A lost checkout can
+still lose unpublished work. Keep a separate offline backup.
 
 Use an independently pinned [batch helper](../tools/ed25519check/README.md)
 to group point checks within each command.

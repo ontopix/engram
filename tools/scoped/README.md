@@ -107,7 +107,15 @@ python3 -I -B tools/scoped/load.py "$OLD" --github OWNER/NEW-REPO --agents 10 --
   independent. Add `--shared` to also append to one shared note, provoking
   content conflicts. For a quick two-writer test, add
   `--agents 2 --rate 60 --duration 2s --burst 2 --shared`.
-- Busy agents skip their slot. A failed operation blocks that agent's
+- With `--queue`, each writer stores requests in the simulator until it is
+  free. It accepts all requests due at the start of its next turn as
+  individual commits and calls `encrypted sync --drain` once for that
+  batch. The CLI's queue begins at local acceptance. The simulator's
+  in-memory arrival schedule is separate. A failed worker stops and
+  leaves subsequent requests blocked. `since_arrival_seconds` includes
+  the time waiting for the writer. `accepted` and `batches` count local
+  acceptances and started batches. A batch can finish after the window.
+- By default busy agents skip their slot. A failed operation blocks that agent's
   later slots. On sync conflict the harness checks status, reconciles
   pending publication and counts a confirmed result. It retries the same
   commit only when bound without pending work or after confirmed exclusion.
@@ -118,6 +126,15 @@ python3 -I -B tools/scoped/load.py "$OLD" --github OWNER/NEW-REPO --agents 10 --
   separate identity, `check --history`, `git fsck`, marker bytes and history.
   All keys and checkouts are disposable and removed on exit. Never use
   this harness for a live store.
+
+Exercise the queue with a disconnected destination, restart, concurrent
+drains, a pending draft, a temporary key change and an independent audit
+using the offline rehearsal. It needs the same pinned providers.
+
+```sh
+python3 -I -B tools/scoped/queue_rehearsal.py "$NEW"
+python3 -I -B tools/scoped/load.py "$NEW" --agents 2 --rate 10 --duration 2m --burst 2 --queue
+```
 
 Each run prints the report directory. Use a new directory with `--out` or
 let the script choose a temporary one. The `events.jsonl` file records each

@@ -2,6 +2,16 @@
 
 ## Unreleased — 2026-12-15
 
+- The experimental encrypted CLI adds a local queue inspection with
+  `encrypted status --queue`, one-shot `encrypted sync --drain` and a
+  bounded foreground `encrypted sync --watch DURATION`. Data workers
+  batch accepted commits and stop for declaration changes or recovery.
+- Scoped GitHub updates share an invocation-private SSH connection,
+  compare the actual advertised parent before handoff and reconcile
+  eligible concurrent updates. Scoped checkouts can reuse verified Git
+  packs restored from local backups. Larger transport histories can be
+  read in pages.
+
 - Scoped encryption now reuses a sealed verification checkpoint, checks
   history with bounded snapshot memory and sends incremental directory
   changes. Earlier full snapshots remain readable. Upgrade all readers

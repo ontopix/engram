@@ -292,6 +292,15 @@ func validateInvocation(invocation *Invocation) *ProtocolError {
 }
 
 func validateEncrypted(invocation *Invocation) *ProtocolError {
+	if v, ok := invocation.Options.One("watch"); ok {
+		if invocation.Options.Has("drain") {
+			return usageError("--drain and --watch are mutually exclusive")
+		}
+		window, err := ParseDurationOption("--watch", v, 5*time.Minute)
+		if err != nil || window < time.Second {
+			return usageError("--watch requires a duration between 1s and 5m")
+		}
+	}
 	if invocation.Options.Has("continue") && invocation.Options.Has("abort") {
 		return usageError("--continue and --abort are mutually exclusive")
 	}

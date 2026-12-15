@@ -385,6 +385,11 @@ func (s *session) full(ctx context.Context, h history, rs rings, at int) (*bundl
 		if err != nil {
 			return nil, nil, err
 		}
+		// A queued writer must never silently select a different audience.
+		// Inspect even transient changes inside a multi-commit publication.
+		if s.batch != nil && p.Number > s.batch.after && !current.UnchangedKeys(ctx, s.batch.keys) {
+			return nil, nil, ErrConflict
+		}
 		if err = s.validateIncrement(ctx, h, rs, view, previous, i); err != nil {
 			return nil, nil, err
 		}

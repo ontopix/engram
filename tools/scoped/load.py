@@ -150,11 +150,15 @@ class Trial:
         return dict(version=version["cli_version"], build=version["build"], git=version["git"]["version"],
                     sha256=hashlib.sha256(self.args.binary.read_bytes()).hexdigest())
 
-    def sync(self, i, calls):
+    def sync(self, i, calls, *, drain=False):
         for attempt in range(self.args.retries + 1):
             try:
-                result = self.enc(i, "sync", calls=calls)
-                require(result["state"] in ("published", "up-to-date"), "unexpected-sync")
+                result = self.enc(i, "sync", *(["--drain"] if drain else []), calls=calls)
+                if drain:
+                    require(result["state"] == "drained" and result["batches"] == 1 and
+                            result["queue"] == {"state": "empty", "commits": 0}, "unexpected-drain")
+                else:
+                    require(result["state"] in ("published", "up-to-date"), "unexpected-sync")
                 return "ack"
             except RuntimeError as err:
                 if str(err) != "sync/conflict":
@@ -167,20 +171,24 @@ class Trial:
             if state not in ("bound", "superseded") or attempt == self.args.retries:
                 return "conflict/" + state
 
-    def change(self, row, start):
+    def accept(self, row):
         i, marker, calls = row["agent"], row["marker"], row["calls"]
         a = self.stores[i]
+        with (a / (marker + ".md")).open("x") as f:
+            f.write(note(marker))
+        if self.args.shared:
+            with (a / "shared.md").open("a") as f:
+                f.write(marker + "\n")
+        self.cli(i, "add", "-s", a, "add", "--all", calls=calls)
+        self.cli(i, "commit", "-s", a, "commit", "--no-sync", "-m", marker, calls=calls)
+
+    def change(self, row, start):
         row["start"] = round(time.monotonic() - start, 4)
         if row["start"] >= self.args.duration:
             return "late"
         try:
-            (a / (marker + ".md")).write_text(note(marker))
-            if self.args.shared:
-                with (a / "shared.md").open("a") as f:
-                    f.write(marker + "\n")
-            self.cli(i, "add", "-s", a, "add", "--all", calls=calls)
-            self.cli(i, "commit", "-s", a, "commit", "--no-sync", "-m", marker, calls=calls)
-            return self.sync(i, calls)
+            self.accept(row)
+            return self.sync(row["agent"], row["calls"])
         except RuntimeError as err:
             return str(err)
         finally:
@@ -220,14 +228,70 @@ def reconcile(rows, files, history, bad):
 
 
 def schedule(args):
-    # Batch consecutive arrivals at the first one's timestamp. Never queue a busy agent.
+    # Batch consecutive arrivals at the first one's timestamp.
     for n in range(math.ceil(args.rate * args.duration / 60)):
         yield dict(marker=f"write-{n:06d}", agent=n % args.agents,
                    due=(n - n % args.burst) * 60 / args.rate, calls=[])
 
 
+def queued_writer(trial, arrivals, start):
+    """One local writer commits every request already due when it becomes free."""
+    index = 0
+    while index < len(arrivals):
+        time.sleep(max(0, start + arrivals[index]["due"] - time.monotonic()))
+        stop = index + 1
+        now = time.monotonic() - start
+        while stop < len(arrivals) and arrivals[stop]["due"] <= now:
+            stop += 1
+        batch = arrivals[index:stop]
+        try:
+            for row in batch:
+                row["start"] = round(time.monotonic() - start, 4)
+                row["batch"] = batch[0]["marker"]
+                trial.accept(row)
+                row["accepted"] = round(time.monotonic() - start, 4)
+            last = batch[-1]
+            outcome = trial.sync(last["agent"], last["calls"], drain=True)
+        except RuntimeError as err:
+            outcome = str(err)
+        end = round(time.monotonic() - start, 4)
+        for row in batch:
+            if "start" in row:
+                row.update(end=end, outcome=outcome)
+            else:
+                row["outcome"] = "blocked"
+        if outcome != "ack":
+            for row in arrivals[stop:]:
+                row["outcome"] = "blocked"
+            break
+        index = stop
+
+
+def exercise_queued(trial, output):
+    # The simulator owns the arrival schedule. The CLI owns the persistent
+    # queue of accepted commits. Never re-create a note on a sync retry.
+    args = trial.args
+    rows = list(schedule(args))
+    by_writer = [[] for _ in range(args.agents)]
+    for row in rows:
+        by_writer[row["agent"]].append(row)
+    start = time.monotonic()
+    with ThreadPoolExecutor(max_workers=args.agents) as pool:
+        jobs = [pool.submit(queued_writer, trial, work, start) for work in by_writer if work]
+        time.sleep(max(0, start + args.duration - time.monotonic()))
+        for job in jobs:
+            job.result()
+    drain = round(time.monotonic() - start - args.duration, 4)
+    for row in rows:
+        output.write(json.dumps(row) + "\n")
+    output.flush()
+    return rows, drain
+
+
 def exercise(trial, output):
     args = trial.args
+    if getattr(args, "queue", False):
+        return exercise_queued(trial, output)
     start = time.monotonic()
     rows, jobs, stopped = [], {}, set()
 
@@ -277,13 +341,19 @@ def summarize(rows, duration, drain):
     calls = [c for r in rows for c in r["calls"]]
     syncs = [c for c in calls if c["op"] == "sync"]
     started = sum("end" in r for r in rows)
-    # A burst is an arrival pattern. Actual execution can overlap across bursts.
-    bounds = [(r[k], step) for r in rows if "end" in r for k, step in (("start", 1), ("end", -1))]
+    # Count a writer only once while its accepted batch awaits confirmation.
+    first = [r for r in rows if "end" in r and ("batch" not in r or r["batch"] == r["marker"])]
+    bounds = [(r[k], step) for r in first for k, step in (("start", 1), ("end", -1))]
     peak = active = 0
     for _, step in sorted(bounds):
         active += step
         peak = max(active, peak)
-    return dict(offered=len(rows), started=started, peak_active=peak, ack=len(done), ack_in_window=window,
+    extra = {}
+    if any("batch" in r for r in rows):
+        extra["batches"] = len({r["batch"] for r in rows if "batch" in r})
+        extra["accepted"] = sum("accepted" in r for r in rows)
+        extra["since_arrival_seconds"] = latency(r["end"] - r["due"] for r in done)
+    return dict(**extra, offered=len(rows), started=started, peak_active=peak, ack=len(done), ack_in_window=window,
                 ack_per_min=round(window * 60 / duration, 3),
                 drained_per_min=round(len(done) * 60 / (duration + drain), 3),
                 outcomes=Counter(r["outcome"] for r in rows),
@@ -323,6 +393,7 @@ def main():
     parser.add_argument("--duration", type=duration, default=120, help="load window, e.g. 120s or 5m (default 2m)")
     parser.add_argument("--burst", type=int, help="changes scheduled together (default 2, capped by agents)")
     parser.add_argument("--shared", action="store_true", help="also append to a single file")
+    parser.add_argument("--queue", action="store_true", help="queue arrivals per writer and drain accepted batches")
     parser.add_argument("--retries", type=int, default=1, help="additional attempts after conflict (default 1)")
     parser.add_argument("--github", metavar="OWNER/NEW-REPO", help="create a private GitHub repo and leave it in place")
     parser.add_argument("--out", type=Path, help="new report directory")
@@ -335,6 +406,8 @@ def main():
     args.binary = args.binary.resolve(strict=True)
     workload = dict(fixture="note@v1", agents=args.agents, rate=args.rate, duration=args.duration, burst=args.burst,
                     shared=args.shared, retries=args.retries, transport="github" if args.github else "local")
+    if args.queue:
+        workload["queue"] = True
     old = json.loads(args.compare.read_text()) if args.compare else None
     if old is not None:
         require(old.get("workload") == workload, "different workload or transport")

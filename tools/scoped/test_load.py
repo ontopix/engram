@@ -40,6 +40,39 @@ class TrialTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             load.compare({"workload": "other"}, {"workload": "local"})
 
+    def test_waiting_arrivals_coalesce_without_double_counting_the_writer(self):
+        rows = [dict(marker=str(i), agent=0, due=i, calls=[]) for i in range(4)]
+        trial = Mock()
+        trial.sync.return_value = "ack"
+        with patch("load.time.monotonic", return_value=10):
+            load.queued_writer(trial, rows, 0)
+        self.assertEqual(trial.accept.call_count, 4)
+        trial.sync.assert_called_once_with(0, rows[-1]["calls"], drain=True)
+        for i, row in enumerate(rows):
+            row["start"], row["end"] = i + 1, 11
+        m = load.summarize(rows, 10, 1)
+        self.assertEqual((m["accepted"], m["ack"], m["batches"], m["peak_active"]), (4, 4, 1, 1))
+        self.assertEqual(m["since_arrival_seconds"]["max"], 11)
+
+    def test_failed_acceptance_preserves_prior_work_and_blocks_the_rest(self):
+        trial = Mock()
+        trial.accept.side_effect = [None, RuntimeError("commit/conflict")]
+        rows = [dict(marker=str(i), agent=0, due=i, calls=[]) for i in range(4)]
+        with patch("load.time.monotonic", return_value=10):
+            load.queued_writer(trial, rows, 0)
+        self.assertEqual([r["outcome"] for r in rows], ["commit/conflict"] * 2 + ["blocked"] * 2)
+        self.assertEqual(sum("accepted" in r for r in rows), 1)
+        trial.sync.assert_not_called()
+
+    def test_drain_requires_a_confirmed_batch(self):
+        for result in [{"state": "idle"}, {"state": "drained", "batches": 0},
+                       {"state": "drained", "batches": 1, "queue": {"state": "blocked"}}]:
+            trial = Mock()
+            trial.args.retries = 1
+            trial.enc.return_value = result
+            with self.assertRaises(RuntimeError):
+                load.Trial.sync(trial, 1, [], drain=True)
+
     def test_settle_before_retry_and_stop_on_replay_or_uncertainty(self):
         for states, expected, operations in [
                 (["pending", "confirmed"], "ack", "sync status recover"),

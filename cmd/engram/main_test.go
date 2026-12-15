@@ -284,7 +284,10 @@ func TestExecutableRealCommandSurface(t *testing.T) {
 		{"export", []string{"--remote", encryptedRemote, "--ref", "refs/heads/main", "--pin", pin, "--to", "target"}},
 		{"pull", nil},
 		{"sync", nil},
+		{"sync", []string{"--drain"}},
+		{"sync", []string{"--watch", "2m"}},
 		{"status", nil},
+		{"status", []string{"--queue"}},
 		{"recover", nil},
 	} {
 		command := "encrypted." + test.action
@@ -292,6 +295,8 @@ func TestExecutableRealCommandSurface(t *testing.T) {
 		name := command + "/empty-stdin"
 		if test.action == "push" && len(test.options) != 0 {
 			name += "-new-empty"
+		} else if (test.action == "sync" || test.action == "status") && len(test.options) > 0 {
+			name += strings.TrimPrefix(test.options[0], "-")
 		}
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()

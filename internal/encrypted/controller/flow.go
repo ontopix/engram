@@ -73,6 +73,9 @@ func (s *session) run(ctx context.Context) (Result, error) {
 		if err != nil {
 			return Result{}, err
 		}
+		if s.batch != nil && retry == 0 && s.batch.tip != before {
+			return Result{}, ErrConflict
+		}
 		if expected.Valid() && expected != before {
 			return Result{}, ErrConflict
 		}
@@ -319,6 +322,9 @@ func (s *session) publish(ctx context.Context, h history, received *bundle.Verif
 	view, err := materialize(ctx, v)
 	if err != nil {
 		return Result{}, err
+	}
+	if s.batch != nil && !v.UnchangedKeys(ctx, s.batch.keys) {
+		return Result{}, ErrConflict
 	}
 	// A key change requires its own reviewed base. Never carry it over
 	// to a competing parent's tree or reconcile it automatically.
