@@ -32,9 +32,14 @@ func membershipCannotOpen(t *testing.T, r *Reader, kind ageprovider.FileKind, n 
 // The moved E4 source is used only as a byte oracle after Receive completes.
 func (l *membershipLab) membershipAcquire(t *testing.T, receipt string) membershipClient {
 	t.Helper()
-	ctx, head := t.Context(), l.state.Floor
 	oracle := filepath.Join(private(t), "oracle")
 	must(t, os.Rename(l.f.origin, oracle))
+	return l.membershipCheckHistory(t, receipt, oracle)
+}
+
+func (l *membershipLab) membershipCheckHistory(t *testing.T, receipt, oracle string) membershipClient {
+	t.Helper()
+	ctx, head := t.Context(), l.state.Floor
 	reader := membershipInvite(t, l.f.cfg, l.applicant, head, receipt, l.f.expires-60)
 	_, got, err := reader.membershipRead(ctx, head)
 	must(t, err)

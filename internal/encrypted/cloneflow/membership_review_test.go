@@ -30,6 +30,8 @@ type membershipLab struct {
 	applicant        Material
 	writer           ed25519.PublicKey
 	pausedWriter     ed25519.PrivateKey
+	applicantWriter  ed25519.PrivateKey
+	pausedApplicant  ed25519.PrivateKey
 	j                adminjournal.Journal
 	state            adminjournal.State
 	line             []outergit.Entry
@@ -88,22 +90,58 @@ func membershipRecipients(p adminjournal.Policy) []string {
 
 func (l *membershipLab) membershipPause(t *testing.T, add bool) {
 	t.Helper()
+	l.membershipPauseFor(t, membershipAction(add), "")
+}
+
+func membershipAction(add bool) string {
+	if add {
+		return "admit"
+	}
+	return "remove"
+}
+
+// Each enabled signer must match a different entry in the protected
+// directory. No dispatcher or private data preparation survives the fence.
+func (l *membershipLab) membershipFenced(s adminjournal.State) bool {
+	if l.f.writer != nil || l.applicantWriter != nil || len(l.pausedWriter) != ed25519.PrivateKeySize || !l.writer.Equal(l.pausedWriter.Public()) {
+		return false
+	}
+	expected := map[string]string{l.f.author.Grant.Recipient: hash(l.writer)}
+	if l.pausedApplicant != nil {
+		if len(l.pausedApplicant) != ed25519.PrivateKeySize || l.applicant.Grant.Access != "writer" {
+			return false
+		}
+		expected[l.applicant.Grant.Recipient] = hash(l.pausedApplicant.Public().(ed25519.PublicKey))
+	}
+	for _, m := range s.Active.Members {
+		if expected[m.Recipient] != m.Writer {
+			return false
+		}
+		delete(expected, m.Recipient)
+	}
+	return len(expected) == 0
+}
+
+func (l *membershipLab) membershipPauseFor(t *testing.T, action, nextWriter string) {
+	t.Helper()
 	ctx, s, r := t.Context(), l.state, l.f.publisher
 	if s.Frozen() || len(l.transfers) != 2*len(s.Changes) {
 		t.Fatal("unsettled previous operation")
 	}
-	stop := adminjournal.Freeze{ID: nonce(), Parent: s.Floor, Scope: membershipDigest("freeze", s.Floor, s.Audit, add, l.applicant.Grant)}
+	stop := adminjournal.Freeze{ID: nonce(), Parent: s.Floor, Scope: membershipDigest("freeze", s.Floor, s.Audit, action, l.applicant.Grant, nextWriter)}
 	s, err := l.j.Freeze(ctx, s.Generation, stop, membershipVerify(r, s, s.Floor, stop))
 	must(t, err)
 	if !s.Frozen() {
 		t.Fatal("writer shutdown started without a freeze")
 	}
-	// This lab has precisely one writer and no background dispatcher. Withhold
-	// its signing handle until a verified Resume, including on any failure.
-	if l.pausedWriter != nil || len(l.f.writer) != ed25519.PrivateKeySize || !l.writer.Equal(l.f.writer.Public()) {
-		t.Fatal("unexpected writer at shutdown")
+	if l.pausedWriter != nil || l.pausedApplicant != nil {
+		t.Fatal("unfinished writer shutdown")
 	}
 	l.pausedWriter, l.f.writer = l.f.writer, nil
+	l.pausedApplicant, l.applicantWriter = l.applicantWriter, nil
+	if !l.membershipFenced(s) {
+		t.Fatal("incomplete writer shutdown")
+	}
 	_, current, err := l.author.membershipRead(ctx, s.Floor)
 	must(t, err)
 	if current.Digest != s.Audit || current.Data.OperationID() != l.genesis.creation.Operation {
@@ -115,7 +153,7 @@ func (l *membershipLab) membershipPause(t *testing.T, add bool) {
 		}
 	}
 	pause := adminjournal.Pause{Freeze: stop.ID, Head: s.Floor, Audit: current.Digest,
-		Writers:   membershipDigest("signer disabled", l.f.author.Grant, hash(l.writer)),
+		Writers:   membershipDigest("signers disabled", s.Active.Members),
 		Transfers: membershipDigest("settled", l.genesis.release, l.genesis.receipt, l.transfers),
 		Fence:     membershipDigest("exclusive binding", stop, l.j.Branch)}
 	l.state, err = l.j.Pause(ctx, s.Generation, pause, membershipVerify(r, s, s.Floor, pause))
@@ -170,25 +208,47 @@ func (l *membershipLab) membershipHistory(t *testing.T, codec access.Codec, keys
 			if p.Epoch > int64(len(*keys)) {
 				*keys = append(*keys, bytes.Clone(key))
 			}
-			if p.ID == last.ID {
-				active, err = codec.ParseDirectory(ctx, p.Scope, body)
+			d, err := codec.ParseDirectory(ctx, p.Scope, body)
+			if err != nil {
+				return body, err
 			}
-			return body, err
+			expected, id := s.Initial, l.genesis.release.Result.Policy
+			if p.Revision > 1 {
+				if p.Revision-2 >= int64(len(s.Changes)) {
+					return body, ErrTrust
+				}
+				change := s.Changes[p.Revision-2]
+				if change.ConfirmedAt == 0 {
+					return body, ErrTrust
+				}
+				expected, id = change.Approval.Proposed, change.Confirmation.Head.Policy
+			}
+			if p.ID != id || !reflect.DeepEqual(membershipPolicy(t, d, expected.Epochs), expected) {
+				return body, ErrTrust
+			}
+			if p.ID == last.ID {
+				active = d
+			}
+			return body, nil
 		})
 	must(t, err)
-	roster := map[string][]wire.Writer{}
-	for id, writers := range h.WritersByPolicy() {
-		if len(writers) != 1 || writers[0].Member != l.f.author.Grant.Recipient || !bytes.Equal(writers[0].Key, l.writer) {
-			t.Fatal("unexpected writer history")
-		}
-		roster[id] = []wire.Writer{{Member: writers[0].Member, Key: writers[0].Key}}
-	}
-	signed, err := admin.VerifyWriters(ctx, roster)
+	signed, err := admin.VerifyWriters(ctx, membershipWriters(h))
 	must(t, err)
 	if signed.Head().ID != s.Floor.Record || signed.Head().Frozen || !reflect.DeepEqual(membershipPolicy(t, active, s.Active.Epochs), s.Active) {
 		t.Fatal("active directory differs from the protected policy")
 	}
 	return h, active
+}
+
+func membershipWriters(h *access.History) map[string][]wire.Writer {
+	all := make(map[string][]wire.Writer)
+	for id, keys := range h.WritersByPolicy() {
+		all[id] = make([]wire.Writer, len(keys))
+		for i, k := range keys {
+			all[id][i] = wire.Writer{Member: k.Member, Key: k.Key}
+		}
+	}
+	return all
 }
 
 func membershipPolicy(t *testing.T, d access.Directory, epochs []string) adminjournal.Policy {
@@ -212,6 +272,11 @@ func membershipPolicy(t *testing.T, d access.Directory, epochs []string) adminjo
 
 func (l *membershipLab) membershipApprove(t *testing.T, codec access.Codec, h *access.History, d access.Directory, applicant access.Member, add bool) (*access.Approval, []adminjournal.Proof) {
 	t.Helper()
+	return l.membershipApproveKey(t, codec, h, d, applicant, add, nil)
+}
+
+func (l *membershipLab) membershipApproveKey(t *testing.T, codec access.Codec, h *access.History, d access.Directory, applicant access.Member, proofRequired bool, signing ed25519.PrivateKey) (*access.Approval, []adminjournal.Proof) {
+	t.Helper()
 	ctx, r, base := t.Context(), l.f.publisher, l.state.Floor
 	parent := access.Parent{PolicyID: base.Policy, RecordID: base.Record, CommitID: base.Commit}
 	review := access.Review{Parent: parent, Proposed: d, FullHistoryApproved: true}
@@ -222,10 +287,11 @@ func (l *membershipLab) membershipApprove(t *testing.T, codec access.Codec, h *a
 		}
 	}()
 	var proofs []adminjournal.Proof
-	if add {
+	if proofRequired {
 		e := access.Enrollment{Request: access.Request{Channel: base.Channel, Member: applicant}, PolicyID: base.Policy}
-		until := l.f.expires - 120
-		sealed, err := codec.Issue(ctx, e, time.Now().Unix(), until, store, func(ctx context.Context, to string, b []byte) ([]byte, error) {
+		at := time.Now().Unix()
+		until := min(l.f.expires-120, at+600)
+		sealed, err := codec.Issue(ctx, e, at, until, store, func(ctx context.Context, to string, b []byte) ([]byte, error) {
 			if to != applicant.Recipient || hash([]byte(to)) != l.applicant.Grant.Recipient {
 				return nil, ErrTrust
 			}
@@ -234,13 +300,28 @@ func (l *membershipLab) membershipApprove(t *testing.T, codec access.Codec, h *a
 		must(t, err)
 		raw, err := r.age.Decrypt(ctx, ageprovider.SingleControl, 1, l.applicant.Identity, source(sealed))
 		must(t, err)
-		response, err := codec.Respond(ctx, e, raw, time.Now().Unix(), nil)
+		var sign access.SignProof
+		var fingerprint string
+		if signing != nil {
+			pub := signing.Public().(ed25519.PublicKey)
+			fingerprint = hash(pub)
+			want := []byte("engram-proof/v1-draft.2 " + hash(raw) + "\n")
+			signed := false
+			sign = func(ctx context.Context, key string, body []byte) ([]byte, error) {
+				if ctx.Err() != nil || signed || key != hex.EncodeToString(pub) || !bytes.Equal(body, want) || time.Now().Unix() >= until {
+					return nil, ErrTrust
+				}
+				signed = true
+				return ed25519.Sign(signing, body), nil
+			}
+		}
+		response, err := codec.Respond(ctx, e, raw, time.Now().Unix(), sign)
 		clear(raw)
 		must(t, err)
 		defer clear(response)
 		review.Evidence = []access.Evidence{{Request: e.Request, OperatorVerified: true, Response: response}}
 		for id := range store.seen {
-			proofs = append(proofs, adminjournal.Proof{Recipient: l.applicant.Grant.Recipient, Nonce: hex.EncodeToString(id[:]), Receipt: hash(response), Expires: until})
+			proofs = append(proofs, adminjournal.Proof{Recipient: l.applicant.Grant.Recipient, Writer: fingerprint, Nonce: hex.EncodeToString(id[:]), Receipt: hash(response), Expires: until})
 		}
 		if len(proofs) != 1 || slices.Contains(l.state.Spent, proofs[0].Nonce) {
 			t.Fatal("missing or reused enrollment nonce")
@@ -249,7 +330,7 @@ func (l *membershipLab) membershipApprove(t *testing.T, codec access.Codec, h *a
 	must(t, r.CheckHead(ctx, base))
 	approved, err := h.Approve(ctx, parent, review, time.Now().Unix(), store)
 	must(t, err)
-	if add {
+	if proofRequired {
 		if again, err := h.Approve(ctx, parent, review, time.Now().Unix(), store); !errors.Is(err, access.ErrProof) || again != nil || len(store.pending) != 0 {
 			t.Fatal("enrollment proof was not consumed exactly once")
 		}
@@ -259,7 +340,19 @@ func (l *membershipLab) membershipApprove(t *testing.T, codec access.Codec, h *a
 
 func (l *membershipLab) membershipReview(t *testing.T, add bool) *membershipChange {
 	t.Helper()
-	l.membershipPause(t, add)
+	return l.membershipReviewFor(t, membershipAction(add), nil)
+}
+
+func (l *membershipLab) membershipReviewFor(t *testing.T, action string, signing ed25519.PrivateKey) *membershipChange {
+	t.Helper()
+	var public string
+	if signing != nil {
+		public = hex.EncodeToString(signing.Public().(ed25519.PublicKey))
+	}
+	if (action == "promote" || action == "replace") != (signing != nil) {
+		t.Fatal("wrong signing material for membership decision")
+	}
+	l.membershipPauseFor(t, action, public)
 	ctx, r, s := t.Context(), l.f.publisher, l.state
 	codec, err := r.profile.Codec(r.age)
 	must(t, err)
@@ -276,17 +369,37 @@ func (l *membershipLab) membershipReview(t *testing.T, add bool) *membershipChan
 	rec, err := r.age.Recipient(ctx, l.applicant.Identity)
 	must(t, err)
 	applicant := access.Member{Recipient: rec, Role: access.Reader}
+	idx := slices.IndexFunc(d.Members, func(m access.Member) bool { return m.Recipient == rec })
 	epochs := slices.Clone(s.Active.Epochs)
 	var removed []string
-	if add {
+	switch action {
+	case "admit":
+		if idx >= 0 {
+			t.Fatal("reader already present")
+		}
 		d.Members = append(d.Members, applicant)
-	} else {
-		idx := slices.Index(d.Members, applicant)
-		if idx < 0 {
+	case "promote", "replace", "demote":
+		if idx < 0 || (action == "promote") != (d.Members[idx].Role == access.Reader) || public != "" && d.Members[idx].WriterKey == public {
+			t.Fatal("wrong previous writer grant")
+		}
+		if signing != nil {
+			applicant.Role, applicant.WriterKey = access.Writer, public
+		}
+		d.Members[idx] = applicant
+	case "remove":
+		if idx < 0 || d.Members[idx] != applicant {
 			t.Fatal("reader absent before removal")
 		}
 		d.Members = slices.Delete(d.Members, idx, idx+1)
 		removed = []string{l.applicant.Grant.Recipient}
+	case "rotate":
+		if idx >= 0 {
+			t.Fatal("expected an absent applicant during rotation")
+		}
+	default:
+		t.Fatal("unknown membership action")
+	}
+	if action == "remove" || action == "rotate" {
 		fresh, to, err := r.age.Generate(ctx)
 		must(t, err)
 		keys = append(keys, fresh)
@@ -294,7 +407,7 @@ func (l *membershipLab) membershipReview(t *testing.T, add bool) *membershipChan
 		d.Recipient = to
 		epochs = append(epochs, hash([]byte(to)))
 	}
-	approved, proofs := l.membershipApprove(t, codec, h, d, applicant, add)
+	approved, proofs := l.membershipApproveKey(t, codec, h, d, applicant, action == "admit" || signing != nil, signing)
 	proposed := membershipPolicy(t, d, epochs)
 	directory, err := codec.EncodeDirectory(ctx, d)
 	must(t, err)
@@ -304,11 +417,19 @@ func (l *membershipLab) membershipReview(t *testing.T, add bool) *membershipChan
 	must(t, err)
 	defer ring.Destroy()
 	stop := s.Stops[len(s.Stops)-1]
-	deadline := l.f.expires - 90
+	deadline := min(l.f.expires-90, s.TimeFloor+540)
 	review := policychange.Review{Parent: s.Floor, Directory: dirHash, Epochs: epochs,
 		Mandate: policychange.Mandate{Attempt: nonce(), Expires: l.f.expires - 60}}
 	review.Scope = membershipDigest("authorize", stop, review.Attempt, s.Floor, s.Audit, proposed, dirHash, proofs, deadline, review.Expires)
-	c := &membershipChange{membershipLab: l, review: review, deadline: deadline, proposed: proposed, proofs: proofs}
+	c := &membershipChange{membershipLab: l, review: review, deadline: deadline, proposed: proposed, proofs: proofs,
+		writers: membershipWriters(h), nextSigner: signing}
+	for _, member := range d.Members {
+		if member.Role == access.Writer {
+			key, err := hex.DecodeString(member.WriterKey)
+			must(t, err)
+			c.nextWriters = append(c.nextWriters, wire.Writer{Member: hash([]byte(member.Recipient)), Key: key})
+		}
+	}
 	budget := limits()
 	for _, e := range l.line {
 		budget.Records--

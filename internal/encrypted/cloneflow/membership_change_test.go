@@ -24,6 +24,9 @@ type membershipChange struct {
 	review                   policychange.Review
 	deadline                 int64
 	proposed                 adminjournal.Policy
+	writers                  map[string][]wire.Writer
+	nextWriters              []wire.Writer
+	nextSigner               ed25519.PrivateKey
 	proofs                   []adminjournal.Proof
 	signedA, target, signedP string
 	a                        outergit.Envelope
@@ -42,7 +45,7 @@ func (c *membershipChange) membershipAuthority(ctx context.Context, policy bool)
 	stop := s.Stops[len(s.Stops)-1]
 	if c.withdrawn || !s.Frozen() || stop.PausedAt == 0 || stop.ResumedAt != 0 || stop.Pause.Head != m.Parent ||
 		s.Floor != m.Parent || c.j.Binding != m.Parent.Binding || hash(c.f.admin.Public().(ed25519.PublicKey)) != m.Parent.Root ||
-		c.f.writer != nil || len(c.pausedWriter) != ed25519.PrivateKeySize || !c.writer.Equal(c.pausedWriter.Public()) ||
+		!c.membershipFenced(s) || stop.Pause.Writers != membershipDigest("signers disabled", s.Active.Members) ||
 		policy && c.approval.Operation == "" ||
 		m.Scope != membershipDigest("authorize", stop, m.Attempt, s.Floor, s.Audit, c.proposed, m.Directory, c.proofs, c.deadline, m.Expires) {
 		return ErrTrust
@@ -285,6 +288,12 @@ func (c *membershipChange) membershipActivate(t *testing.T, fault string) string
 		t.Fatal("missing protected activation or comparison")
 	}
 	c.f.writer, c.pausedWriter = c.pausedWriter, nil
+	c.applicantWriter, c.pausedApplicant = c.nextSigner, nil
+	c.nextSigner = nil
+	c.applicant.Grant.Access = "reader"
+	if c.applicantWriter != nil {
+		c.applicant.Grant.Access = "writer"
+	}
 	// The signed post-confirmation comparison binds the invitation to this
 	// activation. Ordinary changes never fabricate a custody receipt.
 	return resume.Digest

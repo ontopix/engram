@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"maps"
 	"reflect"
 	"testing"
 	"time"
@@ -73,15 +74,15 @@ func (c *membershipChange) membershipSigned(ctx context.Context, b outergit.Bind
 	if err != nil {
 		return nil, err
 	}
-	roster := map[string][]wire.Writer{}
-	for _, entry := range line {
-		if entry.Kind == outergit.Policy {
-			id, err := wire.RecordID(entry.Record, entry.Signature)
-			if err != nil {
-				return nil, err
-			}
-			roster[id] = []wire.Writer{{Member: c.f.author.Grant.Recipient, Key: c.writer}}
+	// Historical data keeps its authenticated roster. Only the exact new
+	// P can use the writer set from this independently reviewed decision.
+	roster := c.writers
+	if len(line) > len(c.line) && head.Record == head.Policy {
+		if head != c.delivery.Policy || head.Record != c.signedP {
+			return nil, ErrTrust
 		}
+		roster = maps.Clone(roster)
+		roster[head.Record] = c.nextWriters
 	}
 	signed, err := admin.VerifyWriters(ctx, roster)
 	if err != nil {
