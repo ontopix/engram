@@ -2,6 +2,11 @@
 
 ## Unreleased — 2026-12-15
 
+- Scoped encryption can verify and install histories spanning more than
+  65,536 objects and 128 MiB across multiple bundles. Each bundle and
+  snapshot retains its own limits. Large operations use a private disk
+  workspace. Repeated checks within one command can reuse verified Git
+  bytes after comparing the compressed database.
 - New scoped clones and pending-work review copies install locally
   generated packs after verifying the Git closure. Large histories can
   be restored without allocating one physical file per object.

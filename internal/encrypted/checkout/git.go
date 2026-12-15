@@ -34,10 +34,7 @@ func (b *output) Write(p []byte) (int, error) {
 	return b.buf.Write(p)
 }
 
-func run(ctx context.Context, dir string, in []byte, limit int, args ...string) ([]byte, error) {
-	if host.Git == "" {
-		return nil, ErrCapability
-	}
+func isolatedGit(ctx context.Context, dir string, args ...string) *exec.Cmd {
 	global := []string{"--no-pager", "--no-replace-objects", "--no-optional-locks", "--no-lazy-fetch",
 		"-c", "core.hooksPath=" + os.DevNull, "-c", "core.attributesFile=" + os.DevNull, "-c", "core.fsmonitor=false",
 		"-c", "protocol.allow=never", "-c", "maintenance.auto=false", "-c", "gc.auto=0"}
@@ -46,6 +43,14 @@ func run(ctx context.Context, dir string, in []byte, limit int, args ...string) 
 	cmd.Env = []string{"LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull,
 		"GIT_CONFIG_COUNT=0", "GIT_ATTR_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL="}
 	cmd.WaitDelay = time.Second
+	return cmd
+}
+
+func run(ctx context.Context, dir string, in []byte, limit int, args ...string) ([]byte, error) {
+	if host.Git == "" {
+		return nil, ErrCapability
+	}
+	cmd := isolatedGit(ctx, dir, args...)
 	buf := &output{limit: limit}
 	cmd.Stdin, cmd.Stdout = bytes.NewReader(in), buf
 	err := cmd.Run()
@@ -193,38 +198,78 @@ func (p *inventoryPlan) checkConfig(ctx context.Context, dir string) error {
 // Read back every object, reachable or otherwise. Compare complete raw
 // frames, not just names, pack counts or the projected tip.
 func (p *inventoryPlan) compareObjects(ctx context.Context, dir string) error {
-	limit := 128 * len(p.objects)
-	for _, obj := range p.objects {
-		limit += len(obj.Data)
+	if host.Git == "" {
+		return ErrCapability
 	}
-	raw, err := run(ctx, dir, nil, limit, "cat-file", "--batch-all-objects", "--batch")
-	if err != nil {
-		return err
-	}
-	seen := make(map[gitraw.OID]bool)
-	for len(raw) != 0 {
-		if ctx.Err() != nil {
-			return failure(ctx, ErrCanceled)
-		}
-		header, tail, ok := bytes.Cut(raw, []byte{'\n'})
-		if !ok || len(header) > 128 {
-			return ErrInvalid
-		}
-		name, _, _ := strings.Cut(string(header), " ")
-		id, err := gitraw.ParseOID(p.tip.Format(), name)
-		want, found := p.objects[id]
-		n := len(want.Data)
-		if err != nil || !found || seen[id] || string(header) != fmt.Sprintf("%s %s %d", id, want.Type, n) ||
-			len(tail) <= n || tail[n] != '\n' || !bytes.Equal(tail[:n], want.Data) {
-			return ErrInvalid
-		}
-		seen[id] = true
-		raw = tail[n+1:]
-	}
-	if len(seen) != len(p.objects) {
-		return ErrInvalid
+	w := &objectCheck{ctx: ctx, want: p.objects, seen: make(map[gitraw.OID]bool)}
+	cmd := isolatedGit(ctx, dir, "cat-file", "--batch-all-objects", "--batch")
+	cmd.Stdout = w
+	if err := cmd.Run(); err != nil || !w.complete() {
+		return failure(ctx, ErrInvalid)
 	}
 	return nil
+}
+
+// Check the canonical cat-file frames as they arrive. A large restored
+// history must not require another full, contiguous plaintext allocation.
+type objectCheck struct {
+	ctx    context.Context
+	want   map[gitraw.OID]gitraw.Object
+	seen   map[gitraw.OID]bool
+	header []byte
+	body   []byte
+	frame  bool
+}
+
+func (w *objectCheck) complete() bool {
+	return w.ctx.Err() == nil && !w.frame && len(w.header) == 0 && len(w.seen) == len(w.want)
+}
+
+func (w *objectCheck) Write(data []byte) (int, error) {
+	size := len(data)
+	for len(data) != 0 {
+		if w.ctx.Err() != nil {
+			return size - len(data), ErrCanceled
+		}
+		if w.frame {
+			n := min(len(data), len(w.body))
+			if !bytes.Equal(data[:n], w.body[:n]) {
+				return size - len(data), ErrInvalid
+			}
+			data, w.body = data[n:], w.body[n:]
+			if len(data) == 0 {
+				break
+			}
+			if data[0] != '\n' {
+				return size - len(data), ErrInvalid
+			}
+			w.frame = false
+			data = data[1:]
+			continue
+		}
+		line, rest, found := bytes.Cut(data, []byte{'\n'})
+		if len(w.header)+len(line) > 128 {
+			return size - len(data), ErrInvalid
+		}
+		w.header = append(w.header, line...)
+		if !found {
+			break
+		}
+		name, _, _ := strings.Cut(string(w.header), " ")
+		format := gitraw.SHA1
+		if len(name) == gitraw.SHA256.HexWidth() {
+			format = gitraw.SHA256
+		}
+		id, err := gitraw.ParseOID(format, name)
+		obj, ok := w.want[id]
+		if err != nil || !ok || w.seen[id] || string(w.header) != fmt.Sprintf("%s %s %d", id, obj.Type, len(obj.Data)) {
+			return size - len(data), ErrInvalid
+		}
+		w.seen[id] = true
+		w.body, w.frame, w.header = obj.Data, true, w.header[:0]
+		data = rest
+	}
+	return size, nil
 }
 
 func (p *inventoryPlan) audit(ctx context.Context, dir, branch string) error {

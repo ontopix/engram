@@ -240,3 +240,57 @@ func scriptedRepository(t *testing.T, script string) *Repository {
 	tip := mustOID(t, SHA1, 'a')
 	return &Repository{Format: SHA1, Head: &tip, runner: gitRunner{executable: executable}}
 }
+
+func TestOrderedGroups(t *testing.T) {
+	for _, format := range []ObjectFormat{SHA1, SHA256} {
+		t.Run(string(format), func(t *testing.T) {
+			root := makeRepository(t, format)
+			r, err := Discover(t.Context(), root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b := bytes.Repeat([]byte{0, 255, '\n'}, 24000)
+			id, err := ParseOID(format, stringLine(testGitOK(t, root, b, "hash-object", "-w", "--stdin")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			missing := mustOID(t, format, 'a')
+			var ids []OID
+			for range 56 {
+				ids = append(ids, id, missing)
+			}
+			n := 0
+			err = r.WithBatch(t.Context(), func(reader Reader) error {
+				return reader.(*BatchReader).ReadGroup(t.Context(), ids, func(oid OID) int64 { return int64(len(b)) }, func(oid OID, obj Object, miss bool) error {
+					if oid != ids[n] || miss != (oid == missing) || !miss && (obj.OID != id || !bytes.Equal(b, obj.Data)) {
+						t.Fatal("mismatched frame", n)
+					}
+					n++
+					return nil
+				})
+			})
+			if err != nil || n != len(ids) {
+				t.Fatal(n, err)
+			}
+		})
+	}
+}
+
+func TestGroupRefusals(t *testing.T) {
+	a, b := mustOID(t, SHA1, 'a'), mustOID(t, SHA1, 'b')
+	first := a.String() + " blob 1\nX\n"
+	bound := func(OID) int64 { return 1 }
+	for name, wire := range map[string]string{
+		"order": b.String() + " missing\n" + first, "repeated": first + first,
+		"oversized": first + b.String() + " blob 2\nXX\n", "truncated": first + b.String() + " blob 1\nX",
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := BatchReader{format: SHA1, input: &bytes.Buffer{}, output: bufio.NewReader(strings.NewReader(wire))}
+			n := 0
+			err := r.ReadGroup(t.Context(), []OID{a, b}, bound, func(OID, Object, bool) error { n++; return nil })
+			if err == nil || n > 1 || name == "oversized" && !errors.Is(err, ErrObjectLimit) {
+				t.Fatal(n, err)
+			}
+		})
+	}
+}

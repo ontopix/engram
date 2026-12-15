@@ -54,16 +54,20 @@ func readVerified(ctx context.Context, batch *gitraw.BatchReader, id gitraw.OID,
 	if err != nil {
 		return gitraw.Object{}, failure(ctx, ErrHistory)
 	}
+	if !matchesID(id, obj) {
+		return gitraw.Object{}, ErrHistory
+	}
+	return obj, nil
+}
+
+func matchesID(id gitraw.OID, obj gitraw.Object) bool {
 	h := sha256.New()
 	if id.Format() == gitraw.SHA1 {
 		h = sha1.New()
 	}
 	fmt.Fprintf(h, "%s %d\x00", obj.Type, len(obj.Data))
 	h.Write(obj.Data)
-	if hex.EncodeToString(h.Sum(nil)) != id.String() {
-		return gitraw.Object{}, ErrHistory
-	}
-	return obj, nil
+	return hex.EncodeToString(h.Sum(nil)) == id.String()
 }
 
 // Refuse ambient history overlays and borrowed object stores. The inner

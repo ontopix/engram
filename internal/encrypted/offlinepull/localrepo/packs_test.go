@@ -13,7 +13,7 @@ import (
 
 func TestRestoredPacks(t *testing.T) {
 	t.Setenv("PATH", "/usr/bin:/bin")
-	ctx := t.Context()
+	ctx := WithPackChecks(t.Context())
 	for _, format := range []string{"sha1", "sha256"} {
 		t.Run(format, func(t *testing.T) {
 			must := func(err error) {
@@ -58,6 +58,7 @@ func TestRestoredPacks(t *testing.T) {
 					t.Fatal("relaxed provisioning or laboratory profile")
 				}
 			}
+			check(true)
 			check(true)
 			for _, ext := range []string{".idx", ".pack", ".rev"} {
 				name := stem + ext

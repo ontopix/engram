@@ -2,6 +2,8 @@ package bundle
 
 import (
 	"context"
+	"maps"
+	"path/filepath"
 	"slices"
 
 	"github.com/ontopix/engram/internal/checker"
@@ -27,6 +29,23 @@ func CheckedLine(ctx context.Context, source gitraw.Reader, tip gitraw.OID) (*Li
 
 func (line *Line) Tip() gitraw.OID             { return line.ids[len(line.ids)-1] }
 func (line *Line) Contains(id gitraw.OID) bool { return slices.Contains(line.ids, id) }
+
+// ObjectIDs enumerates the exact closure without copying every historical
+// blob into a second heap allocation.
+func (line *Line) ObjectIDs() []gitraw.OID {
+	ids := make([]gitraw.OID, 0, len(line.all))
+	for id := range line.all {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// Object returns an independent copy of a member of this immutable line.
+func (line *Line) Object(id gitraw.OID) gitraw.Object {
+	obj := line.all[id]
+	obj.Data = slices.Clone(obj.Data)
+	return obj
+}
 
 // Objects returns an independent copy for collision checks and import.
 func (line *Line) Objects() map[gitraw.OID]gitraw.Object {
@@ -85,7 +104,7 @@ func (line *Line) Branch(ctx context.Context, repo *gitraw.Repository, tip gitra
 		}
 		id := tip
 		left := l.ExpandedBytes
-		for range l.Commits {
+		for range commitCapacity(ctx, l) {
 			if _, ok := index[id]; ok {
 				common = id
 				return nil
@@ -126,7 +145,7 @@ func (line *Line) Branch(ctx context.Context, repo *gitraw.Repository, tip gitra
 	if err != nil {
 		return nil, err
 	}
-	ids, err := all.line(ctx, tip, gitraw.OID{}, l.Commits)
+	ids, err := all.line(ctx, tip, gitraw.OID{}, commitCapacity(ctx, l))
 	if err != nil {
 		return nil, err
 	}
@@ -138,19 +157,30 @@ func (line *Line) CheckLocal(ctx context.Context, repo *gitraw.Repository) error
 }
 
 func (all objects) checkLocal(ctx context.Context, repo *gitraw.Repository) error {
+	if repo != nil && repo.GitDir == filepath.Join(repo.Root, ".git") && repo.CommonGitDir == repo.GitDir && all.confirmedLocal(ctx, repo.Root) {
+		return nil
+	}
 	return repo.WithBatch(ctx, func(reader gitraw.Reader) error {
 		batch, ok := reader.(*gitraw.BatchReader)
 		if !ok {
 			return ErrCapability
 		}
-		for oid, want := range all {
-			got, err := readVerified(ctx, batch, oid, int64(len(want.Data)))
-			if err != nil || !same(got, want) {
+		return all.checkBatch(ctx, batch)
+	})
+}
+
+func (all objects) checkBatch(ctx context.Context, batch *gitraw.BatchReader) error {
+	err := batch.ReadGroup(ctx, slices.Collect(maps.Keys(all)), func(id gitraw.OID) int64 { return int64(len(all[id].Data)) },
+		func(id gitraw.OID, obj gitraw.Object, missing bool) error {
+			if missing || !same(obj, all[id]) {
 				return ErrHistory
 			}
-		}
-		return nil
-	})
+			return nil
+		})
+	if err != nil {
+		return failure(ctx, ErrHistory)
+	}
+	return nil
 }
 
 // CheckLocal establishes equality for an otherwise no-op publication.

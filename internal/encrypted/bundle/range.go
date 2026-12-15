@@ -210,7 +210,7 @@ func (c Codec) Verify(ctx context.Context, p *Opened, previous *Verified, local 
 
 func (c Codec) reconstruct(ctx context.Context, span Range, raw []byte, prefix objects) (objects, error) {
 	l := c.Limits
-	if int64(len(raw)) > l.PackageBytes || len(prefix) >= l.Objects {
+	if int64(len(raw)) > l.PackageBytes || len(prefix) >= HistoryCapacity(ctx, l).Objects {
 		return nil, ErrLimit
 	}
 	pack, err := span.pack(raw)
@@ -218,15 +218,19 @@ func (c Codec) reconstruct(ctx context.Context, span Range, raw []byte, prefix o
 		return nil, err
 	}
 	format := span.Tip.Format()
-	l.Objects -= len(prefix)
-	for _, obj := range prefix {
-		if int64(len(obj.Data)) > l.ObjectBytes {
+	// Inspect each packet against its own budget. A verified prefix is
+	// already charged to this invocation's private history storage.
+	if storage(ctx, l) == nil {
+		l.Objects -= len(prefix)
+		for _, obj := range prefix {
+			if int64(len(obj.Data)) > l.ObjectBytes {
+				return nil, ErrLimit
+			}
+			l.ExpandedBytes -= int64(len(obj.Data))
+		}
+		if l.ExpandedBytes <= 0 {
 			return nil, ErrLimit
 		}
-		l.ExpandedBytes -= int64(len(obj.Data))
-	}
-	if l.ExpandedBytes <= 0 {
-		return nil, ErrLimit
 	}
 	inv, err := inspect(ctx, pack, format, l)
 	if err != nil {
@@ -234,10 +238,15 @@ func (c Codec) reconstruct(ctx context.Context, span Range, raw []byte, prefix o
 	}
 	var all objects
 	seed := prefix
-	if c.Limits.SnapshotBytes > 0 && len(inv.refs) == 0 {
-		// Self-contained packs cannot use external bases. Read the
-		// verified prefix directly instead of copying it into quarantine.
-		seed = nil
+	if c.Limits.SnapshotBytes > 0 {
+		// Supply exactly the named, independently verified external bases.
+		// Never hydrate an entire large prefix to repair one thin delta.
+		seed = make(objects)
+		for id := range inv.refs {
+			if obj, ok := prefix[id]; ok {
+				seed[id] = obj
+			}
+		}
 	}
 	err = c.quarantine(ctx, format, seed, int64(len(pack)), func(db database) error {
 		sent, err := inv.index(ctx, db, pack, format, prefix)

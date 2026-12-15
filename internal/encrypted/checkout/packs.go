@@ -25,7 +25,7 @@ func (p *inventoryPlan) writePacks(ctx context.Context, dir string) error {
 		if cost > packTarget {
 			return ErrLimit
 		}
-		if used+cost > packTarget {
+		if used+cost > packTarget || len(part) >= bundle.ScopedLimits().Objects {
 			if err := p.writePack(ctx, dir, part); err != nil {
 				return err
 			}

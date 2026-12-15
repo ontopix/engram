@@ -57,6 +57,32 @@ exercises the installation limit independently of the size of one snapshot.
 The workload is bounded to 1,000 changing files and 60,000 generated file
 versions. Other object, time and transfer budgets still apply.
 
+To exercise an accumulated history larger than a single Git bundle,
+use the standalone history rehearsal with the same providers.
+
+```sh
+python3 -I -B tools/scoped/history_rehearsal.py /absolute/path/to/engram
+python3 -I -B tools/scoped/history_rehearsal.py /absolute/path/to/engram --rounds 6 --size 4096
+python3 -I -B tools/scoped/history_rehearsal.py /absolute/path/to/engram --journal
+```
+
+The first two exercises add 40 synthetic commits replacing 560 small
+files per commit in each round. The journal exercise generates two
+days of 1,000 commits each, appending 192 bytes per commit to the
+current day's note. It publishes each day as one bundle. These exercises
+generate deterministic versions in temporary Git databases and measure
+encrypted publication and recovery. Their timings exclude the cost of
+agents individually composing and accepting those historical commits.
+The fixture uses repetitive data, so its expanded size greatly exceeds
+its compressed size. A second writer misses every round, pulls once,
+commits a note, backs up the note, publishes it and verifies a no-op sync.
+A clean clone and an isolated pending review must agree with the writer
+on the entire history. The script checks actual Git objects, index entries,
+file bytes and external plaintext probes. It uses only local transport.
+Allow several minutes and free space for multiple independent copies.
+Reported child RSS is the maximum for one child process, in the host's
+native units. It is not the memory footprint of the process tree.
+
 The writer exercise makes two concurrent local commits against the same
 base, races the encrypted pushes and requires exactly one winner. It
 reconciles the other writer, replays its disjoint edit and compares both

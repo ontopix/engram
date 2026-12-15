@@ -104,12 +104,27 @@ func (c Codec) Resume(ctx context.Context, root string, p Proof, source Binding)
 	}
 	ctx, cancel := context.WithTimeout(ctx, l.Timeout)
 	defer cancel()
+	s := storage(ctx, l)
+	var stamp [32]byte
+	if s != nil {
+		stamp = localDigest(ctx, root, p.ObjectFormat)
+		if prior := s.local; prior != nil && prior.root == root && prior.tip == span.Tip && prior.inventory == p.Inventory &&
+			stamp != ([32]byte{}) && prior.sum == stamp && ctx.Err() == nil {
+			return &Verified{span: span, source: source, operation: p.Operation, operations: ops, objects: prior.all}, nil
+		}
+	}
 	all, err := databaseGraph(ctx, database(root), span.Tip, nil, l, false)
 	if err != nil {
 		return nil, err
 	}
 	if all.fingerprint() != p.Inventory {
 		return nil, ErrHistory
+	}
+	if s != nil && stamp != ([32]byte{}) && stamp == localDigest(ctx, root, p.ObjectFormat) {
+		s.local = &localImage{root: root, sum: stamp, tip: span.Tip, inventory: p.Inventory, all: all}
+	}
+	if ctx.Err() != nil {
+		return nil, failure(ctx, ErrCanceled)
 	}
 	return &Verified{span: span, source: source, operation: p.Operation, operations: ops, objects: all}, nil
 }

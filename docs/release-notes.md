@@ -17,8 +17,13 @@ acknowledgement within one command. Inspect the queue after any failure.
 
 Fresh scoped checkouts put historical objects into locally generated
 Git packs. This also applies to the isolated review copy. Existing
-loose-object installations retain their receipt format. The limits on
-objects, expanded bytes and the number of working files still apply.
+loose-object installations retain their receipt format. Update every
+reader before publishing a history beyond the older in-memory limits.
+The scoped CLI now charges object count and expanded bytes per bundle
+and retains historical objects in a bounded private workspace. Check the
+available space and protect the plaintext workspace on each host. The
+first publication must still fit one bundle. Large histories can still
+require a longer cold acquisition than the command deadline permits.
 
 To protect accepted data before its next sync, use a separate
 `encrypted backup --pending` and retain the digest independently.

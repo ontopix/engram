@@ -200,3 +200,38 @@ forwards, checks the independent floor and compares the live ref again.
 No partial page is a checkpoint. Publication still requires one direct
 child, a durable intent before transfer, a conditional update and exact
 readback from the service.
+
+## Local verification workspace
+
+The scoped CLI opens a private workspace for each cycle, including local
+queue checks. Each bundle retains the object, expansion, inflation and
+delivery limits of the scoped codec. A missing or ambiguous object in a
+new packet cannot be supplied by the workspace. Thin deltas can borrow
+only explicitly named bases from the authenticated predecessor. Snapshot
+validation retains the separate projection budget on every transition.
+
+The host lends unlinked, read-only mappings for raw Git data after the
+first 8 MiB of unique bytes. A segment normally holds at most 8 MiB.
+A single larger object gets its own segment within the object limit.
+The mapping is compared with the source before use. The process closes
+all mappings at the end of the cycle. All raw Git material, including
+earlier versions, is sensitive. Use a protected local volume for scratch.
+
+The index charges one slot per distinct OID. Its estimate uses 1 KiB per
+slot with allowances of one eighth of reported memory and one sixteenth
+of free scratch space, preserving the original in-memory object budget
+as a floor. The actual scratch allowance is shared with encrypted outer
+pages. Mapped bytes can still be resident. Index metadata, child processes
+and temporary allocations require additional memory. Resource exhaustion
+stops processing. Run the [history rehearsal](../../../tools/scoped/README.md)
+before deployment at a new scale.
+
+After authenticating a sealed local receipt, the same synchronous cycle
+may reuse the verified bytes only for an exact match of the database
+image. This optimization covers simple compressed layouts of at most
+64 MiB with at most 1,024 enumerated entries. It hashes the file names,
+lengths and bytes, including Git configuration, indexes and loose objects.
+Unknown layouts fall back to object reads. Pack/index verification also
+checks raw file identities and bytes on reuse. A new command always
+needs its own evidence. The workspace cannot authorize a checkout, clear
+an intent, promote a pin or otherwise change the trust decision.

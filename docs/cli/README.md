@@ -1749,7 +1749,13 @@ accepting any recovered changes.
 #### Publication and access
 
 The experimental scoped reader verifies oversized histories in pages.
-The outer limits apply to an individual transfer. Each new grant wraps
+The outer limits apply to an individual transfer. The reference CLI
+also separates each Git bundle's expansion limit from the accumulated
+history across bundles. A private, operation-scoped workspace can keep
+verified raw Git data on disk. A disconnected writer can import missing
+objects in bounded local packs. See the [capacity and recovery
+guide](../scoped-encryption.md#recovery-and-limits) for resource budgets.
+Each new grant wraps
 a bounded window and, when needed, a key for the preceding encrypted
 window. Update all participants before the first rollover. A fresh clone
 requires the complete validated history and its independent pin.

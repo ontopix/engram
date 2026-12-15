@@ -114,10 +114,15 @@ same handle. Once the move wins, the parent sync runs even if canceled.
   removes enumerated entries individually. Deletion cannot guarantee
   physical erasure.
 
-Checkout uses `bundle.ScopedLimits()` for per-snapshot reads, unique
-objects, commits and expansion, plus a 512 MiB logical disk ceiling,
-32 MiB per physical file, 32,768 entries, 128 levels and 1,024 bytes per
-relative path. Preparation and verification of the installed range
+Checkout uses `bundle.ScopedLimits()` for per-snapshot reads and
+expansion. With a private history workspace, the scoped CLI accounts
+for historical packs separately from the 512 MiB reservation for the
+checkout and ordinary administration. A larger reservation must fit
+within 1/16 of free space on the actual destination filesystem. The
+reader compares Git's object stream as it arrives, including every
+header, body and final separator. It rejects extra and missing IDs.
+The limits remain 32 MiB per physical file, 32,768 entries, 128 levels
+and 1,024 bytes per relative path. Preparation and verification of the installed range
 have a five-minute deadline each. Shorter caller deadlines still apply.
 The other checkout operations have a one-minute timeout. Failed preparation
 gets a separate bounded cleanup attempt. In-memory validation, external

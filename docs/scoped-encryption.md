@@ -109,8 +109,10 @@ Use a fresh, private managed checkout without remotes or other worktrees.
 Keep its directory at mode `0700` and its refs loose. A restored local
 store can contain standard Git packs with matching indexes and optional
 reverse indexes. Before initial publication and during integration,
-Engram verifies each local pack and index with system Git. The local pack directory has a
-budget of 65,536 packed objects and 768 MiB including indexes. Unpaired
+Engram verifies each local pack and index with system Git. The check can
+be reused within one command after hashing the complete unchanged pack
+and its indexes again. The local pack directory uses the host's history
+budget, with the original 768 MiB allowance for small workspaces. Unpaired
 files, links, promisor packs, auxiliary files and multi-pack indexes
 block integration. Keep a verified offline copy before maintenance.
 
@@ -227,6 +229,16 @@ An exact match lets the controller check only the new inner transitions,
 including the boundary with the previous snapshot. A missing proof,
 changed rules or incompatible inventory requires cold verification.
 Inconsistent local bytes block integration or publication.
+
+Each command reads the local Git objects underlying a reusable proof.
+For compact layouts the command can avoid expanding them again during
+later checks of the same prefix. This requires identical SHA-256 digests
+of the database before and after the verified read and again on reuse.
+The digest includes config, object filenames and all pack, index and
+loose object bytes. A new file, an unfamiliar layout, excessive cost or
+an unavailable digest sends the checks back through the raw reader.
+These shortcuts expire at command exit. A long local history can still
+increase the duration of a routine sync.
 
 During one CLI command, successive GitHub queries can reuse a private
 SSH connection. Each Git service session still checks the exact branch.
@@ -420,29 +432,40 @@ that this was the newest copy.
   earlier. Links expose previous windows only to the same continuous
   scope. Changing the effective set always wraps the new grant for that
   set. No history rewrite, ref reset or deletion is required.
-- Inner limits include 16 MiB per object, 128 MiB for unique objects and
-  128 MiB plus 100,000 reads as separate ceilings on a single snapshot.
-  An unchanged attachment occupies one inventory entry across commits.
-  Referencing it twice in one tree still costs twice its size in that
-  snapshot. A range is bounded to five minutes. The closure admits at
-  most 65,536 objects including commits. Checkout has its own bounds
-  of 32,768 filesystem entries and 512 MiB of reserved disk. Scoped
-  clones and recovery copies group verified history into self-contained
-  local Git packs, each at most 32 MiB. The controller builds these files
-  locally from audited objects, verifies the indexes and compares every
-  installed Git object with the verified inventory. This avoids spending
-  one filesystem entry per historical object. The object and expanded
-  byte budgets above still apply even to well-compressed packs. Any
-  earlier limit can stop an operation.
+- Each individual Git bundle, including the first publication and a
+  pending backup, admits at most 65,536 objects, 16 MiB per object and
+  128 MiB of expanded object data. The 64 MiB encrypted data packet
+  limit also applies. The reader budgets each new bundle independently.
+  A snapshot still allows 128 MiB and 100,000 reads, counting repeated
+  references on each path. A range is bounded to five minutes.
+- On supported hosts Engram keeps a small initial working set and maps
+  older raw Git data in private, unlinked storage as the invocation
+  grows. Plaintext may reach the local disk. Protect the home and its
+  filesystem as carefully as the readable checkout. Use full-disk
+  encryption wherever plaintext on a lost device would be unacceptable.
+  The workspace shares at most 1/16 of available scratch space between
+  mapped history and cold encrypted pages. It limits the object index
+  using available scratch and reported memory, including common Linux
+  container limits. The in-memory profile retains its original bounds
+  if the larger workspace is unavailable. These are resource estimates.
+  The operating system can still impose tighter limits.
+- A scoped clone or pending review builds self-contained Git packs of up
+  to 32 MiB from verified frames. A writer catching up after a long gap can
+  also install missing objects in packs. Every installed object is
+  compared with the checked inventory. The checkout retains the 32,768
+  filesystem entry limit. The regular checkout and administration files
+  have a 512 MiB reservation limit. Larger packed installations also
+  require enough space on the destination volume for the conservative
+  reservation to fit within 1/16 of its available space.
 - One outer publication can cover many inner commits. There is no separate
   channel lifetime counter for publications. A fresh acquisition still
   needs time to verify the whole chain, storage for the Git closure and
-  memory for records and operation IDs. A paged fetch can use up to 1/16
-  of the free space in the private scratch filesystem for temporary
-  encrypted payloads. The ten-minute command deadline still applies.
+  memory for records and operation IDs. Sealed receipts and pending
+  manifests must still fit their 8 MiB plaintext envelopes. The
+  ten-minute command deadline still applies.
   Monitor both the number of reachable objects and their expanded
   bytes on a trusted checkout. A commit that appends a line to a large
-  note adds a whole new blob to this budget. Committing several related
+  note adds another full blob to the expanded history. Committing related
   additions together can reduce growth. Publishing several existing
   commits in one sync preserves all of their Git objects.
   Run the [scale rehearsal](../tools/scoped/README.md) with the intended

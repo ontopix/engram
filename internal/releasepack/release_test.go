@@ -153,6 +153,7 @@ func TestReleaseAssetsBindSkillsAndUnicodeProvenance(t *testing.T) {
 		"tools/scoped/rehearse.sh":                                            false,
 		"tools/scoped/load.py":                                                false,
 		"tools/scoped/pending_rehearsal.py":                                   false,
+		"tools/scoped/history_rehearsal.py":                                   false,
 		"tools/scoped/queue_rehearsal.py":                                     false,
 		"tools/scoped/scale.py":                                               false,
 		"examples/minimal/.engram/root.yaml":                                  false,

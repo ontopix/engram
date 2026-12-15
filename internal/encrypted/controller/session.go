@@ -17,6 +17,7 @@ import (
 	"github.com/ontopix/engram/internal/encrypted/keyvault"
 	"github.com/ontopix/engram/internal/encrypted/labsign"
 	"github.com/ontopix/engram/internal/encrypted/localbare"
+	"github.com/ontopix/engram/internal/encrypted/offlinepull/localrepo"
 	"github.com/ontopix/engram/internal/encrypted/outergit"
 	"github.com/ontopix/engram/internal/encrypted/securestate"
 	"github.com/ontopix/engram/internal/gitraw"
@@ -225,7 +226,15 @@ func cycle(ctx context.Context, req Request, master []byte, w *worker) (Result, 
 			return Result{}, ErrCapability
 		}
 		ctx = gitraw.WithSystemGit(ctx, host.Git)
-		s.codec = bundle.Codec{Limits: bundle.ScopedLimits()}
+		scratch, err := os.MkdirTemp(req.Home, "quarantine-")
+		if err != nil {
+			return Result{}, ErrCapability
+		}
+		defer os.RemoveAll(scratch)
+		s.codec = bundle.Codec{Limits: bundle.ScopedLimits(), Scratch: scratch}
+		var pages pageFiles
+		ctx = pages.attach(localrepo.WithPackChecks(ctx), scratch)
+		defer pages.close()
 	}
 	if w != nil {
 		if w.checkpoint != "" && w.checkpoint != hash(s.old) {
@@ -272,15 +281,6 @@ func cycle(ctx context.Context, req Request, master []byte, w *worker) (Result, 
 	if err != nil {
 		return Result{}, ErrCapability
 	}
-	scratch, err := os.MkdirTemp(req.Home, "quarantine-")
-	if err != nil {
-		return Result{}, ErrCapability
-	}
-	defer os.RemoveAll(scratch)
-	s.codec.Scratch = scratch
-	var pages pageFiles
-	ctx = pages.attach(ctx, scratch)
-	defer pages.close()
 	defer func() {
 		if s.closeTransport != nil {
 			s.closeTransport()

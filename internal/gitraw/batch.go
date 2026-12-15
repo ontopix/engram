@@ -11,8 +11,8 @@ import (
 	"strings"
 )
 
-// A BatchReader is private to one synchronous traversal. There is only one
-// outstanding request, so a failed exchange cannot misalign later requests.
+// A BatchReader is private to one synchronous traversal. A group is
+// consumed in request order. Abort the traversal on any framing error.
 type BatchReader struct {
 	format ObjectFormat
 	input  io.Writer
@@ -120,6 +120,49 @@ func (r *BatchReader) ReadObjectLimit(ctx context.Context, oid OID, limit int64)
 	return readBatchResponse(r.output, oid, limit)
 }
 
+// ReadGroup combines a bounded number of exact names in one write,
+// then validates each response against its corresponding request. At
+// most 3,120 bytes of names can be outstanding, with no background
+// workers. Consume must not call this reader. Any error ends the traversal.
+func (r *BatchReader) ReadGroup(ctx context.Context, ids []OID, limit func(OID) int64, consume func(OID, Object, bool) error) error {
+	if limit == nil || consume == nil {
+		return &Error{Kind: FailureMalformed, Op: "read-group"}
+	}
+	for len(ids) > 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		group := ids[:min(48, len(ids))]
+		var names strings.Builder
+		for _, id := range group {
+			if id.Format() != r.format || !id.Valid() {
+				return &Error{Kind: FailureMalformed, Op: "read-group", OID: id}
+			}
+			names.WriteString(id.String())
+			names.WriteByte('\n')
+		}
+		n, err := io.WriteString(r.input, names.String())
+		if err != nil || n != names.Len() {
+			return &Error{Kind: FailureIO, Op: "request-group", Err: err}
+		}
+		for _, id := range group {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			obj, err := readBatchResponse(r.output, id, limit(id))
+			missing := errors.Is(err, ErrMissingObject)
+			if err != nil && !missing {
+				return err
+			}
+			if err := consume(id, obj, missing); err != nil {
+				return err
+			}
+		}
+		ids = ids[len(group):]
+	}
+	return ctx.Err()
+}
+
 // A malformed *response* means Git failed to supply evidence. It must not
 // become E601, which requires an actual malformed object or wrong type.
 // Only an exact "missing" response permits continuing after a read failure.
@@ -155,7 +198,13 @@ func readBatchResponse(output *bufio.Reader, oid OID, limit int64) (Object, erro
 	}
 	// Never allocate the declared size up front. A huge, truncated frame
 	// must cost memory proportional only to bytes actually received.
-	data, err := io.ReadAll(io.LimitReader(output, int64(size)))
+	var data []byte
+	if size <= 32<<10 {
+		data = make([]byte, size)
+		_, err = io.ReadFull(output, data)
+	} else {
+		data, err = io.ReadAll(io.LimitReader(output, int64(size)))
+	}
 	if err != nil || uint64(len(data)) != size {
 		return failure("incomplete cat-file object", err)
 	}

@@ -131,6 +131,9 @@ func stageReceived(ctx context.Context, received *bundle.Verified, expected bund
 	if err != nil {
 		return nil, err
 	}
+	if plan.reserve > maxDisk && !host.SpaceFor(filepath.Dir(destination), plan.reserve) {
+		return nil, ErrLimit
+	}
 	s := &stage{destination: destination, parent: parent, receipt: Receipt{Name: prefix + rand.Text()[:26]}}
 	if err := s.acquire(true); err != nil {
 		return nil, err

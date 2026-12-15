@@ -24,7 +24,7 @@ func (v *Verified) PendingRange(ctx context.Context, root string, tip gitraw.OID
 	if err != nil {
 		return 0, false, err
 	}
-	line, err := all.line(ctx, tip, v.span.Tip, l.Commits)
+	line, err := all.line(ctx, tip, v.span.Tip, commitCapacity(ctx, l))
 	if err != nil {
 		return 0, false, err
 	}
@@ -53,7 +53,7 @@ func (v *Verified) DataCommits(ctx context.Context, keys map[string][]byte) int 
 		return 0
 	}
 	l := ScopedLimits()
-	line, err := v.objects.line(ctx, v.span.Tip, v.span.Base, l.Commits)
+	line, err := v.objects.line(ctx, v.span.Tip, v.span.Base, commitCapacity(ctx, l))
 	if err != nil || len(line) < 2 {
 		return 0
 	}
@@ -82,7 +82,7 @@ func (v *Verified) IncludesBase(ctx context.Context, base *Verified) bool {
 		!v.operations[base.operation] || !base.operations[base.operation] {
 		return false
 	}
-	if _, err := v.objects.line(ctx, v.span.Tip, base.span.Tip, ScopedLimits().Commits); err != nil {
+	if _, err := v.objects.line(ctx, v.span.Tip, base.span.Tip, commitCapacity(ctx, ScopedLimits())); err != nil {
 		return false
 	}
 	for op := range base.operations {

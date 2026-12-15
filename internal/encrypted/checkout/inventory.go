@@ -65,12 +65,13 @@ type entry struct {
 }
 
 type inventoryPlan struct {
-	objects map[gitraw.OID]gitraw.Object
-	entries map[string]entry // closed allowlist, including .git
-	line    []gitraw.OID
-	tip     gitraw.OID
-	reserve int64
-	packed  bool
+	objects     map[gitraw.OID]gitraw.Object
+	entries     map[string]entry // closed allowlist, including .git
+	line        []gitraw.OID
+	tip         gitraw.OID
+	reserve     int64
+	packReserve int64
+	packed      bool
 }
 
 func inventory(ctx context.Context, reader gitraw.Reader, span bundle.Range, limits bundle.Limits) (*inventoryPlan, error) {
@@ -121,7 +122,9 @@ func (p *inventoryPlan) plan(ctx context.Context, limits bundle.Limits) (*invent
 		if p.packed {
 			// A full object, its pack frame and index entry. Directory and
 			// per-pack overhead fit in the fixed reserve above.
-			p.reserve += 2*int64(len(obj.Data)) + 256
+			cost := 2*int64(len(obj.Data)) + 256
+			p.reserve += cost
+			p.packReserve += cost
 			continue
 		}
 		p.reserve += int64(len(obj.Data))*2 + 16384
@@ -136,7 +139,11 @@ func (p *inventoryPlan) plan(ctx context.Context, limits bundle.Limits) (*invent
 	if err := p.tree(ctx, ".", tip.Tree, 0); err != nil {
 		return nil, err
 	}
-	if p.reserve > min(limits.DiskBytes, maxDisk) {
+	left := p.reserve
+	if p.packed && bundle.HistoryCapacity(ctx, limits).Bytes > limits.ExpandedBytes {
+		left -= p.packReserve
+	}
+	if left > min(limits.DiskBytes, maxDisk) {
 		return nil, ErrLimit
 	}
 	return p, nil

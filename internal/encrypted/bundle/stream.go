@@ -15,15 +15,17 @@ import (
 // A tree shared by arbitrarily many commits occupies one slot.
 func collect(ctx context.Context, source gitraw.Reader, tip gitraw.OID, prefix objects, l Limits) (objects, error) {
 	all := make(objects, len(prefix))
-	left := l.ExpandedBytes
-	commits := l.Commits
+	budget := HistoryCapacity(ctx, l)
+	left := budget.Bytes
+	commits := commitCapacity(ctx, l)
+	seg := segment{store: storage(ctx, l)}
 	charge := func(obj gitraw.Object) error {
 		n := int64(len(obj.Data))
 		if obj.Type == gitraw.TypeCommit {
 			commits--
 		}
 		left -= n
-		if len(all) >= l.Objects || n > l.ObjectBytes || left < 0 || commits < 0 {
+		if len(all) >= budget.Objects || n > l.ObjectBytes || left < 0 || commits < 0 {
 			return ErrLimit
 		}
 		all[obj.OID] = obj
@@ -41,66 +43,98 @@ func collect(ctx context.Context, source gitraw.Reader, tip gitraw.OID, prefix o
 		if _, ok := prefix[id]; ok || queued[id] {
 			return nil
 		}
-		if len(queued) >= l.Objects-len(prefix) {
+		if len(queued) >= budget.Objects-len(prefix) {
 			return ErrLimit
 		}
 		queued[id] = true
 		stack = append(stack, id)
 		return nil
 	}
+	batch, batchedSource := source.(*gitraw.BatchReader)
+	consume := func(id gitraw.OID, obj gitraw.Object, missing bool) error {
+		if missing || batchedSource && !matchesID(id, obj) {
+			return ErrHistory
+		}
+		if obj.OID != id {
+			return ErrHistory
+		}
+		if err := charge(obj); err != nil {
+			return err
+		}
+		if err := seg.add(all, obj); err != nil {
+			return err
+		}
+		switch obj.Type {
+		case gitraw.TypeCommit:
+			c, err := gitraw.ParseCommit(tip.Format(), obj.Data)
+			if err != nil || len(c.Parents) > 1 {
+				return ErrHistory
+			}
+			if err := enqueue(c.Tree); err != nil {
+				return err
+			}
+			for _, p := range c.Parents {
+				if err := enqueue(p); err != nil {
+					return err
+				}
+			}
+		case gitraw.TypeTree:
+			entries, err := gitraw.ParseTree(tip.Format(), obj.Data)
+			if err != nil {
+				return ErrHistory
+			}
+			for _, e := range entries {
+				if !e.Mode.IsDirectory() && !e.Mode.IsRegular() {
+					return ErrHistory
+				}
+				if err := enqueue(e.OID); err != nil {
+					return err
+				}
+			}
+		case gitraw.TypeBlob:
+		default:
+			return ErrHistory
+		}
+		return nil
+	}
+	bound := func(gitraw.OID) int64 { return min(l.ObjectBytes, left) }
+	var pending [48]gitraw.OID
 	for len(stack) > 0 {
 		if ctx.Err() != nil {
 			return nil, failure(ctx, ErrCanceled)
+		}
+		if batchedSource {
+			n := min(len(stack), len(pending))
+			// New edges append to stack while these responses arrive.
+			copy(pending[:n], stack[len(stack)-n:])
+			stack = stack[:len(stack)-n]
+			err := batch.ReadGroup(ctx, pending[:n], bound, consume)
+			if errors.Is(err, gitraw.ErrObjectLimit) {
+				return nil, ErrLimit
+			}
+			if err != nil {
+				return nil, err
+			}
+			continue
 		}
 		id := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
 		var obj gitraw.Object
 		var err error
-		if batch, ok := source.(*gitraw.BatchReader); ok {
-			obj, err = readVerified(ctx, batch, id, min(l.ObjectBytes, left))
+		if verified, ok := source.(*Verified); ok && seg.store != nil {
+			obj = verified.objects[id]
 		} else {
 			obj, err = source.ReadObject(ctx, id)
 		}
 		if err != nil {
 			return nil, err
 		}
-		if obj.OID != id {
-			return nil, ErrHistory
-		}
-		if err := charge(obj); err != nil {
+		if err = consume(id, obj, false); err != nil {
 			return nil, err
 		}
-		switch obj.Type {
-		case gitraw.TypeCommit:
-			c, err := gitraw.ParseCommit(tip.Format(), obj.Data)
-			if err != nil || len(c.Parents) > 1 {
-				return nil, ErrHistory
-			}
-			if err := enqueue(c.Tree); err != nil {
-				return nil, err
-			}
-			for _, p := range c.Parents {
-				if err := enqueue(p); err != nil {
-					return nil, err
-				}
-			}
-		case gitraw.TypeTree:
-			entries, err := gitraw.ParseTree(tip.Format(), obj.Data)
-			if err != nil {
-				return nil, ErrHistory
-			}
-			for _, e := range entries {
-				if !e.Mode.IsDirectory() && !e.Mode.IsRegular() {
-					return nil, ErrHistory
-				}
-				if err := enqueue(e.OID); err != nil {
-					return nil, err
-				}
-			}
-		case gitraw.TypeBlob:
-		default:
-			return nil, ErrHistory
-		}
+	}
+	if err := seg.flush(all); err != nil {
+		return nil, err
 	}
 	return all, nil
 }
@@ -207,12 +241,9 @@ func (all objects) validateEach(ctx context.Context, line []gitraw.OID, anchored
 func databaseGraph(ctx context.Context, db database, tip gitraw.OID, prefix objects, l Limits, compare bool) (objects, error) {
 	var all objects
 	err := gitraw.WithBatchCommand(ctx, db.command(ctx, "cat-file", "--batch"), tip.Format(), func(batch *gitraw.BatchReader) error {
-		if compare {
-			for id, expected := range prefix {
-				got, err := readVerified(ctx, batch, id, int64(len(expected.Data)))
-				if err != nil || !same(got, expected) {
-					return failure(ctx, ErrHistory)
-				}
+		if compare && !(storage(ctx, l) != nil && prefix.confirmedLocal(ctx, string(db))) {
+			if err := prefix.checkBatch(ctx, batch); err != nil {
+				return err
 			}
 		}
 		var err error
@@ -240,7 +271,7 @@ func streamAudit(ctx context.Context, db database, span Range, l Limits, prefix 
 	if err != nil {
 		return nil, nil, err
 	}
-	line, err := all.line(ctx, span.Tip, stop, l.Commits)
+	line, err := all.line(ctx, span.Tip, stop, commitCapacity(ctx, l))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -258,7 +289,8 @@ func streamAudit(ctx context.Context, db database, span Range, l Limits, prefix 
 
 // InspectLine re-reads the exact closure for checkout recovery or a
 // retained replay. A Verified source already passed transition validation.
-// The caller owns the returned object copies.
+// The returned map is independent. WithHistoryStorage lends read-only
+// object data until the caller closes its workspace.
 func InspectLine(ctx context.Context, source gitraw.Reader, tip gitraw.OID, l Limits) (map[gitraw.OID]gitraw.Object, []gitraw.OID, error) {
 	if !l.valid() || l.SnapshotBytes == 0 || !tip.Valid() || source == nil {
 		return nil, nil, ErrInvalid
@@ -267,7 +299,7 @@ func InspectLine(ctx context.Context, source gitraw.Reader, tip gitraw.OID, l Li
 	if err != nil {
 		return nil, nil, err
 	}
-	line, err := all.line(ctx, tip, gitraw.OID{}, l.Commits)
+	line, err := all.line(ctx, tip, gitraw.OID{}, commitCapacity(ctx, l))
 	if err != nil {
 		return nil, nil, err
 	}

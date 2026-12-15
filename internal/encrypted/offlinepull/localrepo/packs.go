@@ -4,16 +4,65 @@ package localrepo
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/ontopix/engram/internal/encrypted/bundle"
 )
+
+type packChecks struct{ verified sync.Map }
+type packChecksKey struct{}
+
+// WithPackChecks shares index verification only within one scoped command.
+// Each reuse still reads every compressed byte and checks the directory,
+// names, file identities, permissions and total resource budgets.
+func WithPackChecks(ctx context.Context) context.Context {
+	return context.WithValue(ctx, packChecksKey{}, new(packChecks))
+}
+
+// Digest all parts in fixed order. The stem commits to the object
+// format and trailer. A missing optional reverse index changes the frame.
+func packDigest(ctx context.Context, dir, stem string, files map[string]os.FileInfo) ([32]byte, bool) {
+	h := sha256.New()
+	var zero [32]byte
+	buf := make([]byte, 64<<10)
+	for _, ext := range []string{".pack", ".idx", ".rev"} {
+		file := stem + ext
+		expected := files[file]
+		if expected == nil {
+			if ext == ".rev" {
+				break
+			}
+			return zero, false
+		}
+		if ctx.Err() != nil || expected.Size() > 32<<20 {
+			return zero, false
+		}
+		f, err := os.OpenFile(filepath.Join(dir, file), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			return zero, false
+		}
+		st, err := f.Stat()
+		if err != nil || !regular(st) || !os.SameFile(st, expected) || st.Size() != expected.Size() {
+			f.Close()
+			return zero, false
+		}
+		h.Write(binary.BigEndian.AppendUint64(nil, uint64(st.Size())))
+		n, err := io.CopyBuffer(h, io.LimitReader(f, st.Size()+1), buf)
+		if f.Close() != nil || err != nil || n != st.Size() {
+			return zero, false
+		}
+	}
+	return [32]byte(h.Sum(nil)), true
+}
 
 // A local bundle restore can produce a pack, index and optional reverse
 // index. Check the entire directory before invoking Git. Keep partial
@@ -26,8 +75,9 @@ func verifiedPacks(ctx context.Context, root string, settings map[string]string,
 	}
 	dir := filepath.Join(root, ".git", "objects", "pack")
 	limits := bundle.ScopedLimits()
-	left := limits.DiskBytes
-	count := limits.Objects
+	budget := bundle.HistoryCapacity(ctx, limits)
+	left := max(limits.DiskBytes, budget.Bytes)
+	count := budget.Objects
 	files := make(map[string]os.FileInfo)
 	packs := make(map[string]bool)
 	for _, entry := range entries {
@@ -57,7 +107,17 @@ func verifiedPacks(ctx context.Context, root string, settings map[string]string,
 		}
 		count -= n
 	}
+	checks, _ := ctx.Value(packChecksKey{}).(*packChecks)
 	for stem := range packs {
+		var digest [32]byte
+		var keep bool
+		path := filepath.Join(dir, stem)
+		if checks != nil {
+			digest, keep = packDigest(ctx, dir, stem, files)
+			if old, ok := checks.verified.Load(path); ok && keep && old == digest {
+				continue
+			}
+		}
 		rev := "--no-rev-index"
 		if files[stem+".rev"] != nil {
 			rev = "--rev-index"
@@ -70,6 +130,13 @@ func verifiedPacks(ctx context.Context, root string, settings map[string]string,
 			"GIT_CONFIG_GLOBAL=/dev/null", "GIT_ALLOW_PROTOCOL=", "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1"}
 		if cmd.Run() != nil {
 			return false
+		}
+		if keep {
+			after, ok := packDigest(ctx, dir, stem, files)
+			if !ok || after != digest {
+				return false
+			}
+			checks.verified.Store(path, digest)
 		}
 	}
 	after, err := os.ReadDir(dir)

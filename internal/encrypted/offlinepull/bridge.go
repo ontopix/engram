@@ -291,7 +291,7 @@ func (b Bridge) run(ctx context.Context, action Action, t Target, received *bund
 		if e != nil {
 			return Result{}, ErrAudit
 		}
-		capture.objects = line.Objects()
+		capture.line = line
 	} else {
 		if received == nil {
 			e = repo.WithBatch(ctx, func(reader gitraw.Reader) error {

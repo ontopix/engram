@@ -6,7 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"errors"
+	"encoding/hex"
 	"fmt"
 	"maps"
 	"os/exec"
@@ -25,6 +25,20 @@ type inventory struct {
 	source  gitraw.Reader
 	left    bundle.Limits
 	objects map[gitraw.OID]gitraw.Object
+	line    *bundle.Line
+}
+
+func (c *inventory) ids() []gitraw.OID {
+	if c.line != nil {
+		return c.line.ObjectIDs()
+	}
+	return slices.Collect(maps.Keys(c.objects))
+}
+func (c *inventory) item(id gitraw.OID) gitraw.Object {
+	if c.line != nil {
+		return c.line.Object(id)
+	}
+	return c.objects[id]
 }
 
 // Bind every audited object to the verified target, including raw history
@@ -32,11 +46,12 @@ type inventory struct {
 func (c *inventory) digest(t Target) [32]byte {
 	h := sha256.New()
 	fmt.Fprintf(h, "offlinepull/scoped-inventory/v1\x00%x\x00", t.binding())
-	ids := slices.SortedFunc(maps.Keys(c.objects), func(a, b gitraw.OID) int {
+	ids := c.ids()
+	slices.SortFunc(ids, func(a, b gitraw.OID) int {
 		return strings.Compare(a.String(), b.String())
 	})
 	for _, id := range ids {
-		obj := c.objects[id]
+		obj := c.item(id)
 		fmt.Fprintf(h, "%s %s %d\x00", id, obj.Type, len(obj.Data))
 		h.Write(obj.Data)
 	}
@@ -82,49 +97,90 @@ func same(a, b gitraw.Object) bool {
 // closure already present. A failed import can leave unreachable objects,
 // never a ref, a checkout or authority to retry.
 func (c *inventory) compare(ctx context.Context, repo *gitraw.Repository, importMissing bool, check func() error) error {
-	var missing []gitraw.Object
-	err := repo.WithBatch(ctx, func(reader gitraw.Reader) error {
-		for id, want := range c.objects {
-			got, err := reader.ReadObject(ctx, id)
-			if importMissing && errors.Is(err, gitraw.ErrMissingObject) {
-				missing = append(missing, want)
-				continue
-			}
-			if err != nil || !same(got, want) {
+	if c.line != nil && c.line.ConfirmedLocal(ctx, repo) {
+		return nil
+	}
+	compare := func(ids []gitraw.OID, missing *[]gitraw.OID) error {
+		return repo.WithBatch(ctx, func(reader gitraw.Reader) error {
+			b, ok := reader.(*gitraw.BatchReader)
+			if !ok {
 				return ErrAudit
 			}
-		}
-		return nil
-	})
-	if err != nil {
+			var want gitraw.Object
+			return b.ReadGroup(ctx, ids, func(id gitraw.OID) int64 {
+				want = c.item(id)
+				return int64(len(want.Data))
+			}, func(id gitraw.OID, got gitraw.Object, absent bool) error {
+				if absent && missing != nil {
+					*missing = append(*missing, id)
+					return nil
+				}
+				if absent || !same(got, want) {
+					return ErrAudit
+				}
+				return nil
+			})
+		})
+	}
+	var missing []gitraw.OID
+	var collect *[]gitraw.OID
+	if importMissing {
+		collect = &missing
+	}
+	if err := compare(c.ids(), collect); err != nil {
 		return ErrAudit
 	}
 	if len(missing) == 0 {
 		return nil
 	}
-	if err := check(); err != nil {
-		return err
+	// All collisions were checked before the first write. Import only
+	// missing frames in bounded groups, keeping references unchanged
+	// until the entire installed graph has been independently re-read.
+	batch := make(map[gitraw.OID]gitraw.Object)
+	var size int64
+	flush := func() error {
+		if err := check(); err != nil {
+			return err
+		}
+		pack, err := bundle.ObjectPack(ctx, repo.Format, batch)
+		if err != nil {
+			return ErrAudit
+		}
+		defer clear(pack)
+		// Avoid a loose file per historical version after a long gap.
+		// Keep ordinary tiny increments loose to avoid one pack per write.
+		if c.line != nil && (len(missing) >= 256 || len(pack) > 8<<20) {
+			id := hex.EncodeToString(pack[len(pack)-repo.Format.RawWidth():])
+			out, err := git(ctx, repo.Root, pack, "index-pack", "--stdin", "--threads=1", "--no-rev-index")
+			if err != nil || string(out) != "pack\t"+id+"\n" {
+				return ErrUncertain
+			}
+			path := ".git/objects/pack/pack-" + id + ".pack"
+			if out, err := git(ctx, repo.Root, nil, "index-pack", "--verify", "--threads=1", "--no-rev-index", path); err != nil || len(out) != 0 {
+				return ErrUncertain
+			}
+		} else if out, err := git(ctx, repo.Root, pack, "unpack-objects", "-q"); err != nil || len(out) != 0 {
+			return ErrUncertain
+		}
+		clear(batch)
+		size = 0
+		return nil
 	}
-	batch := make(map[gitraw.OID]gitraw.Object, len(missing))
-	for _, obj := range missing {
-		batch[obj.OID] = obj
-	}
-	pack, err := bundle.ObjectPack(ctx, repo.Format, batch)
-	if err != nil {
-		return ErrAudit
-	}
-	if out, err := git(ctx, repo.Root, pack, "unpack-objects", "-q"); err != nil || len(out) != 0 {
-		return ErrUncertain
-	}
-	if err = repo.WithBatch(ctx, func(reader gitraw.Reader) error {
-		for _, obj := range missing {
-			got, err := reader.ReadObject(ctx, obj.OID)
-			if err != nil || !same(got, obj) {
+	for _, id := range missing {
+		obj := c.item(id)
+		cost := int64(len(obj.Data)) + 256
+		if len(batch) > 0 && (size+cost > 24<<20 || len(batch) >= c.left.Objects) {
+			if err := flush(); err != nil {
 				return ErrUncertain
 			}
 		}
-		return nil
-	}); err != nil {
+		batch[id] = obj
+		size += cost
+	}
+	if err := flush(); err != nil {
+		return err
+	}
+	if err := compare(missing, nil); err != nil {
 		return ErrUncertain
 	}
 	return nil

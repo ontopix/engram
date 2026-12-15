@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/ontopix/engram/internal/encrypted/bundle"
 	"github.com/ontopix/engram/internal/encrypted/checkout/host"
 )
 
@@ -142,6 +143,12 @@ func (s *stage) inspect(ctx context.Context, plan *inventoryPlan, sync bool) ([3
 	fmt.Fprintf(h, "%q %q %s\n", s.destination, s.receipt.Name, s.parent)
 	var nodes []observed
 	left := int64(maxDisk)
+	limits := bundle.ScopedLimits()
+	budget := bundle.HistoryCapacity(ctx, limits)
+	packLeft := int64(0)
+	if budget.Bytes > limits.ExpandedBytes {
+		packLeft = budget.Bytes*2 + int64(budget.Objects)*256
+	}
 	namesLeft := maxEntries - 1 // root already accounted for
 	var visit func(string, int) error
 	visit = func(name string, depth int) error {
@@ -193,10 +200,14 @@ func (s *stage) inspect(ctx context.Context, plan *inventoryPlan, sync bool) ([3
 			}
 		} else {
 			n := info.Size()
-			if n < 0 || n > maxFile || n > left {
+			available := &left
+			if budget.Bytes > limits.ExpandedBytes && filepath.Dir(name) == ".git/objects/pack" {
+				available = &packLeft
+			}
+			if n < 0 || n > maxFile || n > *available {
 				return ErrLimit
 			}
-			left -= n
+			*available -= n
 			data, err := io.ReadAll(io.LimitReader(f, n+1))
 			if err != nil || int64(len(data)) != n {
 				return ErrChanged

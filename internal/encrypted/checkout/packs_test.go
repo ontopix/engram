@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/ontopix/engram/internal/encrypted/bundle"
@@ -81,5 +82,43 @@ func TestScopedPlanRetainsLimits(t *testing.T) {
 	l.Commits = min(l.Commits, l.Objects)
 	if _, err := inventoryLayout(ctx, v, v.Range(), l, true); err != ErrLimit {
 		t.Fatal("object limit", err)
+	}
+}
+
+func TestObjectStream(t *testing.T) {
+	for _, format := range []gitraw.ObjectFormat{gitraw.SHA1, gitraw.SHA256} {
+		a, err := gitraw.ParseOID(format, strings.Repeat("a", format.HexWidth()))
+		check(t, err)
+		b, err := gitraw.ParseOID(format, strings.Repeat("b", format.HexWidth()))
+		check(t, err)
+		buf := []byte{0, '\n', 255}
+		first := a.String() + " blob 0\n\n"
+		second := b.String() + " blob 3\n" + string(buf) + "\n"
+		frame := first + second
+		checkFrame := func(data string, size int) bool {
+			w := objectCheck{ctx: t.Context(), seen: map[gitraw.OID]bool{}, want: map[gitraw.OID]gitraw.Object{
+				a: {OID: a, Type: gitraw.TypeBlob}, b: {OID: b, Type: gitraw.TypeBlob, Data: buf},
+			}}
+			for len(data) > 0 {
+				step := min(size, len(data))
+				if n, e := w.Write([]byte(data[:step])); e != nil || n != step {
+					return false
+				}
+				data = data[step:]
+			}
+			return w.complete()
+		}
+		for n := 1; n <= len(frame); n++ {
+			if !checkFrame(frame, n) || !checkFrame(second+first, n) {
+				t.Fatal("fragmented frame", n)
+			}
+			for _, bad := range []string{first, second, frame + first, frame + "a", frame[:len(frame)-1],
+				first + first, strings.Replace(frame, "blob 3", "blob 4", 1),
+				strings.Replace(frame, "blob 0", "tree 0", 1), frame[:len(frame)-2] + "X\n", strings.Repeat("a", 129)} {
+				if checkFrame(bad, n) {
+					t.Fatal("invalid inventory", n)
+				}
+			}
+		}
 	}
 }

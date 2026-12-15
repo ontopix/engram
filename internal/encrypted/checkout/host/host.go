@@ -35,3 +35,11 @@ func Identity(f *os.File, info os.FileInfo) string {
 	}
 	return fmt.Sprintf("%d/%d/%d/%d", stat.Dev, stat.Ino, sec, nsec)
 }
+
+// SpaceFor admits a large reconstruction only on the actual target
+// filesystem, reserving at most a sixteenth of its available space.
+func SpaceFor(dir string, n int64) bool {
+	var st syscall.Statfs_t
+	return n >= 0 && syscall.Statfs(dir, &st) == nil && st.Bsize > 0 && st.Bavail > 0 &&
+		uint64(n) <= uint64(st.Bavail)/16*uint64(st.Bsize)
+}
