@@ -13,7 +13,6 @@ import (
 
 	"github.com/ontopix/engram/internal/encrypted/ageprovider"
 	"github.com/ontopix/engram/internal/encrypted/bundle"
-	"github.com/ontopix/engram/internal/encrypted/checkout"
 	"github.com/ontopix/engram/internal/encrypted/checkout/host"
 	"github.com/ontopix/engram/internal/encrypted/keyvault"
 	"github.com/ontopix/engram/internal/encrypted/labsign"
@@ -38,7 +37,8 @@ type checkpoint struct {
 	Root, Branch, Marker, Checkout string
 	Pin, Digest                    string
 	Pending                        *flight
-	Install                        *checkout.Receipt
+	Install                        *installation
+	Replay                         *retainedReplay `json:",omitempty"`
 }
 
 type session struct {
@@ -63,7 +63,7 @@ func (s *session) status(st string) Result {
 	r := result(st)
 	r.Pin = s.state.Pin
 	r.Fingerprint = s.member().Pair
-	r.Recovery = s.state.Pending != nil || s.state.Install != nil
+	r.Recovery = s.state.Pending != nil || s.state.Install != nil || s.state.Replay != nil
 	return r
 }
 
@@ -198,6 +198,9 @@ func private(ctx context.Context, req Request, master []byte) (Result, error) {
 		}
 		if s.state.Pending != nil || s.state.Install != nil {
 			st = "pending"
+		}
+		if s.state.Replay != nil {
+			st = "replay"
 		}
 		return s.status(st), nil
 	}

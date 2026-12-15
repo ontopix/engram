@@ -253,7 +253,7 @@ func TestEncryptedBlockAcceptedKeysAndRetiredAncestors(t *testing.T) {
 				if retired {
 					managedGit(t, root, "commit", "--no-verify", "-m", "Retire key")
 				}
-				for _, args := range [][]string{{"push"}, {"sync"}, {"commit", "-m", "test", "--sync"}, {"config", "sync", "grant"}} {
+				for _, args := range [][]string{{"push"}, {"sync"}, {"pull"}, {"commit", "-m", "test", "--sync"}, {"config", "sync", "grant"}} {
 					assertPlaintextDenied(t, runApp(t, app, root, args...))
 				}
 			}
@@ -363,10 +363,11 @@ func TestEncryptedBlockOnlyGuardsTransport(t *testing.T) {
 	app.Handlers[encrypted] = inner
 	RegisterEncryptedBlock(app)
 	assertPlaintextDenied(t, runApp(t, app, root, "push"))
+	assertPlaintextDenied(t, runApp(t, app, root, "pull", "--abort"))
+	assertPlaintextDenied(t, runApp(t, app, root, "pull", "--continue"))
 	for _, args := range [][]string{
 		{"shared"}, {"status"}, {"config", "sync", "show"}, {"config", "sync", "revoke"},
 		{"commit", "--dry-run"}, {"commit", "-m", "ok"}, {"commit", "--no-sync", "-m", "ok"},
-		{"pull", "--abort"}, {"pull", "--continue"},
 	} {
 		if result := runApp(t, app, root, args...); result.Outcome != cli.OutcomeOK {
 			t.Fatalf("local operation %v failed: %#v", args, result)

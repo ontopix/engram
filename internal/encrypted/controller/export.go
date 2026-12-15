@@ -54,7 +54,7 @@ func (s *session) export(ctx context.Context, h history) (Result, error) {
 		if dir == "" {
 			return Result{}, ErrAccess
 		}
-		allowed := false
+		var selectedRing *ring
 		for i := 1; i < len(h.last().boxes); i++ {
 			r, err := s.unwrap(ctx, h, i)
 			if errors.Is(err, ErrAccess) {
@@ -67,26 +67,23 @@ func (s *session) export(ctx context.Context, h history) (Result, error) {
 				return Result{}, ErrTrust
 			}
 			rs[r.Scope] = r
-			covered := r.Scope == dir || strings.HasPrefix(dir, r.Scope+"/")
-			if !covered && !strings.HasPrefix(r.Scope, dir+"/") {
+			if dir != r.Scope && !strings.HasPrefix(dir, r.Scope+"/") {
 				continue
 			}
-			data, err := s.projection(ctx, h, r, at)
-			if err != nil {
-				return Result{}, err
+			if at < len(h)-len(r.History) {
+				continue
 			}
-			if covered {
-				allowed = true
-			}
-			for p, b := range data {
-				if _, ok := files[p]; ok {
-					return Result{}, ErrTrust
-				}
-				files[p] = b
+			// The chosen chapter already includes its historical descendants.
+			if selectedRing == nil || len(r.Scope) > len(selectedRing.Scope) {
+				selectedRing = r
 			}
 		}
-		if !allowed {
+		if selectedRing == nil {
 			return Result{}, ErrAccess
+		}
+		files, err = s.projection(ctx, h, selectedRing, at)
+		if err != nil {
+			return Result{}, err
 		}
 	}
 	selected := make(map[string][]byte)

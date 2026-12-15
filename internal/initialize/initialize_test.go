@@ -2,6 +2,7 @@ package initialize
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -1339,8 +1340,19 @@ func TestInitializeIncludesExistingPubkeys(t *testing.T) {
 		}
 	}
 	initializer := newInitializer(t)
+	approve := managedwrite.WithKeyAuthority(t.Context(), func(_ context.Context, _, _, base string, before, after map[string][]byte) error {
+		if base != "" || len(before) != 0 || len(after) != len(names) {
+			return errors.New("unexpected initialization")
+		}
+		for _, name := range names {
+			if !bytes.Equal(after[name], data) {
+				return errors.New("unexpected declaration")
+			}
+		}
+		return nil
+	})
 	for _, dryRun := range []bool{true, false} {
-		result, err := initializer.Run(t.Context(), root, Options{DryRun: dryRun, Identity: testIdentity()})
+		result, err := initializer.Run(approve, root, Options{DryRun: dryRun, Identity: testIdentity()})
 		if err != nil || result.Validation.HasErrors() || (result.Accepted.Commit == nil) != dryRun {
 			t.Fatalf("dry_run=%v: result=%#v, error=%v", dryRun, result, err)
 		}

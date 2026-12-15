@@ -1,0 +1,142 @@
+//go:build (darwin && arm64 && !ios) || (linux && !android && (amd64 || arm64))
+
+package controller
+
+import (
+	"bytes"
+	"context"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync/atomic"
+	"time"
+
+	"github.com/ontopix/engram/internal/encrypted/ageprovider"
+	"github.com/ontopix/engram/internal/encrypted/checkout/host"
+	"github.com/ontopix/engram/internal/encrypted/keyvault"
+	"github.com/ontopix/engram/internal/encrypted/securestate"
+	"github.com/ontopix/engram/internal/managedread"
+	"github.com/ontopix/engram/internal/pubkeys"
+	"github.com/ontopix/engram/internal/snapshot"
+)
+
+func declarations(tree *snapshot.Tree) map[string][]byte {
+	files := map[string][]byte{}
+	for p, f := range tree.Files {
+		if f.Role == snapshot.RolePubkey {
+			files[p] = bytes.Clone(f.Data)
+		}
+	}
+	return files
+}
+
+// ApproveKeys binds an explicit operator request to the exact declaration
+// paths and bytes already selected, never to the generic permission to run
+// hooks. It deliberately returns no private material. Capture precedes the
+// operation lease, so rechecking the base, branch and contents is mandatory.
+func ApproveKeys(ctx context.Context, home, root string, master []byte, init bool) (KeyApproval, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if !host.TrustedGit() {
+		return nil, ErrCapability
+	}
+	dir, err := filepath.Abs(root)
+	if err != nil {
+		return nil, ErrConflict
+	}
+	state, err := securestate.Open(ctx, home)
+	if err != nil {
+		return nil, ErrCapability
+	}
+	defer state.Close()
+	age, err := ageprovider.Open(ctx, os.Getenv("ENGRAM_AGE_DIR"))
+	if err != nil {
+		return nil, ErrCapability
+	}
+	keys, err := keyvault.Open(ctx, filepath.Join(home, "identity"), master, age)
+	if err != nil {
+		return nil, ErrTrust
+	}
+	defer keys.Destroy()
+	if keys.Public.Role != "member" {
+		return nil, ErrTrust
+	}
+	s := session{keys: keys, master: master, store: state}
+	if err = s.load(); err != nil || s.state.Pending != nil || s.state.Install != nil || s.state.Replay != nil {
+		return nil, ErrTrust
+	}
+	var before, after map[string][]byte
+	var base, branch, physical string
+	if init {
+		if s.old != nil {
+			return nil, ErrTrust
+		}
+		input, err := snapshot.OpenFS(dir)
+		if err != nil {
+			return nil, ErrConflict
+		}
+		defer input.Close()
+		tree, err := snapshot.Load(input)
+		if err != nil {
+			return nil, ErrTrust
+		}
+		after = declarations(tree)
+	} else {
+		store, err := managedread.Open(ctx, dir)
+		if err != nil || store.Repository().Head == nil {
+			return nil, ErrConflict
+		}
+		repo := store.Repository()
+		dir = repo.Root
+		base = repo.Head.String()
+		branch = repo.HeadRef
+		if s.old != nil && (s.state.Root != dir || s.state.Branch != branch || !s.bound(ctx)) {
+			return nil, ErrTrust
+		}
+		physical = identity(dir)
+		if physical == "" {
+			return nil, ErrConflict
+		}
+		current, err := store.Accepted(ctx)
+		if err != nil || current.Snapshot == nil {
+			return nil, ErrTrust
+		}
+		staged, err := store.Staged(ctx)
+		if err != nil || staged.Snapshot == nil {
+			return nil, ErrTrust
+		}
+		before = declarations(current.Snapshot.Tree)
+		after = declarations(staged.Snapshot.Tree)
+	}
+	old, err := pubkeys.Build(before)
+	if err != nil {
+		return nil, ErrTrust
+	}
+	next, err := pubkeys.Build(after)
+	if err != nil {
+		return nil, ErrTrust
+	}
+	authority := writers(old)
+	if len(authority) == 0 {
+		// A fresh store has no accepted key. The operator must explicitly
+		// unlock an independently provisioned root identity for bootstrap.
+		if s.old != nil {
+			return nil, ErrTrust
+		}
+		authority = writers(next)
+	}
+	if !slices.Contains(authority, s.member()) || len(writers(next)) == 0 {
+		return nil, ErrAccess
+	}
+	var consumed atomic.Bool
+	return func(ctx context.Context, actual, ref, parent string, from, to map[string][]byte) error {
+		if consumed.Swap(true) || parent != base || !maps.EqualFunc(before, from, bytes.Equal) || !maps.EqualFunc(after, to, bytes.Equal) {
+			return ErrTrust
+		}
+		if !init && (actual != dir || ref != branch || identity(actual) != physical) {
+			return ErrTrust
+		}
+		return ctx.Err()
+	}, nil
+}

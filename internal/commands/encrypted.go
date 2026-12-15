@@ -9,6 +9,7 @@ import (
 
 	"github.com/ontopix/engram/internal/cli"
 	"github.com/ontopix/engram/internal/encrypted/controller"
+	"github.com/ontopix/engram/internal/managedwrite"
 )
 
 func registerEncrypted(app *cli.App, registry string) {
@@ -18,7 +19,7 @@ func registerEncrypted(app *cli.App, registry string) {
 		}
 		app.Handlers[c.Name] = cli.HandlerFunc(func(ctx context.Context, inv *cli.Invocation) cli.Result {
 			arg := func(name string) string { s, _ := inv.Options.One(name); return s }
-			req := controller.Request{Action: string(inv.Command.Name), Store: inv.Globals.Store, Registry: registry,
+			req := controller.Request{Action: string(inv.Command.Name), Store: inv.Globals.Store, Registry: registry, Continue: inv.Options.Has("continue"), Abort: inv.Options.Has("abort"),
 				Home: arg("home"), Path: arg("path"), In: arg("in"), Out: arg("out"), Remote: arg("remote"), Ref: arg("ref"),
 				Pin: arg("pin"), RootKey: arg("root-key"), To: arg("to"), Revision: arg("revision"), Name: arg("name"), Email: arg("email"), NewEmpty: inv.Options.Has("new-empty")}
 			var master []byte
@@ -67,6 +68,53 @@ func registerEncrypted(app *cli.App, registry string) {
 				_, err := fmt.Fprintln(w, strings.Join(lines, "\n"))
 				return err
 			})}
+		})
+	}
+}
+
+// Resolve the explicit host authority before entering the clone lease.
+// Neither the unlock key nor a private signing key reaches preparation
+// hooks. Managedwrite must still match the sealed final candidate.
+func registerKeyApproval(app *cli.App) {
+	for _, name := range []cli.CommandName{cli.CommandInit, cli.CommandCommit} {
+		inner := app.Handlers[name]
+		if inner == nil {
+			continue
+		}
+		app.Handlers[name] = cli.HandlerFunc(func(ctx context.Context, inv *cli.Invocation) cli.Result {
+			home, ok := inv.Options.One("key-home")
+			if !ok {
+				return inner.Run(ctx, inv)
+			}
+			if inv.Options.Has("dry-run") || inv.Options.Has("sync") || home == "" {
+				return commandError(cli.ErrorUsage, "--key-home requires explicit local acceptance")
+			}
+			if app.Stdin == nil {
+				return commandError(cli.ErrorTrust, "key changes require an unlocked identity")
+			}
+			master, err := io.ReadAll(io.LimitReader(app.Stdin, 33))
+			defer clear(master)
+			if err != nil || len(master) != 32 {
+				return commandError(cli.ErrorTrust, "expected a 32-byte unlock key on standard input")
+			}
+			var root string
+			if name == cli.CommandInit {
+				root = "."
+				if len(inv.Arguments) > 0 {
+					root = inv.Arguments[0]
+				}
+			} else {
+				root, err = selectedStore(inv)
+				if err != nil {
+					return commandError(cli.ErrorRepository, "unable to identify the managed store")
+				}
+			}
+			approval, err := controller.ApproveKeys(ctx, home, root, master, name == cli.CommandInit)
+			clear(master)
+			if err != nil {
+				return commandError(cli.ErrorTrust, "cannot authorize public key changes against the accepted root")
+			}
+			return inner.Run(managedwrite.WithKeyAuthority(ctx, approval), inv)
 		})
 	}
 }

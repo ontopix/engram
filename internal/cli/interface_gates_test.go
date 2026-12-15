@@ -34,7 +34,7 @@ func (g commandGolden) storeVariant() []string {
 // the interface gate which makes a command addition, removal, rename, usage
 // change, or store-policy change an explicit protocol review.
 var protocolCommandGoldens = []commandGolden{
-	{CommandInit, []string{"init"}, "engram init [PATH] [--schema TYPE_REF]... [--dry-run]", []string{"init", "--dry-run"}, StoreForbidden},
+	{CommandInit, []string{"init"}, "engram init [PATH] [--schema TYPE_REF]... [--key-home DIR] [--dry-run]", []string{"init", "--dry-run"}, StoreForbidden},
 	{CommandClone, []string{"clone"}, "engram clone URL [PATH]", []string{"clone", "https://example.test/memory.git", "memory"}, StoreForbidden},
 	{CommandAttach, []string{"attach"}, "engram attach STORE [--project PATH] [--memory-file FILE]", []string{"attach", "memory"}, StoreForbidden},
 	{CommandDetach, []string{"detach"}, "engram detach STORE [--project PATH] [--memory-file FILE]", []string{"detach", "memory"}, StoreForbidden},
@@ -60,7 +60,7 @@ var protocolCommandGoldens = []commandGolden{
 	{CommandSchemaList, []string{"schema", "list"}, "engram schema list [--at PATH]", []string{"schema", "list"}, StoreAllowed},
 	{CommandSchemaShow, []string{"schema", "show"}, "engram schema show TYPE_REF [--at PATH]", []string{"schema", "show", "note@v1"}, StoreAllowed},
 	{CommandSchemaCopy, []string{"schema", "copy"}, "engram schema copy TYPE_REF [--to SCOPE] [--dry-run]", []string{"schema", "copy", "note@v1", "--dry-run"}, StoreAllowed},
-	{CommandCommit, []string{"commit"}, "engram commit -m MESSAGE [--sync|--no-sync]\nengram commit --dry-run [-m MESSAGE]", []string{"commit", "--dry-run"}, StoreAllowed},
+	{CommandCommit, []string{"commit"}, "engram commit -m MESSAGE [--key-home DIR] [--sync|--no-sync]\nengram commit --dry-run [-m MESSAGE]", []string{"commit", "--dry-run"}, StoreAllowed},
 	{CommandRevert, []string{"revert"}, "engram revert COMMIT [-m MESSAGE] [--dry-run]", []string{"revert", "HEAD", "--dry-run"}, StoreAllowed},
 	{CommandHooksList, []string{"hooks", "list"}, "engram hooks list [--state accepted|working|staged]", []string{"hooks", "list"}, StoreAllowed},
 	{CommandHooksTrust, []string{"hooks", "trust"}, "engram hooks trust [--state accepted|working|staged]", []string{"hooks", "trust"}, StoreAllowed},
@@ -77,7 +77,7 @@ var protocolCommandGoldens = []commandGolden{
 	{CommandEncryptedPush, []string{"encrypted", "push"}, "engram encrypted push --home DIR [--store PATH --remote REMOTE --ref REF --new-empty]", []string{"encrypted", "push", "--home", "local"}, StoreConditional},
 	{CommandEncryptedClone, []string{"encrypted", "clone"}, "engram encrypted clone --home DIR --remote REMOTE --ref REF --pin PIN --to PATH [--root-key FILE] [--name NAME --email EMAIL]", []string{"encrypted", "clone", "--home", "local", "--remote", "example", "--ref", "refs/heads/main", "--pin", strings.Repeat("b", 40), "--to", "target"}, StoreForbidden},
 	{CommandEncryptedExport, []string{"encrypted", "export"}, "engram encrypted export --home DIR --remote REMOTE --ref REF --pin PIN --to PATH [--root-key FILE] [--path DIRECTORY] [--revision OID]", []string{"encrypted", "export", "--home", "local", "--remote", "example", "--ref", "refs/heads/main", "--pin", strings.Repeat("a", 64), "--to", "target"}, StoreForbidden},
-	{CommandEncryptedPull, []string{"encrypted", "pull"}, "engram encrypted pull --home DIR", []string{"encrypted", "pull", "--home", "local"}, StoreForbidden},
+	{CommandEncryptedPull, []string{"encrypted", "pull"}, "engram encrypted pull --home DIR [--continue|--abort]", []string{"encrypted", "pull", "--home", "local"}, StoreForbidden},
 	{CommandEncryptedSync, []string{"encrypted", "sync"}, "engram encrypted sync --home DIR", []string{"encrypted", "sync", "--home", "local"}, StoreForbidden},
 	{CommandEncryptedStatus, []string{"encrypted", "status"}, "engram encrypted status --home DIR", []string{"encrypted", "status", "--home", "local"}, StoreForbidden},
 	{CommandEncryptedRecover, []string{"encrypted", "recover"}, "engram encrypted recover --home DIR", []string{"encrypted", "recover", "--home", "local"}, StoreForbidden},

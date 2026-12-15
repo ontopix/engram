@@ -42,7 +42,7 @@ cp -- "$(dirname "$0")/check.c" "$tmp/check.c"
 (
     cd "$tmp"
     echo 'adbdd8f16149e81ac6078a03aca6fc03b592b89ef7b5ed83841c086191be3349  source.tar.gz' | sha256sum -c -
-    tar -xzf source.tar.gz
+    tar --no-same-owner -xzf source.tar.gz
     cd libsodium-1.0.22
     CC=cc CFLAGS='-Os -ffunction-sections -fdata-sections' \
         ./configure --disable-shared --enable-static --prefix="$tmp/local"

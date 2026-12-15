@@ -23,6 +23,7 @@ func RegisterReference(app *cli.App) {
 		registerEncrypted(app, "")
 		RegisterEncryptedBlock(app)
 		RegisterOperationLease(app)
+		registerKeyApproval(app)
 		return
 	}
 	RegisterReferenceAt(app, filepath.Join(root, "engram", "hook-trust-v1.json"))
@@ -44,6 +45,7 @@ func RegisterReferenceAt(app *cli.App, registryPath string) {
 	registerEncrypted(app, registryPath)
 	RegisterEncryptedBlock(app)
 	RegisterOperationLease(app)
+	registerKeyApproval(app)
 }
 
 func registerReferenceBase(app *cli.App) {

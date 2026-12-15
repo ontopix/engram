@@ -29,7 +29,7 @@ type Request struct {
 	Action, Home, Store, Path, In, Out      string
 	Remote, Ref, Pin, RootKey, To, Revision string
 	Name, Email, Registry                   string
-	NewEmpty                                bool
+	NewEmpty, Continue, Abort               bool
 }
 
 type Result struct {
@@ -66,7 +66,9 @@ func parseKeys(t *snapshot.Tree) (*pubkeys.Tree, error) {
 	}
 	data := make(map[string][]byte)
 	for p, f := range t.Files {
-		data[p] = f.Data
+		if f.Role == snapshot.RolePubkey {
+			data[p] = f.Data
+		}
 	}
 	keys, err := pubkeys.Build(data)
 	if err != nil {
@@ -113,3 +115,7 @@ func Run(ctx context.Context, req Request, master []byte) (Result, error) {
 	}
 	return private(ctx, req, master)
 }
+
+// KeyApproval can authorize a single captured transition. A key-home
+// argument supplies authority independently of the files being reviewed.
+type KeyApproval func(context.Context, string, string, string, map[string][]byte, map[string][]byte) error

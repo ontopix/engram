@@ -131,13 +131,17 @@ check_keys() {
 accept() {
     local changes
     cli --quiet -s "$1" add --all
-    cli --quiet -s "$1" commit --no-sync -m "$2"
+    if [[ -n ${3:-} ]]; then
+        cli --quiet -s "$1" commit --no-sync -m "$2" --key-home "$lab/home-$3" <"$3.unlock"
+    else
+        cli --quiet -s "$1" commit --no-sync -m "$2"
+    fi
     changes=$(git_local -C "$1" status --porcelain)
     [[ -z $changes ]] || fail "dirty store after commit"
 }
 
-printf '%s\n' 'Creating three disposable identities'
-for actor in a b c; do
+printf '%s\n' 'Creating four disposable identities'
+for actor in a b c d; do
     mkdir -m 700 "$lab/home-$actor"
     dd if=/dev/urandom of="$actor.unlock" bs=32 count=1 2>/dev/null
     [[ $(wc -c <"$actor.unlock") -eq 32 ]] || fail "short unlock key"
@@ -152,7 +156,7 @@ cli --quiet init "$source_store"
 [[ $(git_local -C "$source_store" config --local --get user.email) == a@example.test ]] || fail "wrong author"
 check_keys .
 printf '\nSynthetic parent marker.\n' >>"$source_store/README.md"
-for directory in notes sibling; do
+for directory in notes notes/deep sibling; do
     mkdir "$source_store/$directory"
     cat >"$source_store/$directory/README.md" <<EOF
 ---
@@ -166,11 +170,12 @@ EOF
 done
 cli --quiet -s "$source_store" fmt
 cli --quiet -s "$source_store" new note@v1 notes/inside.md --description "Synthetic child record."
+cli --quiet -s "$source_store" new note@v1 notes/deep/proof.md --description "Synthetic nested record."
 cli --quiet -s "$source_store" new note@v1 sibling/outside.md --description "Synthetic sibling record."
 mkdir -p "$source_store/.engram/pubkeys" "$source_store/notes/.engram/pubkeys"
 cp a.pub b.pub "$source_store/.engram/pubkeys/"
 cp c.pub "$source_store/notes/.engram/pubkeys/"
-accept "$source_store" "Add synthetic records and public keys"
+accept "$source_store" "Add synthetic records and public keys" a
 check_keys . a.pub b.pub
 check_keys notes a.pub b.pub c.pub
 check_keys sibling a.pub b.pub
@@ -204,7 +209,9 @@ before=$(git_local -C "$source_store" rev-parse HEAD)
 [[ $(git_local -C "$peer" rev-parse HEAD) == "$before" ]] || fail "clone history differs"
 cmp "$source_store/sibling/outside.md" "$peer/sibling/outside.md"
 cli --quiet -s "$peer" new note@v1 notes/from-b.md --description "Synthetic update from B."
-accept "$peer" "Add a note from B"
+mkdir -p "$peer/notes/deep/.engram/pubkeys"
+cp d.pub "$peer/notes/deep/.engram/pubkeys/"
+accept "$peer" "Add a note from B" b
 after=$(git_local -C "$peer" rev-parse HEAD)
 [[ $after != "$before" ]] || fail "B did not create a commit"
 [[ $(git_local -C "$peer" log -1 --format=%ae) == b@example.test ]] || fail "wrong B author"
@@ -214,6 +221,9 @@ next_pin=$(encrypted ok b push)
 encrypted ok a pull
 [[ $(git_local -C "$source_store" rev-parse HEAD) == "$after" ]] || fail "A did not integrate B's commit"
 cmp "$peer/notes/from-b.md" "$source_store/notes/from-b.md"
+encrypted ok c export "${access[@]}" --path notes --revision "$pin" --to "$lab/before-split"
+cmp before-split/deep/proof.md child/deep/proof.md
+[[ ! -e before-split/deep/.engram/pubkeys/d.pub ]] || fail "future declaration in historical view"
 printf '%s\n' 'Verifying backup and a late root admission'
 encrypted ok b backup --out "$lab/b.backup"
 mkdir -m 700 "$lab/home-restored"
@@ -221,27 +231,38 @@ cp b.unlock restored.unlock
 encrypted ok restored restore --in "$lab/b.backup"
 encrypted ok restored public --out "$lab/restored.pub"
 cmp b.pub restored.pub
-mkdir -m 700 "$lab/home-d"
-dd if=/dev/urandom of=d.unlock bs=32 count=1 2>/dev/null
-encrypted ok d identity --out "$lab/d.pub"
 encrypted denied d clone "${access[@]}" --to "$lab/early"
 [[ ! -e $lab/early ]] || fail "premature admission"
 cp d.pub "$source_store/.engram/pubkeys/"
-accept "$source_store" "Introduce a late root key"
+latest=$(git_local -C "$source_store" rev-parse HEAD)
+cli --quiet -s "$source_store" add --all
+for rejected in missing d; do
+    rc=0
+    opts=()
+    if [[ $rejected == d ]]; then opts=(--key-home "$lab/home-d"); fi
+    cli --format json -s "$source_store" commit --no-sync -m "Unauthorized" ${opts[@]+"${opts[@]}"} <d.unlock >report.json || rc=$?
+    [[ $rc == 2 && $(git_local -C "$source_store" rev-parse HEAD) == "$latest" ]] || fail "premature local acceptance"
+    python3 -I -c 'import json; assert json.load(open("report.json"))["error"]["kind"] == "trust"'
+done
+accept "$source_store" "Introduce a late root key" a
 admission=$(encrypted ok a push)
 [[ $admission != "$next_pin" ]] || fail "unchanged admission"
 encrypted ok d clone "${access[@]}" --to "$lab/late"
 git_local -C "$lab/late" cat-file -e "$before^{commit}"
 cmp "$lab/late/notes/from-b.md" "$peer/notes/from-b.md"
 encrypted ok c export "${access[@]}" --path notes --revision "$pin" --to "$lab/old-notes"
+encrypted ok c export "${access[@]}" --path notes --revision "$next_pin" --to "$lab/split"
+cmp split/deep/proof.md child/deep/proof.md
+cmp split/deep/.engram/pubkeys/d.pub d.pub
 [[ ! -e old-notes/from-b.md ]] || fail "export did not honor revision"
 cmp old-notes/inside.md child/inside.md
 
 printf '%s\n' 'Checking removal and newly published content'
 mv "$source_store/.engram/pubkeys/d.pub" removed-d.pub
+mv "$source_store/notes/deep/.engram/pubkeys/d.pub" removed-deep-d.pub
 mv "$source_store/notes/.engram/pubkeys/c.pub" removed-c.pub
 cli --quiet -s "$source_store" new note@v1 notes/later.md --description "Synthetic post-removal canary."
-accept "$source_store" "Remove two public keys"
+accept "$source_store" "Remove two public keys" a
 last=$(encrypted ok a push)
 [[ $last != "$admission" ]] || fail "unchanged removal"
 encrypted denied d pull

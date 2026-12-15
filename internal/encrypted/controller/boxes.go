@@ -76,13 +76,21 @@ func materialize(ctx context.Context, v *bundle.Verified) (*image, error) {
 	return m, nil
 }
 
-// A ring wraps only data identities for this one scope, never any
+// A ring wraps only data identities for the permitted subtree, never any
 // environment private key. Chapter numbers and indexes are secret too.
 // A new publication gets a fresh data key even after a removal or move.
 // New members can recover previous ciphertext without repacking Git.
+type section struct {
+	Scope  string
+	Box    int
+	Secret []byte
+}
+
+// A chapter names the exact scopes present at this revision. A later
+// split or removal cannot change which boxes a historical export needs.
 type chapter struct {
-	Number, Box int
-	Secret      []byte
+	Number   int
+	Sections []section
 }
 type ring struct {
 	Channel, Scope string
@@ -94,7 +102,9 @@ type rings map[string]*ring
 func (rs rings) clear() {
 	for _, r := range rs {
 		for _, ch := range r.History {
-			clear(ch.Secret)
+			for _, part := range ch.Sections {
+				clear(part.Secret)
+			}
 		}
 	}
 }
@@ -157,33 +167,37 @@ func (s *session) unwrap(ctx context.Context, h history, i int) (*ring, error) {
 	}
 	for j, ch := range r.History {
 		n := len(h) - len(r.History) + j + 1
-		if ch.Number != n || len(ch.Secret) != 77 || ch.Box < 0 || ch.Box >= len(h[n-1].boxes) || (ch.Box == 0) != (i == 0) {
+		if ch.Number != n || len(ch.Sections) == 0 || len(ch.Sections) > len(h[n-1].boxes) || ch.Sections[0].Scope != r.Scope ||
+			i == 0 && len(ch.Sections) != 1 {
 			return nil, ErrTrust
 		}
+		for k, part := range ch.Sections {
+			if len(part.Secret) != 77 || part.Box < 0 || part.Box >= len(h[n-1].boxes) || (part.Box == 0) != (i == 0) {
+				return nil, ErrTrust
+			}
+			if k != 0 && (ch.Sections[k-1].Box >= part.Box || ch.Sections[k-1].Scope >= part.Scope || !strings.HasPrefix(part.Scope, r.Scope+"/")) {
+				return nil, ErrTrust
+			}
+		}
 	}
-	if r.History[len(r.History)-1].Box != i {
+	if r.History[len(r.History)-1].Sections[0].Box != i {
 		return nil, ErrTrust
 	}
 	return &r, nil
 }
 
 func (s *session) seal(ctx context.Context, r record, m *image, v *bundle.Verified, prior rings) (outergit.Envelope, error) {
-	var boxes []box
-	for i, scope := range m.keys.Scopes() {
+	scopes := m.keys.Scopes()
+	boxes := make([]box, len(scopes))
+	sections := make([]section, len(scopes))
+	used := 4
+	for i, scope := range scopes {
 		secret, recipient, err := s.age.Generate(ctx)
 		if err != nil {
 			return outergit.Envelope{}, ErrCapability
 		}
 		defer clear(secret)
-		kr := &ring{Channel: r.Channel, Scope: scope}
-		if old := prior[scope]; old != nil {
-			kr.History = old.History
-		}
-		kr.History = append(kr.History, chapter{r.Number, i, secret})
-		wrapped, err := s.wrap(ctx, kr, m.keys.Effective(scope))
-		if err != nil {
-			return outergit.Envelope{}, err
-		}
+		sections[i] = section{scope, i, secret}
 		encrypt := func(ctx context.Context, src io.Reader) ([]byte, error) {
 			return s.age.Encrypt(ctx, ageprovider.Data, []string{recipient}, io.NopCloser(src))
 		}
@@ -214,7 +228,35 @@ func (s *session) seal(ctx context.Context, r record, m *image, v *bundle.Verifi
 				return outergit.Envelope{}, err
 			}
 		}
-		boxes = append(boxes, box{wrapped, data})
+		used += len(data) + 8
+		if used > maxPacket {
+			return outergit.Envelope{}, ErrLimit
+		}
+		boxes[i].data = data
+	}
+	for i, scope := range scopes {
+		kr := &ring{Channel: r.Channel, Scope: scope}
+		if old := prior[scope]; old != nil {
+			kr.History = old.History
+		}
+		ch := chapter{Number: r.Number, Sections: []section{sections[i]}}
+		if i > 0 {
+			for _, sub := range sections[i+1:] {
+				if strings.HasPrefix(sub.Scope, scope+"/") {
+					ch.Sections = append(ch.Sections, sub)
+				}
+			}
+		}
+		kr.History = append(kr.History, ch)
+		wrapped, err := s.wrap(ctx, kr, m.keys.Effective(scope))
+		if err != nil {
+			return outergit.Envelope{}, err
+		}
+		used += len(wrapped)
+		if used > maxPacket {
+			return outergit.Envelope{}, ErrLimit
+		}
+		boxes[i].ring = wrapped
 	}
 	return s.sign(r, boxes)
 }
@@ -265,33 +307,25 @@ func (s *session) full(ctx context.Context, h history, rs rings, at int) (*bundl
 		return nil, nil, err
 	}
 	rs[""] = root
+	for i := 1; i < len(h.last().boxes); i++ {
+		r, err := s.unwrap(ctx, h, i)
+		if err != nil || rs[r.Scope] != nil {
+			return nil, nil, ErrTrust
+		}
+		rs[r.Scope] = r
+	}
 	var current, selected *bundle.Verified
 	var view, atView *image
 	for i, p := range h {
-		current, view, err = s.openRange(ctx, p, root.History[i].Secret, current)
+		current, view, err = s.openRange(ctx, p, root.History[i].Sections[0].Secret, current)
 		if err != nil {
+			return nil, nil, err
+		}
+		if err = s.validateChapters(ctx, h, rs, view, i); err != nil {
 			return nil, nil, err
 		}
 		if i == at {
 			selected, atView = current, view
-		}
-	}
-	for i, scope := range view.keys.Scopes() {
-		if i > 0 {
-			r, err := s.unwrap(ctx, h, i)
-			if err != nil || r.Scope != scope {
-				return nil, nil, ErrTrust
-			}
-			rs[scope] = r
-		}
-		if !slices.Equal(rs[scope].Members, members(view.keys.Effective(scope))) {
-			return nil, nil, ErrTrust
-		}
-		if i > 0 {
-			data, err := s.projection(ctx, h, rs[scope], len(h)-1)
-			if err != nil || !sameFiles(data, view.byScope[scope]) {
-				return nil, nil, ErrTrust
-			}
 		}
 	}
 	if selected == nil {
@@ -312,26 +346,101 @@ func sameFiles(a, b map[string][]byte) bool {
 	return true
 }
 
+// Verify every secret that could be forwarded, including keys for a
+// descendant that no longer has a separate scope. Each box is decrypted
+// once per revision, even if several ancestors refer to it.
+func (s *session) validateChapters(ctx context.Context, h history, rs rings, view *image, at int) error {
+	scopes := view.keys.Scopes()
+	checked := map[int][]byte{}
+	if at == len(h)-1 && len(rs) != len(scopes) {
+		return ErrTrust
+	}
+	for scope, r := range rs {
+		if at == len(h)-1 && !slices.Equal(r.Members, members(view.keys.Effective(scope))) {
+			return ErrTrust
+		}
+		if scope == "" {
+			continue
+		}
+		start := len(h) - len(r.History)
+		if at < start {
+			if at+1 == start && slices.Contains(scopes, scope) {
+				return ErrTrust
+			}
+			continue
+		}
+		ch := r.History[at-start]
+		count := 0
+		for i, name := range scopes {
+			if name != scope && !strings.HasPrefix(name, scope+"/") {
+				continue
+			}
+			if count >= len(ch.Sections) {
+				return ErrTrust
+			}
+			sec := ch.Sections[count]
+			if sec.Scope != name || sec.Box != i {
+				return ErrTrust
+			}
+			count++
+			if key, ok := checked[i]; ok {
+				if !bytes.Equal(key, sec.Secret) {
+					return ErrTrust
+				}
+				continue
+			}
+			files, err := s.openSection(ctx, h[at], sec)
+			if err != nil || !sameFiles(files, view.byScope[name]) {
+				return ErrTrust
+			}
+			checked[i] = sec.Secret
+		}
+		if count == 0 || count != len(ch.Sections) {
+			return ErrTrust
+		}
+	}
+	return nil
+}
+
+func (s *session) openSection(ctx context.Context, p publication, sec section) (map[string][]byte, error) {
+	if sec.Box <= 0 || sec.Box >= len(p.boxes) {
+		return nil, ErrTrust
+	}
+	raw := p.boxes[sec.Box].data
+	plain, err := s.age.Decrypt(ctx, ageprovider.Data, 1, sec.Secret, io.NopCloser(bytes.NewReader(raw)))
+	if err != nil {
+		return nil, ErrTrust
+	}
+	defer clear(plain)
+	var proj projection
+	if !canonical(plain, &proj) || proj.Channel != p.Channel || proj.Number != p.Number || proj.Scope != sec.Scope || len(proj.Files) == 0 {
+		return nil, ErrTrust
+	}
+	for name := range proj.Files {
+		if !strings.HasPrefix(name, proj.Scope+"/") || !safeFile(name) {
+			return nil, ErrTrust
+		}
+	}
+	return proj.Files, nil
+}
+
 func (s *session) projection(ctx context.Context, h history, r *ring, at int) (map[string][]byte, error) {
 	j := at + len(r.History) - len(h)
 	if j < 0 {
 		return nil, ErrAccess
 	}
-	ch := r.History[j]
-	raw := h[at].boxes[ch.Box].data
-	plain, err := s.age.Decrypt(ctx, ageprovider.Data, 1, ch.Secret, io.NopCloser(bytes.NewReader(raw)))
-	if err != nil {
-		return nil, ErrTrust
-	}
-	defer clear(plain)
-	var p projection
-	if !canonical(plain, &p) || p.Channel != r.Channel || p.Number != at+1 || p.Scope != r.Scope || len(p.Files) == 0 {
-		return nil, ErrTrust
-	}
-	for name := range p.Files {
-		if !strings.HasPrefix(name, p.Scope+"/") || !safeFile(name) {
-			return nil, ErrTrust
+	files := make(map[string][]byte)
+	for _, sec := range r.History[j].Sections {
+		subset, err := s.openSection(ctx, h[at], sec)
+		if err != nil {
+			return nil, err
+		}
+		for name, data := range subset {
+			if _, exists := files[name]; exists {
+				return nil, ErrTrust
+			}
+			files[name] = data
 		}
 	}
-	return p.Files, nil
+	return files, nil
 }

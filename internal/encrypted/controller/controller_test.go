@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -152,7 +153,7 @@ func TestNativeScopedChain(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer clear(key)
-		kr := &ring{Channel: r.Channel, History: []chapter{{r.Number, 0, key}}}
+		kr := &ring{Channel: r.Channel, History: []chapter{{r.Number, []section{{"", 0, key}}}}}
 		wrap, err := s.wrap(ctx, kr, root(who).Effective(""))
 		if err != nil {
 			t.Fatal(err)
@@ -222,4 +223,54 @@ func TestNativeScopedChain(t *testing.T) {
 	deny([]outergit.Entry{first, tampered})
 	s.state.Anchor = signing(public(b.Public))
 	deny(good)
+	testHistoricalChapters(t, &s)
+}
+
+// Keep the newest scope valid and change only a historical chapter.
+// The old secret would otherwise travel to a newly admitted member.
+func testHistoricalChapters(t *testing.T, s *session) {
+	ctx := t.Context()
+	a, b := sampleKey(t, "alice"), sampleKey(t, "bob")
+	tree, err := pubkeys.Build(map[string][]byte{".engram/pubkeys/a.pub": a.Bytes(), "notes/.engram/pubkeys/b.pub": b.Bytes()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &image{keys: tree, byScope: map[string]map[string][]byte{"notes": {"notes/README.md": []byte("notes only")}}}
+	rs := rings{"": {Members: members(tree.Effective(""))}, "notes": {Scope: "notes", Members: members(tree.Effective("notes"))}}
+	defer rs.clear()
+	h := history{}
+	for n := 1; n <= 2; n++ {
+		key, to, err := s.age.Generate(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := record{Channel: strings.Repeat("c", 32), Number: n}
+		raw, err := json.Marshal(projection{r.Channel, n, "notes", m.byScope["notes"]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := s.age.Encrypt(ctx, ageprovider.Data, []string{to}, io.NopCloser(bytes.NewReader(raw)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		h = append(h, publication{record: r, boxes: []box{{}, {data: data}}})
+		rs["notes"].History = append(rs["notes"].History, chapter{n, []section{{"notes", 1, key}}})
+	}
+	for i := range h {
+		if err := s.validateChapters(ctx, h, rs, m, i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := rs["notes"].History[0].Sections[0]
+	defer clear(old.Secret)
+	for _, change := range []section{{"sibling", 1, old.Secret}, {"notes", 0, old.Secret}, {"notes", 1, rs["notes"].History[1].Sections[0].Secret}} {
+		rs["notes"].History[0].Sections[0] = change
+		if err := s.validateChapters(ctx, h, rs, m, 0); err != ErrTrust {
+			t.Fatal("historical substitution admitted", err)
+		}
+	}
+	rs["notes"].History[0].Sections = nil
+	if err := s.validateChapters(ctx, h, rs, m, 0); err != ErrTrust {
+		t.Fatal("incomplete historical view")
+	}
 }

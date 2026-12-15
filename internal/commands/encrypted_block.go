@@ -64,10 +64,6 @@ func (b encryptedBlock) Run(ctx context.Context, inv *cli.Invocation) cli.Result
 		if !inv.Options.Has("refresh") {
 			return b.inner.Run(ctx, inv)
 		}
-	case cli.CommandPull:
-		if inv.Options.Has("abort") || inv.Options.Has("continue") {
-			return b.inner.Run(ctx, inv)
-		}
 	case cli.CommandCommit:
 		if inv.Options.Has("dry-run") || inv.Options.Has("no-sync") && !inv.Options.Has("sync") {
 			return b.inner.Run(ctx, inv)
@@ -99,6 +95,12 @@ func (b encryptedBlock) Run(ctx context.Context, inv *cli.Invocation) cli.Result
 			maps.Copy(local.Options, inv.Options)
 			local.Options["no-sync"] = []string{"true"}
 			return b.inner.Run(ctx, &local)
+		}
+	case cli.CommandPull:
+		// A retained encrypted replay has a sealed target and index check
+		// that ordinary pull cannot update, even during local resolution.
+		if !blocked && !inv.Options.Has("continue") && !inv.Options.Has("abort") {
+			blocked = !plainHistory(ctx, root, "")
 		}
 	case cli.CommandPush, cli.CommandSync, cli.CommandConfigSyncGrant:
 		if !blocked {

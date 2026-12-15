@@ -292,6 +292,9 @@ func validateInvocation(invocation *Invocation) *ProtocolError {
 }
 
 func validateEncrypted(invocation *Invocation) *ProtocolError {
+	if invocation.Options.Has("continue") && invocation.Options.Has("abort") {
+		return usageError("--continue and --abort are mutually exclusive")
+	}
 	// A missing value must not silently consume a following option.
 	validValue := func(text string) bool {
 		return strings.TrimSpace(text) != "" && !strings.HasPrefix(text, "-")
@@ -419,6 +422,9 @@ func validateNew(invocation *Invocation) *ProtocolError {
 }
 
 func validateCommit(invocation *Invocation) *ProtocolError {
+	if invocation.Options.Has("key-home") && (invocation.Options.Has("dry-run") || invocation.Options.Has("sync")) {
+		return usageError("--key-home cannot be combined with --dry-run or --sync")
+	}
 	message, hasMessage := invocation.Options.One("message")
 	if !hasMessage && !invocation.Options.Has("dry-run") {
 		return usageError("commit requires -m MESSAGE unless --dry-run is used")

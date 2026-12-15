@@ -20,6 +20,15 @@ func hasRoot(h history, k signer) bool { return len(h) > 0 && slices.Contains(h.
 
 func (s *session) run(ctx context.Context) (Result, error) {
 	req := s.req
+	if req.Continue || req.Abort {
+		if req.Action != "encrypted.pull" || req.Continue == req.Abort || s.state.Pending != nil || s.state.Install != nil || !s.bound(ctx) {
+			return Result{}, ErrConflict
+		}
+		return s.resolveReplay(ctx)
+	}
+	if s.state.Replay != nil {
+		return Result{}, ErrPending
+	}
 	if s.state.Install != nil || s.state.Pending != nil {
 		if req.Action != "encrypted.recover" {
 			return Result{}, ErrPending
@@ -272,5 +281,5 @@ func (s *session) recover(ctx context.Context) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	return s.finishInstall(ctx, v, "", "")
+	return s.finishInstall(ctx, v)
 }
