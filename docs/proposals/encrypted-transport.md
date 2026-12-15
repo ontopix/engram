@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| Status | Proposed specification for review. Unimplemented. |
+| Status | Historical laboratory proposal. The reference CLI uses [scoped encryption](../scoped-encryption.md). |
 | Revision | 2026-12-14 |
 | Profile | `engram-encrypted-git/v1-draft.2` |
 | Baseline | [Git-managed stores v1](../spec/annex-git.md) and Engram 1.0.0-rc.12 |

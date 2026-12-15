@@ -9,7 +9,7 @@ import (
 )
 
 var (
-	CLIVersion    = "1.0.0-rc.12"
+	CLIVersion    = "1.0.0-rc.13"
 	BuildRevision = ""
 )
 

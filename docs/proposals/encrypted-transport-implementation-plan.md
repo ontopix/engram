@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| Status | Proposed work, no encryption support in the baseline |
+| Status | Historical laboratory plan. The reference CLI uses [scoped encryption](../scoped-encryption.md). |
 | Revision | 2026-12-14 |
 | Baseline | `9b6ab23` · 1.0.0-rc.12 |
 | Target | `engram-encrypted-git/v1-draft.2` · replaces the experimental design reviewed at `13bb1c1` |

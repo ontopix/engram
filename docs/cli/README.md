@@ -638,7 +638,7 @@ candidate even when acceptance is rejected.
 ### 4.1 `init`
 
 ```text
-engram init [PATH] [--schema TYPE_REF]... [--dry-run]
+engram init [PATH] [--schema TYPE_REF]... [--key-home DIR] [--dry-run]
 ```
 
 Both modes check whether the projected files can represent the complete
@@ -1259,7 +1259,7 @@ local schema governed by [core §6](../spec/README.md#6-types-and-schemas).
 ### 7.1 `commit`
 
 ```text
-engram commit -m MESSAGE [--sync|--no-sync]
+engram commit -m MESSAGE [--key-home DIR] [--sync|--no-sync]
 engram commit --dry-run [-m MESSAGE]
 ```
 
@@ -1631,7 +1631,7 @@ engram encrypted keys --store PATH [--path DIRECTORY]
 engram encrypted push --home DIR [--store PATH --remote REMOTE --ref REF --new-empty]
 engram encrypted clone --home DIR --remote REMOTE --ref REF --pin PIN --to PATH [--root-key FILE] [--name NAME --email EMAIL]
 engram encrypted export --home DIR --remote REMOTE --ref REF --pin PIN --to PATH [--root-key FILE] [--path DIRECTORY] [--revision OID]
-engram encrypted pull --home DIR
+engram encrypted pull --home DIR [--continue|--abort]
 engram encrypted sync --home DIR
 engram encrypted status --home DIR
 engram encrypted recover --home DIR
@@ -1683,7 +1683,9 @@ together. The last flag attests that the operator independently verified a
 new, empty, dedicated destination. For a subsequent `push`, omit all four.
 
 For `clone` and `export`, supply an independently confirmed outer repository
-commit ID as `--pin`. For `clone`, supply `--name` and `--email` together or
+commit ID as `--pin`. Use `--root-key FILE` for the independently supplied
+original signer's public file. Omission selects the previously pinned signer
+or, on first use, the local identity. For `clone`, supply `--name` and `--email` together or
 omit both. For `export`, `--revision` selects a previously published outer
 commit. Both `--pin` and `--revision` take a full lowercase hexadecimal
 object ID (40 digits for SHA-1 or 64 for SHA-256). A revision never
@@ -1692,6 +1694,29 @@ replaces the independent pin.
 For `keys` and `export`, `--path` selects a relative directory using `/`
 separators or `.` for the store root. Use a normalized path without empty,
 `.` or `..` components.
+
+The [operator guide](../scoped-encryption.md) describes the experimental
+`engram-scoped/v1` provider requirements, destination grammar, local
+storage and recovery. GitHub transport uses a SHA-1 outer repository
+and accepts SHA-1 or SHA-256 inside it. The local bare transport creates
+the outer repository with the inner object format. A subtree export requires explicit
+selection of a permitted directory. A clone requires a root key. Both
+operations require a new destination under a private parent.
+
+`init` and `commit` with declaration changes need `--key-home DIR` and
+the same 32-byte input as a private encrypted command. An independently
+provisioned root identity authorizes the initial declaration. Subsequent
+changes require a member of the accepted root. The authorization is for
+the exact captured paths and bytes. Preparation cannot add, replace,
+remove or move a declaration. Dry runs consume no key authority.
+An existing descendant-only configuration cannot bootstrap a root.
+The reference CLI requires at least one root pair after a key change.
+An ordinary pull cannot import a key-bearing history into a keyless store.
+
+A retained replay blocks publication. Inspect the draft and staged
+resolution before `encrypted pull --continue`, or explicitly discard
+the replay draft with `encrypted pull --abort`. Both forms use the local
+checkpoint without publishing or observing a new tip.
 
 ## 11. Advisory and runtime commands
 

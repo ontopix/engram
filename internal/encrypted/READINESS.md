@@ -1,5 +1,9 @@
 # Draft.2 laboratory evidence
 
+The scoped CLI has [its own rehearsal](../../tools/scoped/README.md).
+The following inventory refers exclusively to the earlier laboratory
+protocol. Its guarantees do not automatically apply to scoped transport.
+
 This is a map of the local experiments for the
 [acceptance matrix](../../docs/proposals/encrypted-transport-implementation-plan.md#5-acceptance-matrix).
 A test name identifies a reproducible check. It conveys no release approval.

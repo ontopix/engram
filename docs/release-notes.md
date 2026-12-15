@@ -1,4 +1,23 @@
-# engram 1.0.0-rc.12 release notes
+# engram 1.0.0-rc.13 experimental release notes
+
+## Encrypted sharing
+
+Use the [scoped encryption guide](scoped-encryption.md) to rehearse on
+synthetic data. A dedicated outer Git repository stores ciphertext.
+The local managed checkout remains readable. A root key can clone and
+publish the complete memory. An additional key declared below the root
+can export its subtree. Only explicit encrypted operations contact this
+destination. The GitHub adapter still needs a live two-machine pilot.
+
+### Upgrade from rc.12
+
+Ordinary keyless stores retain their existing workflow. Review any
+pre-existing files under `.engram/pubkeys/` before upgrading. The path is
+now reserved. Adding, moving or removing declarations requires independent
+key authorization at acceptance. Older clients do not enforce this rule.
+Keep existing plaintext remotes separate and preserve independent backups.
+
+## 1.0.0-rc.12
 
 ## Verified shared decisions
 

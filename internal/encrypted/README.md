@@ -1,10 +1,19 @@
-# Encrypted transport laboratory
+# Encrypted transport
+
+The experimental reference CLI uses the [scoped controller](controller/),
+[public declarations](../pubkeys/) and [GitHub SSH adapter](githubgit/).
+See the [operator guide](../../docs/scoped-encryption.md) and
+[local rehearsal](../../tools/scoped/README.md). Every environment
+uses the same key-pair format without a role field. The independent
+laboratory protocol below has a different wire format.
+
+## Draft.2 laboratory
 
 This directory implements experiments for the
 [draft.2 proposal](../../docs/proposals/encrypted-transport.md).
 The [implementation plan](../../docs/proposals/encrypted-transport-implementation-plan.md)
 defines the acceptance cases. Only generated test data belongs here.
-The installed Engram CLI has no encrypted transport command or fallback.
+The reference CLI rejects a mixed history.
 
 ## Reproduce a run
 

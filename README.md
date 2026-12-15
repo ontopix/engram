@@ -18,7 +18,7 @@ its links, and its directory maps cannot be accepted as a partial update.
 > [!IMPORTANT]
 > Engram v1 and the observable CLI interfaces are still release-candidate
 > drafts. The reference implementation is complete through milestone M6 and
-> currently identifies itself as `1.0.0-rc.12`, but interfaces may still change
+> currently identifies itself as `1.0.0-rc.13`, but interfaces may still change
 > before `v1.0.0`. See the [changelog](CHANGELOG.md) for the accepted-state
 > retrieval and unattended capture improvements. The reference CLI validates
 > and lists routines, each a directory with a `ROUTINE.md` declaration, but does
@@ -32,6 +32,7 @@ want to do:
 | You want to… | Start with |
 |---|---|
 | Use Engram locally | The [five-minute quick start](#quick-start) and [operator guide](docs/operator-guide.md) |
+| Try encrypted sharing with synthetic data | [Directory scopes, keys, CLI and limits](docs/scoped-encryption.md) |
 | Connect Engram to an agent runtime | The [integration examples](examples/integrations/README.md), [canonical skills](skills/), and [adapters annex](docs/spec/annex-adapters.md) |
 | Evaluate or implement the standard | The [core specification](docs/spec/README.md), [managed Git annex](docs/spec/annex-git.md), and [CLI contract](docs/cli/README.md) |
 
@@ -322,7 +323,7 @@ Start with the document that matches what you are trying to do:
 | [Operator guide](docs/operator-guide.md) | Installation, trust, synchronization, recovery, backup, and upgrades |
 | [Rationale](docs/rationale.md) | Design reasoning, tradeoffs, and deliberate boundaries |
 | [Implementation plan](docs/implementation-plan.md) | Completed M0-M6 roadmap, architecture, and release gates |
-| [Encrypted transport proposal](docs/proposals/encrypted-transport.md) and [implementation plan](docs/proposals/encrypted-transport-implementation-plan.md) | Proposed whole-memory encryption for shared Git repositories. Unimplemented. |
+| [Scoped encryption](docs/scoped-encryption.md) and [earlier laboratory design](docs/proposals/encrypted-transport.md) | Experimental encrypted Git transport and inherited public keys. |
 | [Release notes](docs/release-notes.md) | Current release-candidate scope and compatibility status |
 | [Curated schemas](schemas/README.md) | Optional ready-to-copy record types |
 | [Examples index](examples/README.md) | What each bundled example demonstrates and where to start |

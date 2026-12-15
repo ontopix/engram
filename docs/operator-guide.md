@@ -513,10 +513,10 @@ a filter to protect an upload. Exclude private information before the
 first shared commit, including names in paths, attachments and commit
 messages. Removing a current file does not erase its past revisions.
 
-The [encrypted transport proposal](proposals/encrypted-transport.md) and its
-[implementation plan](proposals/encrypted-transport-implementation-plan.md)
-describe a separate encrypted repository for sharing complete histories.
-This feature is unavailable in rc.12.
+The experimental [scoped encryption guide](scoped-encryption.md) covers
+dedicated encrypted repositories, public keys under `.engram/pubkeys/`,
+readable local files, verified subtree exports and backup. Start with
+synthetic data. Changing transports cannot erase earlier exposures.
 
 ## Backup, restore, and migration
 

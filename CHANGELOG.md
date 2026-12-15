@@ -2,6 +2,14 @@
 
 ## Unreleased — 2026-12-15
 
+- The experimental `1.0.0-rc.13` CLI adds [scoped encryption](docs/scoped-encryption.md)
+  for synthetic trials. It supports environment identities, backups,
+  signed publications, full clones, subtree exports and explicit sync.
+  macOS ARM64 is the initial target. Linux support is under validation.
+- Changes to public declarations require an explicit unlocked identity
+  for local acceptance. Ordinary pushes refuse keyed histories, including
+  histories whose current tree has no remaining key.
+
 - Core v1 and the Git annex v1 now treat `.engram/pubkeys/` at every
   content directory as managed configuration. Public age and Ed25519
   pairs carry no roles. Each directory inherits its ancestors' pairs

@@ -154,6 +154,19 @@ printf '%s\n' 'Initializing A and resolving inherited keys'
 cli --quiet init "$source_store"
 [[ -x $source_store/.git/hooks/pre-commit ]] || fail "missing init guard"
 [[ $(git_local -C "$source_store" config --local --get user.email) == a@example.test ]] || fail "wrong author"
+if [[ ${ENGRAM_REHEARSE_SHA256:-0} == 1 ]]; then
+    # Rebuild only this disposable fixture under the other Git object
+    # format. Preserve the guard bytes produced by this exact executable.
+    mv "$source_store/.git" "$lab/original-git"
+    git_local -C "$source_store" init -q --template= --object-format=sha256 -b main
+    git_local -C "$source_store" config --local user.name 'Synthetic A'
+    git_local -C "$source_store" config --local user.email a@example.test
+    git_local -C "$source_store" config --local commit.gpgsign false
+    mkdir -p "$source_store/.git/hooks"
+    cp -p "$lab/original-git/hooks/pre-commit" "$source_store/.git/hooks/"
+    git_local -C "$source_store" add --all
+    git_local -C "$source_store" commit -q --no-verify -m 'Synthetic SHA-256 base'
+fi
 check_keys .
 printf '\nSynthetic parent marker.\n' >>"$source_store/README.md"
 for directory in notes notes/deep sibling; do
@@ -185,6 +198,9 @@ remotes=$(git_local -C "$source_store" remote)
 [[ -z $remotes ]] || fail "unexpected source remote"
 mkdir -m 700 "$remote"
 pin=$(encrypted ok a push --store "$source_store" --remote "$remote" --ref "$ref" --new-empty)
+if [[ ${ENGRAM_REHEARSE_SHA256:-0} == 1 ]]; then
+    [[ ${#pin} == 64 ]] || fail "wrong outer object format"
+fi
 # The operator transfers A's original public file and the pin directly,
 # independently of anything read from the outer repository.
 access=(--remote "$remote" --ref "$ref" --pin "$pin" --root-key "$lab/a.pub")
