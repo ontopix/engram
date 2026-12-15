@@ -234,7 +234,7 @@ On an established branch the writer checks the parent in the updating
 session before it records the handoff or releases the encrypted pack.
 The server must enforce the same condition when applying the update.
 
-Only `encrypted sync` can restart automatically. It allows up to five
+Only `encrypted sync` can restart automatically. The basic budget is five
 additional passes with randomized delays outside the checkout lock.
 All passes require the same clean local head and fresh remote evidence.
 
@@ -284,6 +284,14 @@ worker may finish an admitted batch after its window and reports any
 remaining work. It never schedules a future invocation. Use the normal
 encrypted pull or sync to learn about other writers when you have no
 local changes.
+
+When many writers compete, a queued batch can keep going beyond the
+five basic retries. Every extra pass requires a newly verified and
+integrated remote parent that another writer overtook before handoff.
+There are at most ten extra passes, with longer randomized delays and
+the same ten-minute deadline. An uncertain transfer gets no extra passes.
+After resolving a replay offline, a `checkpoint` block calls for an
+explicit encrypted pull before draining the queue.
 
 A key change at any depth, even if later undone, needs manual review.
 A different authenticated home image, a replay or an unresolved transfer

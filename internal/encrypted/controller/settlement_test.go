@@ -67,7 +67,7 @@ func TestSyncSettlement(t *testing.T) {
 			if _, err := restarted.run(ctx); !errors.Is(err, ErrPending) {
 				t.Fatal("resumed a previous command", err)
 			}
-			if !s.canRetry(ErrPending, 0) || s.canRetry(ErrPending, maxSyncRetries) || s.canRetry(outergit.ErrMoved, 0) {
+			if !s.canRetry(ErrPending, 0, "") || s.canRetry(ErrPending, maxSyncRetries, "") || s.canRetry(outergit.ErrMoved, 0, "") {
 				t.Fatal("flight eligibility")
 			}
 			for _, change := range []func(*session){
@@ -80,7 +80,7 @@ func TestSyncSettlement(t *testing.T) {
 			} {
 				next := s
 				change(&next)
-				if next.canRetry(ErrPending, 0) {
+				if next.canRetry(ErrPending, 0, "") {
 					t.Fatal("changed attempt or authority")
 				}
 			}

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ontopix/engram/internal/encrypted/outergit"
 	"github.com/ontopix/engram/internal/encrypted/securestate"
@@ -95,24 +96,24 @@ func TestRetryBoundary(t *testing.T) {
 	replayOK(t, err)
 	s := session{req: Request{Action: "encrypted.sync"}, retryTip: tip}
 	moved := errors.Join(outergit.ErrChanged, outergit.ErrMoved)
-	if !s.canRetry(moved, 0) || !s.canRetry(moved, maxSyncRetries-1) || s.canRetry(moved, maxSyncRetries) {
+	if !s.canRetry(moved, 0, "") || !s.canRetry(moved, maxSyncRetries-1, "") || s.canRetry(moved, maxSyncRetries, "") {
 		t.Fatal("retry budget")
 	}
 	for _, err := range []error{ErrPending, ErrTrust, ErrConflict, outergit.ErrChanged, outergit.ErrUncertain, nil} {
-		if s.canRetry(err, 0) {
+		if s.canRetry(err, 0, "") {
 			t.Fatal("unsafe retry", err)
 		}
 	}
 	for _, action := range []string{"encrypted.pull", "encrypted.push", "encrypted.recover"} {
 		s.req.Action = action
-		if s.canRetry(moved, 0) {
+		if s.canRetry(moved, 0, "") {
 			t.Fatal("action retried", action)
 		}
 	}
 	s.req.Action = "encrypted.sync"
 	for _, cp := range []checkpoint{{Pending: &flight{}}, {Replay: &retainedReplay{}}, {Install: &installation{}}} {
 		s.state = cp
-		if s.canRetry(moved, 0) {
+		if s.canRetry(moved, 0, "") {
 			t.Fatal("retried with unresolved obligation")
 		}
 	}
@@ -120,5 +121,64 @@ func TestRetryBoundary(t *testing.T) {
 	cancel()
 	if !errors.Is(backoff(ctx, 0), context.Canceled) {
 		t.Fatal("uncancellable backoff")
+	}
+}
+
+func TestQueueRetryRequiresVerifiedProgress(t *testing.T) {
+	tip, err := gitraw.ParseOID(gitraw.SHA1, strings.Repeat("a", 40))
+	replayOK(t, err)
+	parent := strings.Repeat("1", 40)
+	next := strings.Repeat("2", 40)
+	digest := strings.Repeat("b", 64)
+	moved := errors.Join(outergit.ErrChanged, outergit.ErrMoved)
+	valid := func() session {
+		cp := &checkedPrefix{Outer: next, Digest: digest}
+		cp.Proof.Operations = []string{"first", "second"}
+		return session{req: Request{Action: "encrypted.sync", Drain: true},
+			batch: &dataBatch{tip: tip, after: 1}, integrated: tip, retryTip: tip,
+			state: checkpoint{Pin: next, Digest: digest, Checked: cp}}
+	}
+	s := valid()
+	if !s.canRetry(moved, maxSyncRetries, parent) || !s.canRetry(moved, maxQueueRetries-1, parent) ||
+		s.canRetry(moved, maxQueueRetries, parent) || s.canRetry(moved, maxSyncRetries, next) ||
+		s.canRetry(moved, maxSyncRetries, "") {
+		t.Fatal("queue progress or retry bound")
+	}
+	s.req.Drain, s.req.Watch = false, time.Minute
+	if !s.canRetry(moved, maxSyncRetries, parent) {
+		t.Fatal("an admitted watch batch can also make progress")
+	}
+	for _, failure := range []error{nil, outergit.ErrChanged, outergit.ErrUncertain, ErrTrust, ErrConflict, ErrPending} {
+		if s.canRetry(failure, maxSyncRetries, parent) {
+			t.Fatal("unconfirmed reason for retry", failure)
+		}
+	}
+	for name, modify := range map[string]func(*session){
+		"no batch":       func(s *session) { s.batch = nil },
+		"manual":         func(s *session) { s.req.Drain = false },
+		"push":           func(s *session) { s.req.Action = "encrypted.push" },
+		"only observed":  func(s *session) { s.state.Checked = nil },
+		"old proof":      func(s *session) { s.state.Checked.Outer = parent },
+		"changed digest": func(s *session) { s.state.Digest = "other" },
+		"same operation": func(s *session) { s.batch.after = 2 },
+		"not integrated": func(s *session) { s.integrated = gitraw.OID{} },
+		"key change":     func(s *session) { s.retryTip = gitraw.OID{} },
+		"install":        func(s *session) { s.state.Install = &installation{} },
+		"replay":         func(s *session) { s.state.Replay = &retainedReplay{} },
+		"exposed": func(s *session) {
+			s.state.Pending = &flight{Parent: next, Inner: tip.String()}
+			s.retryFlight = s.state.Pending
+		},
+	} {
+		s := valid()
+		modify(&s)
+		if s.canRetry(moved, maxSyncRetries, parent) || s.canRetry(ErrPending, maxSyncRetries, parent) {
+			t.Errorf("unsafe extra retry with %s", name)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if !errors.Is(backoff(ctx, maxQueueRetries-1), context.Canceled) {
+		t.Fatal("uncancellable queue backoff")
 	}
 }

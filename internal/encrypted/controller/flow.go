@@ -80,8 +80,9 @@ func (s *session) run(ctx context.Context) (Result, error) {
 			return Result{}, ErrConflict
 		}
 		s.retryTip = before
+		parent := s.state.Pin
 		result, err := s.exchange(ctx, before, retry > 0)
-		if !s.canRetry(err, retry) {
+		if !s.canRetry(err, retry, parent) {
 			return result, err
 		}
 		expected = s.retryTip
@@ -93,7 +94,10 @@ func (s *session) run(ctx context.Context) (Result, error) {
 	}
 }
 
-const maxSyncRetries = 5
+const (
+	maxSyncRetries  = 5
+	maxQueueRetries = maxSyncRetries + 10
+)
 
 // The in-memory receipt is set only after the durable prepare succeeded,
 // a CAS was actually attempted and the sender closed. Never infer any of
@@ -104,16 +108,29 @@ func (s *session) liveFlight() bool {
 		s.state.Pin == f.Parent && s.retryTip.Valid() && f.Inner == s.retryTip.String()
 }
 
-func (s *session) canRetry(err error, retry int) bool {
-	if s.req.Action != "encrypted.sync" || retry >= maxSyncRetries || !s.retryTip.Valid() ||
+func (s *session) canRetry(err error, retry int, parent string) bool {
+	if s.req.Action != "encrypted.sync" || retry >= maxQueueRetries || !s.retryTip.Valid() ||
 		s.state.Install != nil || s.state.Replay != nil {
 		return false
 	}
 	if s.state.Pending != nil {
 		// The next pass may only observe until it proves the outcome.
-		return errors.Is(err, ErrPending) && s.liveFlight()
+		return retry < maxSyncRetries && errors.Is(err, ErrPending) && s.liveFlight()
 	}
-	return errors.Is(err, outergit.ErrMoved)
+	if !errors.Is(err, outergit.ErrMoved) {
+		return false
+	}
+	if retry < maxSyncRetries {
+		return true
+	}
+	// Busy data queues can lose the race repeatedly while making real
+	// progress. Each extra pass needs a newly audited and integrated base
+	// and a stale parent before handoff. An advertisement alone is insufficient.
+	cp := s.state.Checked
+	return s.batch != nil && (s.req.Drain || s.req.Watch > 0) &&
+		parent != "" && parent != s.state.Pin && cp != nil && cp.Outer != "" &&
+		cp.Outer == s.state.Pin && cp.Digest != "" && cp.Digest == s.state.Digest &&
+		len(cp.Proof.Operations) > s.batch.after && s.integrated == s.retryTip
 }
 
 func sameKeys(a, b *image) bool {
@@ -132,6 +149,10 @@ func sameKeys(a, b *image) bool {
 
 func backoff(ctx context.Context, retry int) error {
 	window := 500 * time.Millisecond << min(retry, 3)
+	if retry >= maxSyncRetries {
+		// Spread late queue contenders over several publication intervals.
+		window = 8 * time.Second << min(retry-maxSyncRetries, 1)
+	}
 	timer := time.NewTimer(window/4 + rand.N(window))
 	defer timer.Stop()
 	select {

@@ -6,6 +6,7 @@
   `encrypted status --queue`, one-shot `encrypted sync --drain` and a
   bounded foreground `encrypted sync --watch DURATION`. Data workers
   batch accepted commits and stop for declaration changes or recovery.
+  Extra retries require verified progress and a stale parent before handoff.
 - Scoped GitHub updates share an invocation-private SSH connection,
   compare the actual advertised parent before handoff and reconcile
   eligible concurrent updates. Scoped checkouts can reuse verified Git

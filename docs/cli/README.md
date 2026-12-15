@@ -1725,7 +1725,7 @@ a bounded window and, when needed, a key for the preceding encrypted
 window. Update all participants before the first rollover. A fresh clone
 requires the complete validated history and its independent pin.
 
-An `encrypted sync` may make up to five additional passes with
+An ordinary `encrypted sync` may make up to five additional passes with
 staggered delays. A stale parent detected before handoff requires a
 fresh authenticated observation. For ordinary data, if this invocation
 attempted the conditional update and closed its sender, it may also
@@ -1735,6 +1735,13 @@ direct child of the same parent proves exclusion on a single service
 view. A new attempt requires a full check of the incoming changes,
 continued authority, unchanged declarations and the same clean local
 head. No pack is blindly resent.
+
+After those five retries, an admitted `--drain` or `--watch` batch may
+make up to ten more attempts within the same command deadline. Each
+extra attempt requires that the preceding pass integrated a newly
+verified parent, then found it stale before handing off any data.
+The worker staggers these attempts over longer intervals. A pending
+transfer never qualifies for the extended budget.
 
 An unresolved handoff left by a previous invocation requires explicit
 `encrypted recover`. An unchanged parent cannot resolve a handoff.
@@ -1779,7 +1786,9 @@ An ordinary pull cannot import a key-bearing history into a keyless store.
 A retained replay blocks publication. Inspect the draft and staged
 resolution before `encrypted pull --continue`, or explicitly discard
 the replay draft with `encrypted pull --abort`. Both forms use the local
-checkpoint without publishing or observing a new tip.
+checkpoint without publishing or observing a new tip. If the queue then
+reports `checkpoint`, run an explicit `encrypted pull` to verify the
+shared base before draining the remaining commits.
 
 ## 11. Advisory and runtime commands
 
