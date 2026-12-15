@@ -1,4 +1,4 @@
-//go:build darwin && arm64
+//go:build (darwin && arm64) || (linux && (amd64 || arm64))
 
 package checkout
 
@@ -17,6 +17,7 @@ import (
 
 	"github.com/ontopix/engram/internal/checker"
 	"github.com/ontopix/engram/internal/encrypted/bundle"
+	"github.com/ontopix/engram/internal/encrypted/checkout/host"
 	"github.com/ontopix/engram/internal/gitpresent"
 	"github.com/ontopix/engram/internal/gitraw"
 	"github.com/ontopix/engram/internal/managedread"
@@ -48,7 +49,7 @@ func missing(t *testing.T, name string) {
 
 func git(t *testing.T, dir string, args ...string) []byte {
 	t.Helper()
-	cmd := exec.CommandContext(t.Context(), "git", append([]string{"--no-lazy-fetch", "--no-replace-objects", "-c", "core.hooksPath=" + os.DevNull}, args...)...)
+	cmd := exec.CommandContext(t.Context(), host.Git, append([]string{"--no-lazy-fetch", "--no-replace-objects", "-c", "core.hooksPath=" + os.DevNull}, args...)...)
 	cmd.Dir = dir
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull,
 		"GIT_ALLOW_PROTOCOL=", "GIT_ATTR_NOSYSTEM=1", "GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.invalid",
@@ -66,6 +67,7 @@ type fixture struct {
 
 func example(t *testing.T, format gitraw.ObjectFormat, incremental bool) fixture {
 	t.Helper()
+	t.Setenv("PATH", filepath.Dir(host.Git)+":/usr/bin:/bin")
 	ctx := t.Context()
 	f := fixture{root: privateDir(t), marker: filepath.Join(privateDir(t), "hook-ran")}
 	git(t, f.root, "init", "--quiet", "--template=", "--object-format="+string(format), "--initial-branch=source")
@@ -161,6 +163,8 @@ func TestRoundTrip(t *testing.T) {
 			// Destroy only this test's disposable source before acquisition.
 			check(t, os.RemoveAll(f.root))
 			dest := filepath.Join(privateDir(t), "local store")
+			id, err := DestinationID(dest)
+			check(t, err)
 			p := prepare(t, f.received, dest)
 			missing(t, dest)
 			if out := fmt.Sprintf("%+v %#v %v", p, p, p.Receipt()); strings.Contains(out, p.Receipt().Name) || strings.Contains(out, dest) {
@@ -168,6 +172,10 @@ func TestRoundTrip(t *testing.T) {
 			}
 			check(t, p.Install(t.Context()))
 			check(t, p.Abort(t.Context()))
+			if after, err := DestinationID(dest); err != nil || after != id || len(id) != 64 {
+				t.Fatal("destination identity changed across installation", err)
+			}
+			check(t, VerifyInstalled(t.Context(), dest, branch, f.received.Range(), p.Receipt()))
 			missing(t, filepath.Join(filepath.Dir(dest), p.Receipt().Name))
 			missing(t, f.marker)
 			if string(git(t, dest, "symbolic-ref", "HEAD")) != branch+"\n" ||
@@ -220,6 +228,9 @@ func TestRoundTrip(t *testing.T) {
 			}
 			missing(t, filepath.Join(dest, "old.bin"))
 			check(t, os.WriteFile(filepath.Join(dest, "work"), []byte("mine"), 0600))
+			if err := VerifyInstalled(t.Context(), dest, branch, f.received.Range(), p.Receipt()); err != ErrChanged {
+				t.Fatal("changed installation accepted", err)
+			}
 			if p.Install(t.Context()) != ErrChanged || Discard(t.Context(), dest, p.Receipt()) != ErrChanged {
 				t.Fatal("reused publication")
 			}

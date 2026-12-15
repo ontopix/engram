@@ -1,5 +1,5 @@
 // Package checkout materializes synthetic E4 receiver evidence on a private
-// local macOS arm64 host. It cannot observe a channel or grant authority.
+// local host. It cannot observe a channel or grant authority.
 package checkout
 
 import (
@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ontopix/engram/internal/encrypted/bundle"
+	"github.com/ontopix/engram/internal/encrypted/checkout/host"
 	"github.com/ontopix/engram/internal/fsatomic"
 )
 
@@ -68,7 +69,7 @@ type stage struct {
 	used        bool
 	abortErr    error
 	destination string
-	parent      os.FileInfo
+	parent      string   // physical identity, stable across child creation and rename
 	dir         *os.File // keeps the original inode pinned and exclusively locked
 	receipt     Receipt
 	installed   bool // read-only inspection after the exclusive move
@@ -110,6 +111,9 @@ func Stage(ctx context.Context, received *bundle.Verified, expected bundle.Range
 	}
 	if err := absent(destination); err != nil {
 		return nil, err
+	}
+	if !host.TrustedGit() {
+		return nil, ErrCapability
 	}
 	plan, err := inventory(ctx, received, expected, bundle.SyntheticLimits())
 	if err != nil {

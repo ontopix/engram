@@ -1,3 +1,5 @@
+//go:build (darwin && arm64) || (linux && (amd64 || arm64))
+
 package localbare
 
 import (
@@ -11,17 +13,18 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
+	"github.com/ontopix/engram/internal/encrypted/checkout/host"
 	"github.com/ontopix/engram/internal/encrypted/outergit"
 	"github.com/ontopix/engram/internal/gitraw"
 )
-
-const labRoot = "/private/tmp"
 
 type store struct {
 	dir     string
 	binding outergit.Binding
 	pin     Identity
+	mode    mode
 }
 
 func (s store) repo() string { return filepath.Join(s.dir, "outer.git") }
@@ -54,9 +57,7 @@ func validID(f gitraw.ObjectFormat, id string) bool {
 }
 
 func owned(info os.FileInfo) bool {
-	st, ok := info.Sys().(*syscall.Stat_t)
-	return ok && st.Uid == uint32(os.Geteuid()) && info.Mode().Perm()&0022 == 0 &&
-		(info.IsDir() || info.Mode().IsRegular() && st.Nlink == 1)
+	return host.Owned(info) && info.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky|0022) == 0
 }
 
 func privateDir(path string) (os.FileInfo, error) {
@@ -67,13 +68,42 @@ func privateDir(path string) (os.FileInfo, error) {
 	return info, nil
 }
 
+// Never relax the direct-child rule on the lab entry points. Persistent
+// reservations also require a protected chain to the filesystem root.
+// A sticky system temp directory protects an already owned child.
+func (s store) validLocation() bool {
+	if !filepath.IsAbs(s.dir) || filepath.Clean(s.dir) != s.dir || s.dir == "/" {
+		return false
+	}
+	if s.mode == laboratory {
+		return filepath.Dir(s.dir) == labRoot
+	}
+	if s.mode != persistent || !utf8.ValidString(s.dir) || strings.ContainsAny(s.dir, "\x00\r\n") ||
+		!host.OutsideRepository(s.dir) {
+		return false
+	}
+	for p := filepath.Dir(s.dir); ; p = filepath.Dir(p) {
+		info, err := os.Lstat(p)
+		if err != nil || !info.IsDir() || info.Mode().Perm()&0022 != 0 && info.Mode()&os.ModeSticky == 0 {
+			return false
+		}
+		uid := info.Sys().(*syscall.Stat_t).Uid
+		if uid != 0 && uid != uint32(os.Geteuid()) {
+			return false
+		}
+		if p == filepath.Dir(p) {
+			return true
+		}
+	}
+}
+
 // Lock the actual reservation, across handles and processes, without
 // creating lock files in a destination we have not authenticated yet.
 func (s store) lock(ctx context.Context) (*os.File, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !validBinding(s.binding) || filepath.Clean(s.dir) != s.dir || filepath.Dir(s.dir) != labRoot {
+	if !validBinding(s.binding) || !s.validLocation() {
 		return nil, outergit.ErrInvalid
 	}
 	info, err := privateDir(s.dir)
@@ -84,18 +114,17 @@ func (s store) lock(ctx context.Context) (*os.File, error) {
 	if err != nil {
 		return nil, outergit.ErrUnavailable
 	}
-	fd := int(f.Fd())
-	var fs syscall.Statfs_t
-	// Darwin MNT_LOCAL and MNT_IGNORE_OWNERSHIP, respectively.
-	if syscall.Fstatfs(fd, &fs) != nil || fs.Flags&0x1000 == 0 || fs.Flags&0x200000 != 0 {
+	if !host.Local(f) {
 		f.Close()
 		return nil, outergit.ErrUnavailable
 	}
 	for ctx.Err() == nil {
-		err = syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB)
+		err = host.TryLock(f)
 		if err == nil {
 			current, statErr := f.Stat()
-			if statErr == nil && os.SameFile(info, current) {
+			atPath, pathErr := privateDir(s.dir)
+			if statErr == nil && pathErr == nil && os.SameFile(info, current) && os.SameFile(current, atPath) &&
+				s.validLocation() && host.Identity(f, current) != "" {
 				return f, nil
 			}
 			break
@@ -112,8 +141,8 @@ func (s store) lock(ctx context.Context) (*os.File, error) {
 	return nil, failure(ctx, outergit.ErrUnavailable)
 }
 
-func create(ctx context.Context, dir string, b outergit.Binding) (Identity, error) {
-	s := store{dir: dir, binding: b}
+func create(ctx context.Context, dir string, b outergit.Binding, m mode) (Identity, error) {
+	s := store{dir: dir, binding: b, mode: m}
 	lock, err := s.lock(ctx)
 	if err != nil {
 		return Identity{}, err
@@ -128,7 +157,7 @@ func create(ctx context.Context, dir string, b outergit.Binding) (Identity, erro
 	if err := initialize(ctx, s.repo(), b.Format); err != nil {
 		return Identity{}, err
 	}
-	state, err := s.inspect(ctx, lock)
+	state, err := s.inspect(ctx, lock, nil)
 	if err != nil {
 		return Identity{}, err
 	}
@@ -138,8 +167,8 @@ func create(ctx context.Context, dir string, b outergit.Binding) (Identity, erro
 	return state.identity, nil
 }
 
-func open(ctx context.Context, dir string, b outergit.Binding, pin Identity) (outergit.Transport, error) {
-	s := store{dir, b, pin}
+func open(ctx context.Context, dir string, b outergit.Binding, pin Identity, m mode) (outergit.Transport, error) {
+	s := store{dir: dir, binding: b, pin: pin, mode: m}
 	if _, err := s.Advertise(ctx, b); err != nil {
 		return nil, err
 	}
@@ -208,32 +237,55 @@ func readFile(path string, info os.FileInfo, limit int64) ([]byte, error) {
 	return data, nil
 }
 
+func physicalID(path string, info os.FileInfo) string {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	current, err := f.Stat()
+	if err != nil || !os.SameFile(info, current) || !owned(current) {
+		return ""
+	}
+	return host.Identity(f, current)
+}
+
 // The only mutable entries are loose objects and one exact loose branch.
 // Pin Git's original config bytes and the physical files and directories that
 // Git created. No configuration is interpreted from an unverified repository.
-func (s store) inspect(ctx context.Context, lock *os.File) (catalog, error) {
+func (s store) inspect(ctx context.Context, lock *os.File, incoming os.FileInfo) (catalog, error) {
 	var state catalog
 	info, err := privateDir(s.dir)
 	held, statErr := lock.Stat()
-	if err != nil || statErr != nil || !os.SameFile(info, held) {
+	if err != nil || statErr != nil || !os.SameFile(info, held) || !s.validLocation() {
 		return catalog{}, outergit.ErrChanged
 	}
-	if err := entries(ctx, s.dir, func(name string, _ os.FileInfo) error {
-		if name != "outer.git" {
+	found := false
+	if err := entries(ctx, s.dir, func(name string, entry os.FileInfo) error {
+		if incoming != nil && name == incoming.Name() && os.SameFile(incoming, entry) && entry.Mode() == os.ModeDir|0700 {
+			found = true
+		} else if name != "outer.git" {
 			return outergit.ErrChanged
 		}
 		return nil
 	}); err != nil {
 		return catalog{}, err
 	}
+	if incoming != nil && !found {
+		return catalog{}, outergit.ErrChanged
+	}
 	h := sha256.New()
 	b := s.binding
-	fmt.Fprintf(h, "engram-localbare\x00%s\x00%x\x00%s\x00%s\x00", s.dir, b.Destination, b.Format, b.Ref)
-	pin := func(info os.FileInfo) {
-		st := info.Sys().(*syscall.Stat_t)
-		fmt.Fprintf(h, "%d/%d/%d/%d\x00", st.Dev, st.Ino, st.Birthtimespec.Sec, st.Birthtimespec.Nsec)
+	if s.mode == persistent {
+		// Keep the original Darwin lab pin byte-for-byte compatible.
+		h.Write([]byte("persistent\x00"))
 	}
-	pin(info)
+	fmt.Fprintf(h, "engram-localbare\x00%s\x00%x\x00%s\x00%s\x00", s.dir, b.Destination, b.Format, b.Ref)
+	id := host.Identity(lock, held)
+	if id == "" {
+		return catalog{}, outergit.ErrUnavailable
+	}
+	fmt.Fprintf(h, "%s\x00", id)
 	root := s.repo()
 	if _, err := privateDir(root); err != nil {
 		return catalog{}, err
@@ -244,7 +296,11 @@ func (s store) inspect(ctx context.Context, lock *os.File) (catalog, error) {
 		if err != nil || !owned(info) || info.Sys().(*syscall.Stat_t).Dev != held.Sys().(*syscall.Stat_t).Dev {
 			return catalog{}, outergit.ErrChanged
 		}
-		pin(info)
+		id := physicalID(path, info)
+		if id == "" {
+			return catalog{}, outergit.ErrChanged
+		}
+		fmt.Fprintf(h, "%s\x00", id)
 		if name == "HEAD" || name == "config" {
 			data, err := readFile(path, info, 4096)
 			if err != nil || name == "HEAD" && string(data) != "ref: refs/heads/unused\n" {

@@ -1,3 +1,5 @@
+//go:build (darwin && arm64) || (linux && (amd64 || arm64))
+
 package localbare
 
 import (
@@ -7,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ontopix/engram/internal/encrypted/checkout/host"
 	"github.com/ontopix/engram/internal/encrypted/outergit"
 	"github.com/ontopix/engram/internal/gitraw"
 )
@@ -21,7 +24,7 @@ func command(ctx context.Context, dir string, args ...string) *exec.Cmd {
 		"-c", "core.fsmonitor=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false",
 		"-c", "protocol.allow=never", "-c", "core.logAllRefUpdates=false",
 	}
-	cmd := exec.CommandContext(ctx, "/Library/Developer/CommandLineTools/usr/bin/git", append(options, args...)...)
+	cmd := exec.CommandContext(ctx, host.Git, append(options, args...)...)
 	cmd.Dir = dir
 	cmd.Env = []string{
 		"LC_ALL=C", "HOME=" + dir, "XDG_CONFIG_HOME=" + dir, "TMPDIR=" + dir,

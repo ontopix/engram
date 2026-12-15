@@ -1,3 +1,5 @@
+//go:build (darwin && arm64) || (linux && (amd64 || arm64))
+
 package localbare
 
 import (
@@ -52,7 +54,7 @@ func TestReservationAndPin(t *testing.T) {
 	link := empty + "-alias"
 	must(t, os.Symlink(empty, link))
 	t.Cleanup(func() { must(t, os.Remove(link)) })
-	for _, path := range []string{link, empty + "/.", filepath.Join("/tmp", filepath.Base(empty)), "relative", "file:///synthetic"} {
+	for _, path := range []string{link, empty + "/.", filepath.Join(empty, "nested"), "relative", "file:///synthetic"} {
 		if _, err := Create(ctx, path, b); err == nil {
 			t.Fatal("alias or alternate location")
 		}

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ontopix/engram/internal/checker"
+	"github.com/ontopix/engram/internal/encrypted/checkout/host"
 	"github.com/ontopix/engram/internal/gitpresent"
 	"github.com/ontopix/engram/internal/gitraw"
 	"github.com/ontopix/engram/internal/managedread"
@@ -33,21 +34,20 @@ func (b *output) Write(p []byte) (int, error) {
 }
 
 func run(ctx context.Context, dir string, in []byte, limit int, args ...string) ([]byte, error) {
-	git, err := exec.LookPath("git")
-	if err != nil || !filepath.IsAbs(git) {
+	if host.Git == "" {
 		return nil, ErrCapability
 	}
 	global := []string{"--no-pager", "--no-replace-objects", "--no-optional-locks", "--no-lazy-fetch",
 		"-c", "core.hooksPath=" + os.DevNull, "-c", "core.attributesFile=" + os.DevNull, "-c", "core.fsmonitor=false",
 		"-c", "protocol.allow=never", "-c", "maintenance.auto=false", "-c", "gc.auto=0"}
-	cmd := exec.CommandContext(ctx, git, append(global, args...)...)
+	cmd := exec.CommandContext(ctx, host.Git, append(global, args...)...)
 	cmd.Dir = dir
 	cmd.Env = []string{"LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull,
 		"GIT_CONFIG_COUNT=0", "GIT_ATTR_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL="}
 	cmd.WaitDelay = time.Second
 	buf := &output{limit: limit}
 	cmd.Stdin, cmd.Stdout = bytes.NewReader(in), buf
-	err = cmd.Run()
+	err := cmd.Run()
 	if buf.exceeded {
 		return nil, ErrLimit
 	}
@@ -90,7 +90,7 @@ func (p *inventoryPlan) write(ctx context.Context, dir, branch string) error {
 			return err
 		}
 	}
-	if gitpresent.Configure(ctx, dir) != nil {
+	if !host.TrustedGit() || gitpresent.Configure(ctx, dir) != nil {
 		return failure(ctx, ErrCapability)
 	}
 	for id, obj := range p.objects {
@@ -242,6 +242,9 @@ func (p *inventoryPlan) audit(ctx context.Context, dir, branch string) error {
 	}
 	if !bytes.Equal(got, want.Bytes()) {
 		return ErrInvalid
+	}
+	if !host.TrustedGit() {
+		return ErrCapability
 	}
 	store, err := managedread.Open(ctx, dir)
 	if err != nil {

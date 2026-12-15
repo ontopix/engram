@@ -1,4 +1,4 @@
-//go:build darwin && arm64
+//go:build (darwin && arm64) || (linux && (amd64 || arm64))
 
 package checkout
 
@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 
 	"github.com/ontopix/engram/internal/encrypted/bundle"
+	"github.com/ontopix/engram/internal/encrypted/checkout/host"
 	"github.com/ontopix/engram/internal/gitraw"
 )
 
@@ -23,7 +24,7 @@ func DestinationID(destination string) (string, error) {
 		return "", err
 	}
 	h := sha256.New()
-	fmt.Fprintf(h, "engram-e4-checkout\x00%s\x00%s", destination, identity(parent))
+	fmt.Fprintf(h, "engram-e4-checkout\x00%s\x00%s", destination, parent)
 	return fmt.Sprintf("%x", h.Sum(nil)), nil
 }
 
@@ -56,6 +57,9 @@ func VerifyInstalled(ctx context.Context, destination, branch string, expected b
 	// identities, including every .git entry. Reject a byte-identical copy.
 	if _, err := s.match(ctx, nil); err != nil {
 		return err
+	}
+	if !host.TrustedGit() {
+		return ErrCapability
 	}
 	repo, err := gitraw.Discover(ctx, destination)
 	if err != nil {

@@ -1,13 +1,11 @@
-//go:build darwin && arm64
+//go:build (darwin && arm64) || (linux && (amd64 || arm64))
 
 package checkout
 
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -315,15 +313,10 @@ func TestStageTampering(t *testing.T) {
 	}
 }
 
-// A local recording shim forwards only the permitted plumbing to system
-// Git. It also checks the actual argv of the shared read-only helpers.
 func TestIsolation(t *testing.T) {
 	f := example(t, gitraw.SHA1, false)
 	home := privateDir(t)
 	sentinel := filepath.Join(home, "forbidden")
-	log := filepath.Join(home, "calls")
-	bin, err := exec.LookPath("git")
-	check(t, err)
 	hook := []byte("#!/bin/sh\necho ran >> '" + sentinel + "'\nexit 1\n")
 	check(t, os.Mkdir(filepath.Join(home, "hooks"), 0700))
 	for _, name := range []string{"reference-transaction", "post-checkout", "post-index-change", "pre-commit", "post-commit", "fsmonitor-watchman", "askpass", "ssh"} {
@@ -333,28 +326,8 @@ func TestIsolation(t *testing.T) {
 	check(t, os.WriteFile(cfg, []byte("[core]\n hooksPath = "+home+"/hooks\n fsmonitor = "+home+"/hooks/fsmonitor-watchman\n autocrlf = true\n[include]\n path = broken\n"), 0600))
 	check(t, os.WriteFile(filepath.Join(home, "broken"), []byte("[invalid\n"), 0600))
 	check(t, os.WriteFile(filepath.Join(home, "template-marker"), []byte("unexpected"), 0600))
-	shim := fmt.Sprintf(`#!/bin/sh
-record() {
-  while [ "$#" -gt 0 ]; do
-    case "$1" in
-      -c|-C) shift 2 ;;
-      --*) shift ;;
-      *) break ;;
-    esac
-  done
-  case "$1" in
-    init|check-ref-format|config|hash-object|cat-file|read-tree|update-ref|ls-files|check-attr|rev-parse|symbolic-ref|show-ref) ;;
-    *) echo failed >> '%s'; exit 1 ;;
-  esac
-  [ "$GIT_NO_LAZY_FETCH" = 1 ] && [ "$GIT_CONFIG_NOSYSTEM" = 1 ] && [ "$GIT_CONFIG_GLOBAL" = /dev/null ] && [ -z "$GIT_ALTERNATE_OBJECT_DIRECTORIES" ] && [ -z "$GIT_DIR" ] || exit 1
-  echo "$1" >> '%s'
-}
-record "$@"
-exec '%s' "$@"
-`, sentinel, log, bin)
-	check(t, os.WriteFile(filepath.Join(home, "git"), []byte(shim), 0700))
 	for key, value := range map[string]string{
-		"PATH": home + ":" + os.Getenv("PATH"), "HOME": home, "XDG_CONFIG_HOME": home, "GIT_TEMPLATE_DIR": home,
+		"HOME": home, "XDG_CONFIG_HOME": home, "GIT_TEMPLATE_DIR": home,
 		"GIT_CONFIG_GLOBAL": cfg, "GIT_CONFIG_SYSTEM": cfg, "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "include.path", "GIT_CONFIG_VALUE_0": cfg,
 		"GIT_TRACE": sentinel, "GIT_TRACE2_EVENT": sentinel, "GIT_SSH": filepath.Join(home, "hooks/ssh"), "GIT_ASKPASS": filepath.Join(home, "hooks/askpass"),
 		"GIT_INDEX_FILE": filepath.Join(home, "bogus"), "GIT_DIR": home, "GIT_WORK_TREE": home, "GIT_COMMON_DIR": home,
@@ -365,13 +338,27 @@ exec '%s' "$@"
 	dest := filepath.Join(privateDir(t), "local")
 	p := prepare(t, f.received, dest)
 	check(t, p.Install(t.Context()))
+	check(t, VerifyInstalled(t.Context(), dest, branch, f.received.Range(), p.Receipt()))
 	missing(t, sentinel)
 	missing(t, f.marker)
 	missing(t, filepath.Join(dest, ".git/template-marker"))
-	calls, err := os.ReadFile(log)
+	// The shared readers resolve git via PATH. Reject a shadow executable
+	// before staging or rechecking an installed repository.
+	check(t, os.WriteFile(filepath.Join(home, "git"), hook, 0700))
+	t.Setenv("PATH", home+":"+os.Getenv("PATH"))
+	dir := privateDir(t)
+	v := f.received
+	if q, err := Stage(t.Context(), v, v.Range(), filepath.Join(dir, "new"), branch); q != nil || err != ErrCapability {
+		t.Fatalf("untrusted Git during staging: %v", err)
+	}
+	if err := VerifyInstalled(t.Context(), dest, branch, v.Range(), p.Receipt()); err != ErrCapability {
+		t.Fatalf("untrusted Git during recovery: %v", err)
+	}
+	missing(t, sentinel)
+	list, err := os.ReadDir(dir)
 	check(t, err)
-	if !strings.Contains(string(calls), "hash-object\n") || !strings.Contains(string(calls), "check-attr\n") {
-		t.Fatal("missing instrumentation")
+	if len(list) != 0 {
+		t.Fatal("untrusted Git left plaintext")
 	}
 }
 
@@ -398,46 +385,45 @@ func TestUncertainAfterMove(t *testing.T) {
 
 func TestCancelWhileWritingObjects(t *testing.T) {
 	v := example(t, gitraw.SHA1, false).received
-	bin, err := exec.LookPath("git")
-	check(t, err)
-	home := privateDir(t)
-	marker := filepath.Join(home, "started")
-	script := fmt.Sprintf(`#!/bin/sh
-for arg in "$@"; do
-  if [ "$arg" = hash-object ]; then
-    echo started > '%s'
-    exec /bin/sleep 60
-  fi
-done
-exec '%s' "$@"
-`, marker, bin)
-	check(t, os.WriteFile(filepath.Join(home, "git"), []byte(script), 0700))
-	t.Setenv("PATH", home+":"+os.Getenv("PATH"))
 	dir := privateDir(t)
+	// Observe a real loose object instead of substituting a Git executable.
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
+	done := make(chan struct{})
 	go func() {
-		tick := time.NewTicker(5 * time.Millisecond)
+		defer close(done)
+		tick := time.NewTicker(time.Millisecond)
 		defer tick.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-tick.C:
-				if _, err := os.Stat(marker); err == nil {
+				files, _ := filepath.Glob(filepath.Join(dir, prefix+"*", ".git/objects/??/*"))
+				if len(files) > 0 {
 					cancel()
 					return
 				}
 			}
 		}
 	}()
-	p, err := Stage(ctx, v, v.Range(), filepath.Join(dir, "store"), branch)
-	if p != nil || err != ErrCanceled {
+	dest := filepath.Join(dir, "store")
+	p, err := Stage(ctx, v, v.Range(), dest, branch)
+	cancel()
+	<-done
+	missing(t, dest)
+	if p != nil || (err != ErrCanceled && err != ErrCleanup) {
 		t.Fatalf("interrupted Git write: %v", err)
 	}
-	list, err := os.ReadDir(dir)
-	check(t, err)
-	if len(list) != 0 {
+	list, errRead := os.ReadDir(dir)
+	check(t, errRead)
+	if err == ErrCleanup {
+		// Killing Git mid-write can leave an unrecognized temporary file.
+		// An ambiguous sibling must be retained for private reconciliation.
+		if len(list) != 1 || !strings.HasPrefix(list[0].Name(), prefix) {
+			t.Fatal("missing private stage after incomplete cleanup")
+		}
+	} else if len(list) != 0 {
 		t.Fatal("canceled stage left plaintext")
 	}
 }

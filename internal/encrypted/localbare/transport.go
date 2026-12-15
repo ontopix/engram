@@ -1,3 +1,5 @@
+//go:build (darwin && arm64) || (linux && (amd64 || arm64))
+
 package localbare
 
 import (
@@ -9,6 +11,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"github.com/ontopix/engram/internal/encrypted/checkout/host"
 	"github.com/ontopix/engram/internal/encrypted/outergit"
 )
 
@@ -21,7 +24,7 @@ func (s store) access(ctx context.Context, b outergit.Binding, use func(*os.File
 		return err
 	}
 	defer lock.Close()
-	state, err := s.inspect(ctx, lock)
+	state, err := s.inspect(ctx, lock, nil)
 	if err != nil {
 		return err
 	}
@@ -45,6 +48,11 @@ func advertisement(b outergit.Binding, tip string) outergit.Advertisement {
 func (s store) Advertise(ctx context.Context, b outergit.Binding) (outergit.Advertisement, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	// outergit.Client consults the advertisement before preparing its
+	// pack with a separate Git lookup. Refuse a shadow executable first.
+	if !host.TrustedGit() {
+		return outergit.Advertisement{}, failure(ctx, outergit.ErrUnavailable)
+	}
 	var a outergit.Advertisement
 	err := s.access(ctx, b, func(_ *os.File, state catalog) error {
 		a = advertisement(b, state.tip)
@@ -93,7 +101,7 @@ func (s store) Objects(ctx context.Context, b outergit.Binding, tip string) (io.
 		if err != nil {
 			return err
 		}
-		return s.recheck(call, lock, tip)
+		return s.recheck(call, lock, tip, nil)
 	})
 	if err != nil {
 		return nil, err
@@ -101,8 +109,8 @@ func (s store) Objects(ctx context.Context, b outergit.Binding, tip string) (io.
 	return &stream{ctx: ctx, r: bytes.NewReader(out.Bytes())}, nil
 }
 
-func (s store) recheck(ctx context.Context, lock *os.File, tip string) error {
-	after, err := s.inspect(ctx, lock)
+func (s store) recheck(ctx context.Context, lock *os.File, tip string, incoming os.FileInfo) error {
+	after, err := s.inspect(ctx, lock, incoming)
 	if err != nil {
 		return err
 	}
@@ -204,7 +212,7 @@ func (s store) CompareAndSwap(ctx context.Context, u outergit.Update, input io.R
 		}
 		// During creation the staged objects now occupy the database but
 		// no branch exists yet. Never advertise this as an empty store.
-		installed, err := s.inspect(ctx, lock)
+		installed, err := s.inspect(ctx, lock, nil)
 		if err != nil {
 			return err
 		}
@@ -214,18 +222,25 @@ func (s store) CompareAndSwap(ctx context.Context, u outergit.Update, input io.R
 		if err := updateRef(ctx, s.repo(), u, &result); err != nil {
 			return err
 		}
-		return s.recheck(ctx, lock, u.Tip)
+		return s.recheck(ctx, lock, u.Tip, nil)
 	})
 	return result, err
 }
 
 func (s store) stage(ctx context.Context, lock *os.File, base catalog, u outergit.Update, data []byte, count int) (err error) {
-	dir, err := os.MkdirTemp(labRoot, "engram-incoming-*")
+	// The no-overwrite links must stay on the destination filesystem.
+	// Admit this exact quarantine only while holding the reservation lock.
+	dir, err := os.MkdirTemp(s.dir, "engram-incoming-*")
 	if err != nil {
 		return outergit.ErrUnavailable
 	}
+	private, err := privateDir(dir)
+	if err != nil {
+		return err
+	}
 	defer func() {
-		if os.RemoveAll(dir) != nil {
+		current, check := privateDir(dir)
+		if check != nil || !os.SameFile(private, current) || os.RemoveAll(dir) != nil {
 			err = outergit.ErrUnavailable
 		}
 	}()
@@ -260,7 +275,7 @@ func (s store) stage(ctx context.Context, lock *os.File, base catalog, u outergi
 	if err := validate(ctx, u, out.Bytes()); err != nil {
 		return err
 	}
-	if err := s.recheck(ctx, lock, u.Expected); err != nil {
+	if err := s.recheck(ctx, lock, u.Expected, private); err != nil {
 		return err
 	}
 	// Link only independently checked objects, without overwriting any

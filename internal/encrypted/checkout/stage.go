@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/ontopix/engram/internal/encrypted/checkout/host"
 )
 
 const (
@@ -31,31 +33,35 @@ func absent(path string) error {
 	return ErrCapability
 }
 
-func privateParent(destination string) (os.FileInfo, error) {
+func privateParent(destination string) (string, error) {
 	if !filepath.IsAbs(destination) || filepath.Clean(destination) != destination ||
 		!utf8.ValidString(destination) || strings.ContainsAny(destination, "\x00\r\n") ||
 		strings.HasPrefix(filepath.Base(destination), ".") || strings.EqualFold(filepath.Base(destination), "HEAD") ||
 		filepath.Dir(destination) == destination {
-		return nil, ErrInvalid
+		return "", ErrInvalid
 	}
 	dir := filepath.Dir(destination)
-	canonical, err := filepath.EvalSymlinks(dir)
-	if err != nil || dir != canonical || !local(dir) {
-		return nil, ErrCapability
+	if !host.OutsideRepository(dir) {
+		return "", ErrCapability
 	}
 	info, err := os.Lstat(dir)
-	if err != nil || info.Mode() != os.ModeDir|0700 || identity(info) == "" {
-		return nil, ErrCapability
+	if err != nil || info.Mode() != os.ModeDir|0700 || !host.Owned(info) {
+		return "", ErrCapability
 	}
-	for p := dir; ; p = filepath.Dir(p) {
-		if absent(filepath.Join(p, ".git")) != nil || absent(filepath.Join(p, "HEAD")) != nil {
-			return nil, ErrCapability
-		}
-		if p == filepath.Dir(p) {
-			break
-		}
+	f, err := os.Open(dir)
+	if err != nil {
+		return "", ErrCapability
 	}
-	return info, nil
+	defer f.Close()
+	current, err := f.Stat()
+	if err != nil || !os.SameFile(info, current) || current.Mode() != info.Mode() || !host.Local(f) {
+		return "", ErrCapability
+	}
+	id := host.Identity(f, current)
+	if id == "" {
+		return "", ErrCapability
+	}
+	return id, nil
 }
 
 func syncParent(destination string) error {
@@ -72,11 +78,11 @@ func syncParent(destination string) error {
 
 func (s *stage) sameLocation(path string) bool {
 	parent, err := privateParent(s.destination)
-	if err != nil || !os.SameFile(parent, s.parent) {
+	if err != nil || parent != s.parent {
 		return false
 	}
 	info, err := os.Lstat(path)
-	if err != nil || info.Mode() != os.ModeDir|0700 || identity(info) == "" {
+	if err != nil || info.Mode() != os.ModeDir|0700 || !host.Owned(info) {
 		return false
 	}
 	held, err := s.dir.Stat()
@@ -85,21 +91,21 @@ func (s *stage) sameLocation(path string) bool {
 
 func (s *stage) acquire(create bool) error {
 	parent, err := privateParent(s.destination)
-	if err != nil || !os.SameFile(s.parent, parent) {
+	if err != nil || parent != s.parent {
 		return ErrChanged
 	}
 	if create && os.Mkdir(s.path(), 0700) != nil {
 		return ErrCapability
 	}
 	info, err := os.Lstat(s.path())
-	if err != nil || info.Mode() != os.ModeDir|0700 || identity(info) == "" {
+	if err != nil || info.Mode() != os.ModeDir|0700 || !host.Owned(info) {
 		return ErrChanged
 	}
 	s.dir, err = os.Open(s.path())
 	if err != nil {
 		return ErrCapability
 	}
-	if lock(s.dir) != nil || !s.sameLocation(s.path()) {
+	if host.TryLock(s.dir) != nil || !s.sameLocation(s.path()) {
 		s.close()
 		if create {
 			return ErrCleanup
@@ -133,7 +139,7 @@ func (s *stage) inspect(ctx context.Context, plan *inventoryPlan, sync bool) ([3
 	}
 	defer root.Close()
 	h := sha256.New()
-	fmt.Fprintf(h, "%q %q %s\n", s.destination, s.receipt.Name, identity(s.parent))
+	fmt.Fprintf(h, "%q %q %s\n", s.destination, s.receipt.Name, s.parent)
 	var nodes []observed
 	left := int64(maxDisk)
 	namesLeft := maxEntries - 1 // root already accounted for
@@ -146,7 +152,7 @@ func (s *stage) inspect(ctx context.Context, plan *inventoryPlan, sync bool) ([3
 			return ErrLimit
 		}
 		info, err := root.Lstat(name)
-		if err != nil || (!info.IsDir() && !info.Mode().IsRegular()) || identity(info) == "" ||
+		if err != nil || !host.Owned(info) ||
 			info.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky|0022) != 0 {
 			return ErrChanged
 		}
@@ -165,7 +171,11 @@ func (s *stage) inspect(ctx context.Context, plan *inventoryPlan, sync bool) ([3
 		if err != nil || !os.SameFile(info, opened) {
 			return ErrChanged
 		}
-		fmt.Fprintf(h, "%q %d %s\n", name, info.Mode(), identity(info))
+		id := host.Identity(f, opened)
+		if id == "" {
+			return ErrCapability
+		}
+		fmt.Fprintf(h, "%q %d %s\n", name, info.Mode(), id)
 		if info.IsDir() {
 			names, err := f.Readdirnames(namesLeft + 1)
 			if err != nil && err != io.EOF {
@@ -220,7 +230,7 @@ func (s *stage) inspect(ctx context.Context, plan *inventoryPlan, sync bool) ([3
 
 func unchanged(before, after os.FileInfo) bool {
 	return os.SameFile(before, after) && before.Mode() == after.Mode() &&
-		before.Size() == after.Size() && before.ModTime().Equal(after.ModTime()) && identity(after) != ""
+		before.Size() == after.Size() && before.ModTime().Equal(after.ModTime()) && host.Owned(after)
 }
 
 func (s *stage) match(ctx context.Context, partial *inventoryPlan) ([]observed, error) {

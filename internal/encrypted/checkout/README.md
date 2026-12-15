@@ -1,9 +1,9 @@
 # Local E4 checkout experiment
 
-Synthetic data only, on macOS arm64 with a trusted system Git. This package
-is independent of the CLI, network controllers, signing, keys and journal
-storage. Only the staged and installed inner repository contains readable
-Git history. Protect both as plaintext.
+Synthetic data only, on Darwin arm64 and Linux amd64 or arm64 in ordinary
+builds. This package is independent of the CLI, network controllers,
+signing, keys and journal storage. Both the staged and installed inner
+repositories contain readable Git history. Protect both as plaintext.
 
 ## Controller contract
 
@@ -59,15 +59,31 @@ Git on mutable staging. Files and directories are synced bottom-up.
 There is no copy or overwrite fallback, including for an empty target.
 
 Use an absolute, clean, symlink-free path in an existing controller-owned
-0700 directory on a local volume outside repositories. Resolve macOS
-temporary-directory aliases before selecting this parent. Use a non-hidden
-destination name other than HEAD. The controller must protect the path,
-ancestors, ACLs, environment and Git executable from other writers. The
+0700 directory on a local volume outside repositories. The parent and
+its ancestors must contain neither `.git` nor `HEAD`. Resolve macOS
+temporary-directory aliases before selecting this parent. Use an absent,
+non-hidden destination name other than HEAD. `DestinationID` and
+`VerifyInstalled` accept absolute paths of up to 1,024 bytes. Allow room
+for the staging sibling and Git paths within the OS limits.
+
+The controller must protect the path, ancestors, ACLs, environment and
+Git executable from other writers. The
 stage holds an advisory directory lock. Identity checks detect replacement,
 but cannot exclude a hostile process with the same OS privileges racing a
 path-based Git operation or rename. Keep the process free of credentials
 and enforce host resource quotas. The shared Git readers strip Git and
-Engram overrides and inherit other ordinary process variables.
+Engram overrides and inherit other ordinary process variables. Set a
+private temporary directory and a stable, trusted PATH before preparing
+any bundle. Shared helpers must resolve Git to `/usr/bin/git` or, on Darwin,
+`/Library/Developer/CommandLineTools/usr/bin/git`. Direct invocations use
+the latter on Darwin and `/usr/bin/git` on Linux. Git must support
+`--no-lazy-fetch`.
+
+Linux requires `statx` birth times, directory locks and sync, and
+`renameat2(RENAME_NOREPLACE)`. The host check admits the ext family, XFS,
+Btrfs, tmpfs and overlayfs when the required capabilities are available.
+Use trusted local backing storage. Missing birth times fail closed because
+device and inode numbers alone can be reused.
 
 ## Recovery and failure
 

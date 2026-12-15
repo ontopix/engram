@@ -1,15 +1,32 @@
 # Synthetic local bare transport
 
-E4 laboratory only, on macOS ARM64 with the system Command Line Tools Git
-at `/Library/Developer/CommandLineTools/usr/bin/git`. Use generated data and
-a trusted harness. There is no CLI integration, endpoint discovery, network
-operation, credential handling, key handling or permission store.
+Use generated data only. Ordinary builds support Darwin arm64 and Linux
+amd64 or arm64. This adapter has no endpoint discovery, network operation,
+credential handling, key handling or permission store.
+
+## Persistent test reservation
+
+Call `CreatePersistent(ctx, dir, b)` once and keep the returned `Identity`
+outside the reservation in protected controller storage. Later processes
+use `OpenPersistent(ctx, dir, b, pin)` to obtain an `outergit.Transport`.
+The signatures match `Create` and `Open`. Pins are specific to their mode.
+Persistence allows reopening across processes. The controller remains
+responsible for freshness and crash recovery.
+
+Choose an existing, empty, dedicated 0700 directory owned by the caller.
+Use a clean absolute path without symlinks. The directory and its ancestors
+must contain neither `.git` nor `HEAD`. Ancestors must belong to root or
+the caller. Group or world writable ancestors require the sticky bit.
+The adapter checks the location again on each operation. Quarantine uses
+a private directory inside the locked reservation so object links stay on
+the same filesystem. Leftover quarantines block reuse.
 
 ## Connecting two clients
 
-The harness allocates a fresh, empty, owner-only (0700) direct child of
-`/private/tmp`. Use the canonical spelling. The harness owns cleanup, including
-after failed initialization. Keep the reservation until **both** clients
+The original lab functions require a fresh, empty, owner-only (0700) direct
+child of `/private/tmp` on Darwin or `/tmp` on Linux. Use the canonical
+spelling. The harness owns cleanup, including after failed initialization.
+Keep the reservation until **both** clients
 have finished. Give the second controller the exact directory, binding and
 32-byte identity through trusted lab state outside the repository. Never
 derive them from the advertised ref or a file in the reservation.
@@ -17,7 +34,11 @@ derive them from the advertised ref or a file in the reservation.
 ```go
 // Harness setup, once per disposable destination. b is a pinned
 // outergit.Binding with a nonzero Destination, Ref and Format.
-dir, err := os.MkdirTemp("/private/tmp", "engram-e4-*")
+labRoot := "/tmp"
+if runtime.GOOS == "darwin" {
+    labRoot = "/private/tmp"
+}
+dir, err := os.MkdirTemp(labRoot, "engram-e4-*")
 if err != nil {
     return err
 }
@@ -109,6 +130,17 @@ The snapshot is in memory. Limits are 4,096 stored objects, 512 commits,
 loose files per store. Temporary storage and memory copies cost extra.
 These are application limits. There is no OS resource sandbox or secure
 erasure guarantee.
+
+Use the system Git with `--no-lazy-fetch` support. Direct invocations use
+`/Library/Developer/CommandLineTools/usr/bin/git` on Darwin and
+`/usr/bin/git` on Linux. Before opening or advertising, configure a stable
+PATH resolving to that executable or `/usr/bin/git`, and a private TMPDIR.
+The outergit client prepares packs separately with its own Git lookup.
+
+Linux requires `statx` birth times, directory locks and hard links on a
+trusted local filesystem. The host check admits the ext family, XFS, Btrfs,
+tmpfs and overlayfs when the required capabilities are available. The
+operator must ensure the backing storage is local.
 
 Trust the host, its local filesystem and system Git. The harness must be the
 exclusive owner and all participants must use the adapter. The lock does

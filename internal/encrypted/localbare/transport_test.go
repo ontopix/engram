@@ -1,3 +1,5 @@
+//go:build (darwin && arm64) || (linux && (amd64 || arm64))
+
 package localbare
 
 import (
@@ -37,17 +39,22 @@ func binding(format gitraw.ObjectFormat) outergit.Binding {
 
 func fixture(t *testing.T, format gitraw.ObjectFormat) store {
 	t.Helper()
+	t.Setenv("PATH", "/usr/bin:/bin")
 	dir, b := reservation(t), binding(format)
 	pin, err := Create(t.Context(), dir, b)
 	if err != nil {
 		t.Fatal("create reservation", err)
 	}
-	return store{dir, b, pin}
+	return store{dir: dir, binding: b, pin: pin}
 }
 
 func (s store) client(t *testing.T) outergit.Client {
 	t.Helper()
-	tr, err := Open(t.Context(), s.dir, s.binding, s.pin)
+	reopen := Open
+	if s.mode == persistent {
+		reopen = OpenPersistent
+	}
+	tr, err := reopen(t.Context(), s.dir, s.binding, s.pin)
 	if err != nil {
 		t.Fatal("open", err)
 	}
@@ -192,7 +199,11 @@ func TestLostAcknowledgment(t *testing.T) {
 }
 
 func TestCompetingClients(t *testing.T) {
-	s := fixture(t, gitraw.SHA1)
+	t.Run("lab", func(t *testing.T) { compete(t, fixture(t, gitraw.SHA1)) })
+	t.Run("persistent", func(t *testing.T) { compete(t, persistentFixture(t, gitraw.SHA256)) })
+}
+
+func compete(t *testing.T, s store) {
 	c := s.client(t)
 	base := pair(t, c, start(t, c))
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
