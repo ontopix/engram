@@ -1,0 +1,125 @@
+# Experimental GitHub transport
+
+`githubgit` connects `outergit.Transport` to one dedicated GitHub repository
+over system SSH. It handles Git object transfer and a conditional update of
+one branch. The caller owns the encrypted profile, signatures, recipient
+selection, journal, protected checkpoints and recovery. The transport never
+opens the inner repository or reads `.engram/pubkeys/`.
+
+## Use
+
+```go
+// url and branch are exact, independently approved controller inputs.
+b := outergit.Binding{
+    Destination: sha256.Sum256([]byte(url)),
+    Ref:         branch, // for example, "refs/heads/main"
+    Format:      gitraw.SHA1,
+}
+tr, err := githubgit.Open(ctx, url, b, false)
+if err != nil {
+    return err
+}
+client := outergit.Client{Binding: b, Transport: tr, Verify: verifyLine}
+tip, err := client.Receive(ctx, protectedFloor, beginReceive)
+if err != nil {
+    return err
+}
+// Complete the controller's checks before recording acceptance at tip.
+```
+
+`Open(ctx context.Context, url string, b outergit.Binding, allowCreation bool)
+(outergit.Transport, error)` validates the binding and pins a local agent
+socket without connecting. Each method rechecks the supplied binding.
+Each SSH connection checks the socket and authenticates the host afresh.
+
+- Supply exactly `git@github.com:OWNER/REPO.git`. The digest covers the
+  original bytes, including case and suffix. The owner uses 1–39 ASCII
+  letters, digits or single internal hyphens. The repository name uses
+  1–100 ASCII letters, digits, dots, underscores or hyphens and cannot end
+  in a dot or a second `.git` suffix.
+- Use one SHA-1 `refs/heads/*` branch, at most 512 bytes, with nonempty
+  components up to 240 bytes from the same repository alphabet. No leading
+  or trailing dot, double dot or `.lock` suffix. SHA-1 identifies Git
+  objects. The controller must authenticate the record and payload bytes.
+- For an existing destination always pass `false`. A missing branch stops
+  the operation. For creation pass `true` only after an independent manual
+  check that this exact destination is newly provisioned, dedicated and
+  empty, including hidden refs and objects. Keep other writers out during
+  provisioning. Reopen with `false` after creation.
+
+Use the profile's outergit publisher with a durable prepare callback. The
+adapter accepts a canonical root or one direct child, including data at
+the root, and preserves the original two-commit P1/D1 operation after A1.
+The controller and outergit client enforce the profile's valid transitions.
+Only the bounded synchronous `*bytes.Reader` pack handoff is supported.
+Retain intent and possible exposure on every uncertain outcome. Reconcile
+independently before another attempt. Local closure and a successful Git
+reply alone cannot establish a durable receipt.
+
+## Host requirements
+
+Supported targets are Darwin arm64 and Linux amd64/arm64. Use a trusted
+host, local filesystem, system Git and OpenSSH. Git runs from
+`/Library/Developer/CommandLineTools/usr/bin/git` on Darwin and
+`/usr/bin/git` on Linux. SSH runs from `/usr/bin/ssh` with `-F /dev/null`,
+strict host checking against the account's independently provisioned
+`~/.ssh/known_hosts`, batch public-key authentication and no identity
+files, prompts, agent forwarding, proxies or shared control connection.
+Only `LC_ALL=C` and the pinned `SSH_AUTH_SOCK` reach SSH.
+
+Provide an absolute path to a protected, locally controlled agent socket
+owned by the effective user. The adapter checks file type and identity.
+The operator must exclude agent relays, forwarded sockets and hostile local
+processes. SSH authenticates GitHub. The URL digest cannot detect a silent
+server-side rename, reassignment, rollback or split view. Independently
+check repository identity and keep protected evidence outside Git.
+
+## Checks and limits
+
+- The adapter speaks smart Git v0 directly to `git-upload-pack` and
+  `git-receive-pack`. There is no URL rewriting, transport fallback or
+  retry. Require the exact branch and at most a matching read-side HEAD.
+  Reject additional refs, incompatible formats, unexpected replies,
+  diagnostics including move notices, and unsuccessful process exits.
+  Diagnostics are discarded. A late warning can arrive after exposure.
+- Creation requires the manual attestation, a completed empty read
+  advertisement and an explicit all-zero `capabilities^{}` write
+  advertisement. The latter is checked again on the updating connection.
+  EOF, a failed process or a flush alone never suffice. Observing an
+  existing branch or consuming the creation attempt disables creation on
+  that handle. Git cannot independently establish absence of hidden state.
+- Request only the exact advertised tip, with no haves, thin bases, tags
+  or shallow state. Bound compressed bytes, inflated entries and declared
+  delta results before invoking Git. Each pack gets a new private bare
+  quarantine with an explicit environment, empty templates, disabled
+  hooks and protocols, and no alternates, inherited config or tracing.
+  Git verifies the pack checksum and resolves internal deltas. Check
+  every object against the raw reachable graph before returning batch
+  frames. All subprocesses and temporary repositories close before use
+  of the returned in-memory stream.
+- On publication independently download the exact parent closure. Reject
+  deltas in the outgoing pack, repeated old objects, omissions and
+  unreachable objects. Recompute the proposed commit IDs using
+  `outergit.CommitID`. Send the inspected pack with one explicit
+  old-ID/new-ID/ref command, using all zeros only for creation. Require
+  exact unpack and ref success. This assumes a server that enforces the
+  old ID atomically. The CAS covers only the named ref.
+- Per call the deadline is 60 seconds or the caller's shorter deadline.
+  Limits are 8 KiB per control packet, 97.5 MiB per pack, 4,096 objects,
+  512 commits, 96 MiB of expanded object data, 32 MiB per blob, 2,048
+  bytes per tree and 512 bytes per commit. Temporary files under
+  `/private/tmp` or `/tmp`, subprocesses and memory copies cost extra.
+  These limits do not provide an OS resource sandbox or secure erasure.
+  A crash may leave a quarantine behind.
+
+## Local verification
+
+Run `go test -race ./internal/encrypted/githubgit` and
+`go vet ./internal/encrypted/githubgit` on a supported host. Tests use
+opaque synthetic envelopes, Git services on disposable bare repositories,
+scripted protocol peers and an inert Unix socket for inspecting the SSH
+command. They make no SSH or network connections. They exercise the
+transport directly for a data root and child, and the original outergit
+client for the authorization, release, update and independent receive
+sequence. Real GitHub interoperability and end-to-end cryptographic
+verification require separate evidence.

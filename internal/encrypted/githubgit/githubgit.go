@@ -1,0 +1,232 @@
+// Package githubgit implements the experimental SHA-1 outer Git transport
+// for a dedicated GitHub repository. The controller supplies independent
+// destination, creation and wire authority. See README.md for assumptions.
+package githubgit
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"io"
+	"os/exec"
+	"regexp"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/ontopix/engram/internal/encrypted/outergit"
+	"github.com/ontopix/engram/internal/gitraw"
+)
+
+const (
+	timeout = 60 * time.Second
+	prefix  = "git@github.com:"
+	zeroID  = "0000000000000000000000000000000000000000"
+)
+
+var (
+	repository = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?/[a-zA-Z0-9._-]{1,100}\.git$`)
+	component  = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,240}$`)
+)
+
+func validBinding(url string, b outergit.Binding) bool {
+	path, ok := strings.CutPrefix(url, prefix)
+	if !ok || !repository.MatchString(path) || b.Format != gitraw.SHA1 ||
+		sha256.Sum256([]byte(url)) != b.Destination {
+		return false
+	}
+	owner, name, _ := strings.Cut(strings.TrimSuffix(path, ".git"), "/")
+	if strings.Contains(owner, "--") || strings.HasSuffix(name, ".") || strings.HasSuffix(strings.ToLower(name), ".git") ||
+		!strings.HasPrefix(b.Ref, "refs/heads/") || len(b.Ref) > 512 {
+		return false
+	}
+	for part := range strings.SplitSeq(b.Ref, "/") {
+		if !component.MatchString(part) || part[0] == '.' || strings.HasSuffix(part, ".") ||
+			strings.HasSuffix(part, ".lock") || strings.Contains(part, "..") {
+			return false
+		}
+	}
+	return true
+}
+
+func validID(id string) bool {
+	_, err := gitraw.ParseOID(gitraw.SHA1, id)
+	return err == nil && id != zeroID
+}
+
+type service func(context.Context, string) (*exec.Cmd, error)
+
+type transport struct {
+	binding  outergit.Binding
+	command  service
+	creation atomic.Bool
+}
+
+// Open pins exactly url, b and the current local SSH agent socket. It does
+// no network I/O. Pass true only with fresh independent manual evidence
+// that this exact repository is new, dedicated and completely empty.
+// Use a separate handle with false for an established destination.
+func Open(ctx context.Context, url string, b outergit.Binding, allowCreation bool) (outergit.Transport, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !validBinding(url, b) {
+		return nil, outergit.ErrInvalid
+	}
+	command, err := sshService(strings.TrimPrefix(url, prefix))
+	if err != nil {
+		return nil, err
+	}
+	t := &transport{binding: b, command: command}
+	t.creation.Store(allowCreation)
+	return t, nil
+}
+
+func (t *transport) Advertise(ctx context.Context, b outergit.Binding) (outergit.Advertisement, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if b != t.binding {
+		return outergit.Advertisement{}, outergit.ErrChanged
+	}
+	tip, _, err := t.readRemote(ctx, "")
+	if err != nil {
+		return outergit.Advertisement{}, err
+	}
+	if tip != "" {
+		return advertisement(b, tip), nil
+	}
+	if !t.creation.Load() {
+		return outergit.Advertisement{}, outergit.ErrChanged
+	}
+	// A flush from upload-pack alone cannot establish absence. Require
+	// the explicit all-zero capability advertisement from receive-pack.
+	if err := t.writeRemote(ctx, nil); err != nil {
+		return outergit.Advertisement{}, err
+	}
+	if !t.creation.Load() {
+		return outergit.Advertisement{}, outergit.ErrChanged
+	}
+	return outergit.Advertisement{Binding: b, VerifiedEmpty: true}, nil
+}
+
+func advertisement(b outergit.Binding, tip string) outergit.Advertisement {
+	return outergit.Advertisement{Binding: b, Refs: tip + "\t" + b.Ref + "\n"}
+}
+
+// A stream owns only bounded memory. No sender, subprocess, temporary
+// repository or network handle survives the synchronous exchange.
+type stream struct {
+	mu  sync.Mutex
+	ctx context.Context
+	r   io.Reader
+}
+
+func (s *stream) Read(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.r == nil {
+		return 0, io.ErrClosedPipe
+	}
+	if err := s.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return s.r.Read(p[:min(len(p), 32<<10)])
+}
+
+func (s *stream) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.r = nil
+	return nil
+}
+
+func (t *transport) Objects(ctx context.Context, b outergit.Binding, tip string) (io.ReadCloser, error) {
+	if b != t.binding {
+		return nil, outergit.ErrChanged
+	}
+	if !validID(tip) {
+		return nil, outergit.ErrInvalid
+	}
+	call, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	data, err := t.download(call, tip)
+	if err != nil {
+		return nil, err
+	}
+	return &stream{ctx: ctx, r: bytes.NewReader(data.frames)}, nil
+}
+
+func (t *transport) download(ctx context.Context, tip string) (*batch, error) {
+	_, pack, err := t.readRemote(ctx, tip)
+	if err != nil {
+		return nil, err
+	}
+	return decode(ctx, pack, tip)
+}
+
+func (t *transport) CompareAndSwap(ctx context.Context, u outergit.Update, input io.Reader) (outergit.LocalResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	result := outergit.LocalResult{Closed: true}
+	if u.Binding != t.binding {
+		return result, outergit.ErrChanged
+	}
+	if !validID(u.Tip) || (u.Expected != "" && !validID(u.Expected)) ||
+		(u.Intermediate != "" && !validID(u.Intermediate)) {
+		return result, outergit.ErrInvalid
+	}
+	// Only the synchronous, bounded handoff made by outergit.Client is
+	// supported. Never block cancellation on an arbitrary caller's Read.
+	r, ok := input.(*bytes.Reader)
+	if !ok || r == nil {
+		return result, outergit.ErrUnavailable
+	}
+	if r.Len() > maxPack {
+		return result, outergit.ErrLimit
+	}
+	if u.Expected == "" && !t.creation.Load() {
+		return result, outergit.ErrChanged
+	}
+	pack := make([]byte, r.Len())
+	if _, err := io.ReadFull(&stream{ctx: ctx, r: r}, pack); err != nil {
+		return result, failure(ctx, outergit.ErrInvalid)
+	}
+	increment, err := decode(ctx, pack, "")
+	if err != nil {
+		return result, err
+	}
+	base := &batch{}
+	if u.Expected != "" {
+		base, err = t.download(ctx, u.Expected)
+		if err != nil {
+			return result, err
+		}
+	}
+	if err := validate(ctx, u, base, increment); err != nil {
+		return result, err
+	}
+	if u.Expected == "" {
+		ad, err := t.Advertise(ctx, u.Binding)
+		if err != nil {
+			return result, err
+		}
+		if !ad.VerifiedEmpty || !t.creation.CompareAndSwap(true, false) {
+			return result, outergit.ErrChanged
+		}
+	}
+	p := publication{update: u, pack: pack}
+	err = t.writeRemote(ctx, &p)
+	result.CASAttempted = p.attempted
+	if err != nil && result.CASAttempted {
+		return result, outergit.ErrUncertain
+	}
+	return result, err
+}
+
+func failure(ctx context.Context, fallback outergit.Failure) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return fallback
+}
