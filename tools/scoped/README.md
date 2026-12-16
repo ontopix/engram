@@ -26,6 +26,27 @@ an unauthorized local change, late admission, historical exports across
 scope changes, revocation and the decompressed outer Git inventory.
 This exercises one host only.
 
+## Checking a host-approved proxy
+
+The normal GitHub transport tests use only loopback sockets. To check a
+platform's authorized network route before provisioning any secrets, build
+the optional probe separately. Use the second command only with approval
+for one public GitHub read from this environment.
+
+```sh
+go test -c -tags engram_proxy_probe -o "$scratch/route.test" ./internal/encrypted/githubgit
+ENGRAM_HTTPS_PROXY_ENV=HTTPS_PROXY "$scratch/route.test" \
+  -test.run '^TestPublicGitHubProxyRoute$' -test.v -engram-public-proxy-read
+```
+
+Set the selector to the exact variable name the host provides. The test
+uses the encrypted transport's proxy selection and TLS configuration.
+It sends one unauthenticated discovery GET for the public `git/git`
+repository and checks the service header and advertised HEAD. It never
+resolves a token, follows redirects, fetches a pack or sends an update.
+The test binary is separate from the CLI. A pass leaves a private
+repository trial with a limited credential and real POSTs outstanding.
+
 ## Comparing independent observations
 
 These two source-checkout tools exercise continuity of the public

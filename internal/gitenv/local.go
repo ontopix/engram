@@ -10,7 +10,7 @@ func Local(environment []string) []string {
 	var private map[string]bool
 	for _, item := range environment {
 		name, value, _ := strings.Cut(item, "=")
-		if strings.EqualFold(name, "ENGRAM_HTTPS_TOKEN_ENV") && value != "" {
+		if value != "" && (strings.EqualFold(name, "ENGRAM_HTTPS_TOKEN_ENV") || strings.EqualFold(name, "ENGRAM_HTTPS_PROXY_ENV")) {
 			if private == nil {
 				private = make(map[string]bool)
 			}

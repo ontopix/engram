@@ -118,7 +118,7 @@ the Ed25519 helper, Git history export, encryption and the transport.
 | Git history or local Git transport | System Git, private scratch space, directory locks and filesystem support for physical identities |
 | age or keyring encryption | Both verified age executables, private file descriptors and disabled core dumps |
 | GitHub SSH initialization | A local SSH agent socket and private temporary storage in the same execution environment |
-| GitHub HTTPS initialization | A token provided by the named secret variable, a trusted TLS root store and direct access to github.com on port 443 |
+| GitHub HTTPS initialization | A token provided by the named secret variable, trusted TLS roots and access to github.com on port 443 directly or through an explicitly selected proxy |
 
 The local smoke test needs no SSH agent and makes no GitHub connection.
 Keep an uncertain publication intact for reconciliation. Never retry by
@@ -189,9 +189,32 @@ Keep the token out of the URL, shell history, memory and agent messages.
 Limit it to that repository and the required access. Keep the 32-byte
 Engram unlock input separate. GitHub authenticates access to encrypted
 objects. The local identity determines which bytes can be decrypted.
-HTTPS needs no SSH agent. It requires direct TLS access, ignores proxy
-settings, refuses redirects and never falls back to SSH. See the
+HTTPS needs no SSH agent. It refuses redirects and never falls back to
+SSH. See the
 [transport prerequisites](../internal/encrypted/githubgit/README.md).
+
+If a host requires a proxy, point Engram at the **name** of the
+host-authorized variable for each network operation. For example, when
+the platform supplies `HTTPS_PROXY`, set the following alongside the
+token grant in that environment.
+
+```sh
+export ENGRAM_HTTPS_PROXY_ENV=HTTPS_PROXY
+```
+
+For a lowercase variable use `ENGRAM_HTTPS_PROXY_ENV=https_proxy`.
+The variable must contain an HTTP or HTTPS proxy origin. URLs with
+credentials, paths beyond `/`, queries or fragments are rejected.
+The proxy receives a CONNECT request for `github.com:443` and handles
+GitHub name resolution. The client must be able to reach the proxy.
+An explicit proxy selection disables direct fallback. A missing selection
+uses the original direct route. Neither the proxy nor its selection
+is stored in the repository or the encrypted home.
+
+Engram verifies TLS inside the tunnel. A platform that intercepts TLS
+using a locally trusted certificate could see the GitHub credential.
+Review the host's trust policy before providing a token. Public discovery
+alone does not demonstrate private repository access or permission to write.
 
 Use the same owner, repository spelling, case, suffix and branch on both
 transports. Existing SSH publications need no conversion. Each home keeps

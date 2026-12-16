@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -15,7 +16,7 @@ import (
 )
 
 // Each handle owns its credential and connections. No ambient HTTP
-// transport, proxy, Git helper, URL rewrite, redirect or cookie jar.
+// transport, proxy discovery, Git helper, URL rewrite, redirect or cookie jar.
 type smartHTTP struct {
 	mu         sync.Mutex
 	url        string
@@ -32,11 +33,19 @@ func newHTTPS(url string) (*smartHTTP, error) {
 	if _, ok := cred.BasicAuthorization("https://github.com"); !ok {
 		return nil, outergit.ErrUnavailable
 	}
+	proxy, err := selectedProxy(cred.Variable())
+	if err != nil {
+		return nil, err
+	}
+	return &smartHTTP{url: url, credential: cred, pool: httpsPool(proxy)}, nil
+}
+
+func httpsPool(proxy *url.URL) *http.Transport {
 	// Keep HTTP/1.1 framing, a bounded header and the system TLS verifier.
 	// Only OpenOperation opts into connection reuse, within its lifetime.
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)
-	return &smartHTTP{url: url, credential: cred, pool: &http.Transport{
+	pool := &http.Transport{
 		Protocols:              protocols,
 		TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12},
 		DisableCompression:     true,
@@ -44,7 +53,14 @@ func newHTTPS(url string) (*smartHTTP, error) {
 		IdleConnTimeout:        15 * time.Second,
 		TLSHandshakeTimeout:    15 * time.Second,
 		MaxResponseHeaderBytes: 64 << 10,
-	}}, nil
+	}
+	if proxy != nil {
+		// All requests target HTTPS. net/http asks the selected proxy
+		// for a tunnel to github.com:443, then verifies GitHub's TLS
+		// inside it. Request headers are never CONNECT headers.
+		pool.Proxy = http.ProxyURL(proxy)
+	}
+	return pool
 }
 
 func (h *smartHTTP) close() {

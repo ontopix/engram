@@ -30,8 +30,17 @@ const (
 
 func httpsHandle(t *testing.T, create bool) *transport {
 	t.Helper()
-	t.Setenv("SSH_AUTH_SOCK", "")
+	t.Setenv(proxyEnv, "")
+	if err := os.Unsetenv(proxyEnv); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+	return openHTTPSHandle(t, create, false)
+}
+
+func openHTTPSHandle(t *testing.T, create, proxied bool) *transport {
+	t.Helper()
+	t.Setenv("SSH_AUTH_SOCK", "")
 	t.Setenv(networkgit.TokenEnvVariable, tokenName)
 	t.Setenv(networkgit.UsernameEnvVariable, "")
 	t.Setenv(tokenName, tokenValue)
@@ -41,7 +50,7 @@ func httpsHandle(t *testing.T, create bool) *transport {
 	}
 	t.Cleanup(closeHandle)
 	h := tr.(*transport)
-	if h.web == nil || h.command != nil || h.begin != nil || h.web.pool.Proxy != nil || h.web.pool.TLSClientConfig.InsecureSkipVerify {
+	if h.web == nil || h.command != nil || h.begin != nil || (h.web.pool.Proxy != nil) != proxied || h.web.pool.TLSClientConfig.InsecureSkipVerify {
 		t.Fatal("unexpected HTTPS setup")
 	}
 	return h
@@ -62,7 +71,7 @@ func loopback(t *testing.T, tr *transport, host string, roots *x509.CertPool) {
 	}
 }
 
-func httpsFixture(t *testing.T) (*transport, remote, *testgitserver.Server) {
+func httpsServer(t *testing.T) (remote, *testgitserver.Server, *x509.CertPool) {
 	t.Helper()
 	root := t.TempDir()
 	r := remote(filepath.Join(root, "synthetic-owner", "outer.git"))
@@ -76,6 +85,12 @@ func httpsFixture(t *testing.T) (*transport, remote, *testgitserver.Server) {
 	if err != nil || !roots.AppendCertsFromPEM(cert) {
 		t.Fatal("test CA", err)
 	}
+	return r, s, roots
+}
+
+func httpsFixture(t *testing.T) (*transport, remote, *testgitserver.Server) {
+	t.Helper()
+	r, s, roots := httpsServer(t)
 	tr := httpsHandle(t, true)
 	loopback(t, tr, s.Host, roots)
 	return tr, r, s

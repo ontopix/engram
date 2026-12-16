@@ -15,7 +15,7 @@ import (
 )
 
 func TestCapabilityRedaction(t *testing.T) {
-	for _, cause := range []error{ErrCapability, capPointStart, capHistory, capAgeData, capLocalCreate, capSSH, capHTTPS} {
+	for _, cause := range []error{ErrCapability, capPointStart, capHistory, capAgeData, capLocalCreate, capSSH, capHTTPS, capProxy} {
 		wrapped := fmt.Errorf("private child output: %w", cause)
 		if !errors.Is(wrapped, ErrCapability) || CapabilityMessage(wrapped) != cause.Error() {
 			t.Errorf("incorrect public failure for %v", cause)
@@ -41,6 +41,12 @@ func TestHTTPSIdentityAndLocalPreflight(t *testing.T) {
 	t.Setenv("ENGRAM_HTTPS_TOKEN_ENV", "EXAMPLE_TEST_TOKEN")
 	t.Setenv("ENGRAM_HTTPS_USERNAME", "")
 	t.Setenv("EXAMPLE_TEST_TOKEN", "synthetic-only")
+	t.Setenv("ENGRAM_HTTPS_PROXY_ENV", "HTTPS_PROXY")
+	t.Setenv("HTTPS_PROXY", "http://secret@proxy.invalid")
+	if err := s.connect(t.Context(), true); err != capProxy || s.client.Transport != nil || s.closeTransport != nil {
+		t.Fatal("proxy credentials were accepted or exposed")
+	}
+	t.Setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
 	if err := s.connect(t.Context(), true); err != nil || s.client.Transport == nil || s.closeTransport == nil {
 		t.Fatal("HTTPS requires no SSH agent", err)
 	}

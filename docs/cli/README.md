@@ -265,9 +265,20 @@ The [encrypted GitHub transport](#105-encrypted-experimental) uses the
 same explicit grant for HTTPS network operations. It sends HTTP Basic
 authentication directly to `https://github.com` over verified TLS.
 An absent or invalid grant produces a local `capability` failure.
-The username must also exclude `:`. Engram ignores proxy settings,
-refuses redirects and never automatically switches protocols. Keep
+The username must also exclude `:`. Engram refuses redirects and never
+automatically switches protocols. Keep
 the token separate from the encrypted home's unlock input.
+
+Encrypted GitHub commands use a direct connection by default. To require
+an authorized HTTP CONNECT proxy, set `ENGRAM_HTTPS_PROXY_ENV` to the name
+of a separate variable holding its origin, for example
+`ENGRAM_HTTPS_PROXY_ENV=HTTPS_PROXY`. The selection is case-sensitive and
+per invocation. No Git proxy configuration or automatic environment
+discovery applies. An explicit grant takes precedence over `NO_PROXY`.
+An invalid selection, missing value or unsupported proxy URL fails
+locally with `capability`. A failed proxy exchange never triggers a
+direct connection. The [operator guide](../scoped-encryption.md)
+describes the prerequisites.
 
 A location that embeds a password or token, such as
 `https://user:secret@example.test/memory.git`, is rejected wherever a
@@ -283,9 +294,9 @@ The grant is opt-in because the default isolation keeps ambient credentials,
 such as keychains, global helpers, and agent-managed logins, out of every Git
 process engram starts: a store, a remote, or a trusted hook cannot cause a
 credential to be used that the invocation did not name. Preparation hooks,
-including those a pull replay runs, never receive the token: their
-environment omits the variable that `ENGRAM_HTTPS_TOKEN_ENV` names, as it
-omits every `GIT_*` and `ENGRAM_*` variable. Like any environment secret, the
+including those a pull replay runs, omit the variables named by
+`ENGRAM_HTTPS_TOKEN_ENV` and `ENGRAM_HTTPS_PROXY_ENV` along with every
+`GIT_*` and `ENGRAM_*` variable. Like any environment secret, the
 token remains visible to same-user processes that can read the environment of
 engram and its Git children. Set it only for the invocations that need it.
 

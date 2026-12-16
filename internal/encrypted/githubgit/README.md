@@ -78,7 +78,25 @@ stops initialization. No agent, credential helper or global Git configuration
 is involved. The adapter sends Basic authentication only to the exact
 `https://github.com` origin. It uses HTTP/1.1 with TLS 1.2 or newer and
 the system's trusted certificate roots. Protect that trust store and the
-process environment. There is no proxy discovery or redirect handling.
+process environment. There is no automatic proxy discovery or redirect handling.
+
+An optional `ENGRAM_HTTPS_PROXY_ENV` names the variable holding the
+host-approved proxy URL. The name is case-sensitive, uses ASCII shell
+identifier syntax, has at most 128 characters and cannot use the token
+variable or a Git or Engram prefix. Unset the selector for direct access.
+Empty or invalid settings fail before any connection. The proxy origin
+accepts `http://` or `https://`, an ASCII hostname or IP address, an
+optional decimal port from 1 to 65535 and an optional trailing slash.
+Credentials, escaped components, zone IDs and alternate paths are rejected.
+
+The transport fixes this choice at open. It connects only to the named
+proxy, including when `NO_PROXY` names GitHub. Go's HTTP transport creates
+a CONNECT tunnel to `github.com:443` before sending Git requests. For an
+HTTPS proxy the client checks the proxy certificate too. The GitHub
+Authorization header is sent only inside the verified tunnel. A failed
+tunnel never falls back to direct access. The proxy can see the target
+host, timing and sizes. A TLS-intercepting proxy trusted by the host
+can also inspect the inner HTTP exchange, including the GitHub token.
 
 The adapter discovers refs with `GET /OWNER/REPO.git/info/refs?service=git-…`.
 It verifies the media type, service preamble, complete advertisement and
@@ -189,5 +207,9 @@ an inert Unix socket for inspecting the SSH command. They make no external
 connections. They exercise the
 transport directly for a data root and child, and the original outergit
 client for the authorization, release, update and independent receive
-sequence. Use a dedicated synthetic destination to verify actual GitHub behavior
+sequence. Loopback proxy tests cover both schemes, denied tunnels,
+certificate failures, stale updates and the absence of credentials on
+CONNECT. The optional [public route probe](../../../tools/scoped/README.md#checking-a-host-approved-proxy)
+requires a separate test build and explicit runtime opt-in.
+Use a dedicated synthetic destination to verify actual GitHub behavior
 and cryptographic end-to-end recovery separately.

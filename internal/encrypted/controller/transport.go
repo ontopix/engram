@@ -61,6 +61,9 @@ func (s *session) connect(ctx context.Context, create bool) error {
 			return ctx.Err()
 		}
 		tr, s.closeTransport, err = githubgit.OpenOperation(ctx, remote, b, create)
+		if errors.Is(err, githubgit.ErrProxyConfig) {
+			return capProxy
+		}
 		if errors.Is(err, outergit.ErrUnavailable) {
 			if strings.HasPrefix(remote, "https://") {
 				return capHTTPS

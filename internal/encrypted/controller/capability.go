@@ -23,6 +23,7 @@ const (
 	capLocalOpen    capabilityFailure = "cannot open the local Git transport in private storage"
 	capSSH          capabilityFailure = "cannot initialize GitHub SSH transport with the local agent socket and private temporary storage"
 	capHTTPS        capabilityFailure = "GitHub HTTPS requires ENGRAM_HTTPS_TOKEN_ENV to name a valid token variable"
+	capProxy        capabilityFailure = "ENGRAM_HTTPS_PROXY_ENV must name a separate variable with an HTTP or HTTPS proxy origin without credentials"
 	capTransport    capabilityFailure = "encrypted Git transport unavailable during transfer preparation or verification"
 )
 
