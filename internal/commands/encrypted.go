@@ -52,10 +52,11 @@ func registerEncrypted(app *cli.App, registry string) {
 						return commandError(cli.ErrorConflict, e.Error())
 					}
 				}
-				for _, e := range []error{controller.ErrCapability, controller.ErrLimit} {
-					if errors.Is(err, e) {
-						return commandError(cli.ErrorCapability, e.Error())
-					}
+				if errors.Is(err, controller.ErrLimit) {
+					return commandError(cli.ErrorCapability, controller.ErrLimit.Error())
+				}
+				if errors.Is(err, controller.ErrCapability) {
+					return commandError(cli.ErrorCapability, controller.CapabilityMessage(err))
 				}
 				if errors.Is(err, controller.ErrAccess) {
 					return commandError(cli.ErrorTrust, controller.ErrAccess.Error())

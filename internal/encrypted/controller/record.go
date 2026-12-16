@@ -309,7 +309,7 @@ func (s *session) verifyAfter(ctx context.Context, b outergit.Binding, line []ou
 	if len(controls) > 0 {
 		if err := s.profile.VerifyControls(ctx, controls, points); err != nil {
 			if err == wire.ErrCapability {
-				return nil, ErrCapability
+				return nil, capPointRecords
 			}
 			return nil, ErrTrust
 		}

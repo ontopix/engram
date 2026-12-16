@@ -135,7 +135,7 @@ func (s *session) wrap(ctx context.Context, r *ring, keys []pubkeys.Key) ([]byte
 	}
 	if err := s.profile.ValidatePoints(ctx, points); err != nil {
 		if err == wire.ErrCapability {
-			return nil, ErrCapability
+			return nil, capPointMembers
 		}
 		return nil, ErrTrust
 	}
@@ -145,7 +145,11 @@ func (s *session) wrap(ctx context.Context, r *ring, keys []pubkeys.Key) ([]byte
 		return nil, ErrTrust
 	}
 	defer clear(plain)
-	return s.age.Encrypt(ctx, ageprovider.Keyring, recipients, io.NopCloser(bytes.NewReader(plain)))
+	sealed, err := s.age.Encrypt(ctx, ageprovider.Keyring, recipients, io.NopCloser(bytes.NewReader(plain)))
+	if errors.Is(err, ageprovider.ErrCapability) {
+		return nil, capAgeRing
+	}
+	return sealed, err
 }
 
 func (s *session) unwrap(ctx context.Context, h history, i int) (*ring, error) {
@@ -227,7 +231,7 @@ func (s *session) seal(ctx context.Context, r record, m *image, v *bundle.Verifi
 	for i, scope := range scopes {
 		secret, recipient, err := s.age.Generate(ctx)
 		if err != nil {
-			return outergit.Envelope{}, ErrCapability
+			return outergit.Envelope{}, capAgeGenerate
 		}
 		defer clear(secret)
 		sections[i] = section{scope, i, secret}
@@ -236,14 +240,21 @@ func (s *session) seal(ctx context.Context, r record, m *image, v *bundle.Verifi
 		}
 		var data []byte
 		if i == 0 {
+			// Bundle deliberately hides callback errors. Preserve only this
+			// local capability failure, never an arbitrary provider result.
+			var ageUnavailable bool
 			sealed, err := s.codec.Seal(ctx, v, r.binding(), func(ctx context.Context, in io.Reader, out io.Writer) error {
 				encrypted, err := encrypt(ctx, in)
 				if err != nil {
+					ageUnavailable = errors.Is(err, ageprovider.ErrCapability)
 					return err
 				}
 				_, err = out.Write(encrypted)
 				return err
 			})
+			if ageUnavailable && errors.Is(err, bundle.ErrAuthentication) {
+				return outergit.Envelope{}, capAgeData
+			}
 			if err != nil {
 				return outergit.Envelope{}, err
 			}
@@ -261,6 +272,9 @@ func (s *session) seal(ctx context.Context, r record, m *image, v *bundle.Verifi
 			}
 			data, err = encrypt(ctx, bytes.NewReader(plain))
 			clear(plain)
+			if errors.Is(err, ageprovider.ErrCapability) {
+				return outergit.Envelope{}, capAgeData
+			}
 			if err != nil {
 				return outergit.Envelope{}, err
 			}

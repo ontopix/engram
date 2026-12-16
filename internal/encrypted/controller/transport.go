@@ -5,6 +5,7 @@ package controller
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"path/filepath"
 	"strings"
 
@@ -31,11 +32,17 @@ func (s *session) connect(ctx context.Context, create bool) error {
 	case filepath.IsAbs(remote) && filepath.Clean(remote) == remote:
 		if create {
 			s.state.Physical, err = localbare.CreatePersistent(ctx, remote, b)
+			if errors.Is(err, outergit.ErrUnavailable) {
+				return capLocalCreate
+			}
 		} else if s.old == nil {
 			s.state.Physical, err = localbare.IdentifyPersistent(ctx, remote, b)
 		}
 		if err == nil {
 			tr, err = localbare.OpenPersistent(ctx, remote, b, s.state.Physical)
+		}
+		if errors.Is(err, outergit.ErrUnavailable) {
+			return capLocalOpen
 		}
 	case strings.HasPrefix(remote, "git@github.com:"):
 		if s.closeTransport != nil {
@@ -45,6 +52,9 @@ func (s *session) connect(ctx context.Context, create bool) error {
 			return ctx.Err()
 		}
 		tr, s.closeTransport, err = githubgit.OpenOperation(ctx, remote, b, create)
+		if errors.Is(err, outergit.ErrUnavailable) {
+			return capSSH
+		}
 	default:
 		return ErrConflict
 	}

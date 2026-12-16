@@ -171,12 +171,12 @@ func private(ctx context.Context, req Request, master []byte) (Result, error) {
 func cycle(ctx context.Context, req Request, master []byte, w *worker) (Result, error) {
 	state, err := securestate.Open(ctx, req.Home)
 	if err != nil {
-		return Result{}, ErrCapability
+		return Result{}, capHome
 	}
 	defer state.Close()
 	age, err := ageprovider.Open(ctx, os.Getenv("ENGRAM_AGE_DIR"))
 	if err != nil {
-		return Result{}, ErrCapability
+		return Result{}, capAge
 	}
 	vault := filepath.Join(req.Home, "identity")
 	if !req.Pending && (req.Action == "encrypted.identity" || req.Action == "encrypted.restore") {
@@ -246,12 +246,12 @@ func cycle(ctx context.Context, req Request, master []byte, w *worker) (Result, 
 	}
 	if req.Action != "encrypted.status" || req.Queue {
 		if !host.TrustedGit() {
-			return Result{}, ErrCapability
+			return Result{}, capSystemGit
 		}
 		ctx = gitraw.WithSystemGit(ctx, host.Git)
 		scratch, err := os.MkdirTemp(req.Home, "quarantine-")
 		if err != nil {
-			return Result{}, ErrCapability
+			return Result{}, capScratch
 		}
 		defer os.RemoveAll(scratch)
 		s.codec = bundle.Codec{Limits: bundle.ScopedLimits(), Scratch: scratch}
@@ -297,12 +297,12 @@ func cycle(ctx context.Context, req Request, master []byte, w *worker) (Result, 
 	}
 	pk, err := hex.DecodeString(os.Getenv("ENGRAM_ED25519_SHA256"))
 	if err != nil || len(pk) != 32 {
-		return Result{}, ErrCapability
+		return Result{}, capPointPin
 	}
 	s.helper = [32]byte(pk)
 	s.profile, err = labsign.NewNative(ctx, keys.Public.Writer, os.Getenv("ENGRAM_ED25519_HELPER"), [32]byte(pk), 5*time.Second)
 	if err != nil {
-		return Result{}, ErrCapability
+		return Result{}, capPointStart
 	}
 	defer func() {
 		if s.closeTransport != nil {
@@ -322,15 +322,19 @@ func cycle(ctx context.Context, req Request, master []byte, w *worker) (Result, 
 		}
 	}
 	if errors.Is(err, outergit.ErrUnverified) && errors.Is(s.verifyErr, ErrCapability) {
-		return Result{}, ErrCapability
+		return Result{}, s.verifyErr
 	}
 	switch {
 	case errors.Is(err, bundle.ErrLimit), errors.Is(err, ageprovider.ErrLimit), errors.Is(err, outergit.ErrLimit):
 		return Result{}, ErrLimit
 	case errors.Is(err, outergit.ErrChanged), errors.Is(err, bundle.ErrHistory), errors.Is(err, bundle.ErrDeclarations):
 		return Result{}, ErrConflict
-	case errors.Is(err, outergit.ErrUnavailable), errors.Is(err, bundle.ErrCapability), errors.Is(err, ageprovider.ErrCapability):
-		return Result{}, ErrCapability
+	case errors.Is(err, outergit.ErrUnavailable):
+		return Result{}, capTransport
+	case errors.Is(err, bundle.ErrCapability):
+		return Result{}, capHistory
+	case errors.Is(err, ageprovider.ErrCapability):
+		return Result{}, capAge
 	}
 	return res, err
 }

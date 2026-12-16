@@ -103,6 +103,26 @@ workspace. It exercises local Git services. It never contacts GitHub.
 The [two-host pilot](../tools/scoped/github-pilot.md) requires its own
 authorized, empty remote and two independently provisioned environments.
 
+### If the first encrypted push stops
+
+The CLI reports `capability` with exit status 2 when a required operation
+is unavailable. Use the message to identify the failing stage. It omits
+paths, key material and subprocess output. A successful identity creation
+checks the age tools and private home. The first publication also exercises
+the Ed25519 helper, Git history export, encryption and the transport.
+
+| Reported stage | Check |
+|---|---|
+| Encrypted home or working storage | An owned private directory outside Git, exclusive locking and space for temporary files |
+| Ed25519 initialization or verification | The approved digest, helper mode `0500` and its owned `0700` parent. Validation writes and executes a private copy there |
+| Git history or local Git transport | System Git, private scratch space, directory locks and filesystem support for physical identities |
+| age or keyring encryption | Both verified age executables, private file descriptors and disabled core dumps |
+| GitHub SSH initialization | A local SSH agent socket and private temporary storage in the same execution environment |
+
+The local smoke test needs no SSH agent and makes no GitHub connection.
+Keep an uncertain publication intact for reconciliation. Never retry by
+changing the trusted digest or using a plaintext remote.
+
 ## Example with a dedicated store
 
 Use a fresh, private managed checkout without remotes or other worktrees.
