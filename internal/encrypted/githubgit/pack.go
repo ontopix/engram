@@ -216,13 +216,13 @@ func unpack(ctx context.Context, pack []byte, download bool) (out *batch, err er
 	if err != nil {
 		return nil, err
 	}
-	dir, err := os.MkdirTemp(tempRoot(), "engram-outer-pack-*")
+	dir, err := outergit.NewScratchDir(ctx, tempRoot())
 	if err != nil {
-		return nil, outergit.ErrUnavailable
+		return nil, err
 	}
 	defer func() {
 		if os.RemoveAll(dir) != nil {
-			out, err = nil, outergit.ErrUnavailable
+			out, err = nil, outergit.ErrScratch
 		}
 	}()
 	if _, err := local(ctx, dir, nil, 256, "init", "--quiet", "--bare", "--template=", "--initial-branch=unused", "--object-format=sha1", "."); err != nil {

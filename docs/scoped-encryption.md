@@ -185,6 +185,13 @@ remote=https://github.com/OWNER/REPO.git
 export ENGRAM_HTTPS_TOKEN_ENV=MEMORY_TOKEN
 ```
 
+The name of the token variable must match `[A-Z_][A-Z0-9_]{0,127}`.
+Names beginning with `ENGRAM_` or `GIT_` and the name `LC_ALL` are
+reserved. If a vault already uses a reserved name, map its value to
+`MEMORY_TOKEN` in the private environment of the Engram process. Leave the
+vault entry unchanged. The selector `ENGRAM_HTTPS_TOKEN_ENV` contains only
+the name `MEMORY_TOKEN`.
+
 Keep the token out of the URL, shell history, memory and agent messages.
 Limit it to that repository and the required access. Keep the 32-byte
 Engram unlock input separate. GitHub authenticates access to encrypted

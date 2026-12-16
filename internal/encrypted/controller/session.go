@@ -254,6 +254,10 @@ func cycle(ctx context.Context, req Request, master []byte, w *worker) (Result, 
 			return Result{}, capScratch
 		}
 		defer os.RemoveAll(scratch)
+		ctx, err = outergit.WithScratch(ctx, scratch)
+		if err != nil {
+			return Result{}, capScratch
+		}
 		s.codec = bundle.Codec{Limits: bundle.ScopedLimits(), Scratch: scratch}
 		var pages pageFiles
 		ctx = pages.attach(localrepo.WithPackChecks(ctx), scratch)
@@ -329,6 +333,8 @@ func cycle(ctx context.Context, req Request, master []byte, w *worker) (Result, 
 		return Result{}, ErrLimit
 	case errors.Is(err, outergit.ErrChanged), errors.Is(err, bundle.ErrHistory), errors.Is(err, bundle.ErrDeclarations):
 		return Result{}, ErrConflict
+	case errors.Is(err, outergit.ErrScratch):
+		return Result{}, capOuterScratch
 	case errors.Is(err, outergit.ErrUnavailable):
 		return Result{}, capTransport
 	case errors.Is(err, bundle.ErrCapability):

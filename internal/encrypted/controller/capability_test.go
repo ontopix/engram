@@ -15,7 +15,7 @@ import (
 )
 
 func TestCapabilityRedaction(t *testing.T) {
-	for _, cause := range []error{ErrCapability, capPointStart, capHistory, capAgeData, capLocalCreate, capSSH, capHTTPS, capProxy} {
+	for _, cause := range []error{ErrCapability, capPointStart, capHistory, capAgeData, capLocalCreate, capSSH, capHTTPS, capProxy, capOuterScratch} {
 		wrapped := fmt.Errorf("private child output: %w", cause)
 		if !errors.Is(wrapped, ErrCapability) || CapabilityMessage(wrapped) != cause.Error() {
 			t.Errorf("incorrect public failure for %v", cause)
@@ -37,6 +37,19 @@ func TestHTTPSIdentityAndLocalPreflight(t *testing.T) {
 	}
 	if err := s.connect(t.Context(), true); err != capHTTPS || s.client.Transport != nil || s.closeTransport != nil {
 		t.Fatal("missing explicit HTTPS credential", err)
+	}
+	for _, name := range []string{"ENGRAM_PILOT_TOKEN", "GIT_PILOT_TOKEN"} {
+		t.Setenv("ENGRAM_HTTPS_TOKEN_ENV", name)
+		t.Setenv(name, "synthetic-only")
+		err := s.connect(t.Context(), false)
+		if err != capHTTPS || s.client.Transport != nil || s.closeTransport != nil {
+			t.Fatal("reserved credential name allowed")
+		}
+		msg := CapabilityMessage(err)
+		if !strings.Contains(msg, "PILOT_TOKEN") || !strings.Contains(msg, "reserved") ||
+			strings.Contains(msg, name) || strings.Contains(msg, "synthetic-only") {
+			t.Fatal("credential guidance missing or discloses private configuration")
+		}
 	}
 	t.Setenv("ENGRAM_HTTPS_TOKEN_ENV", "EXAMPLE_TEST_TOKEN")
 	t.Setenv("ENGRAM_HTTPS_USERNAME", "")

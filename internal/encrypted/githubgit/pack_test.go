@@ -10,11 +10,59 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/ontopix/engram/internal/encrypted/outergit"
 )
+
+func TestScopedPackInPrivateWorkspace(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "alias")
+	if err := os.Symlink(root, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := outergit.WithScratch(t.Context(), link); !errors.Is(err, outergit.ErrScratch) {
+		t.Fatal("accepted a symlink", err)
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	ctx, err := outergit.WithScratch(t.Context(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pack := packEntry(t, []byte{0x31}, []byte("x"))
+	bad := bytes.Clone(pack)
+	bad[len(bad)-1] ^= 1
+	for _, download := range []bool{false, true} {
+		if b, err := unpack(ctx, pack, download); err != nil || len(b.objects) != 1 {
+			t.Fatal("valid pack", err)
+		}
+		if b, err := unpack(ctx, bad, download); err == nil || b != nil {
+			t.Fatal("accepted damaged pack")
+		}
+		if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
+			t.Fatal("leaked private pack directory", err)
+		}
+	}
+	if err := os.Chmod(root, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, download := range []bool{false, true} {
+		if b, err := unpack(ctx, pack, download); !errors.Is(err, outergit.ErrScratch) || b != nil {
+			t.Fatal("used the system temporary directory or unsafe permissions", err)
+		}
+	}
+}
 
 func packEntry(t *testing.T, header, data []byte) []byte {
 	t.Helper()

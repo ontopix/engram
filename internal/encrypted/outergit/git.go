@@ -31,9 +31,9 @@ func newBare(ctx context.Context, format gitraw.ObjectFormat) (*bare, error) {
 	if err != nil || !filepath.IsAbs(git) {
 		return nil, ErrUnavailable
 	}
-	root, err := os.MkdirTemp("", "engram-outer-")
+	root, err := NewScratchDir(ctx, "")
 	if err != nil {
-		return nil, ErrUnavailable
+		return nil, err
 	}
 	b := &bare{root: root, git: git}
 	if _, err := b.run(ctx, nil, 256, "init", "--quiet", "--bare", "--template=", "--initial-branch=unused",

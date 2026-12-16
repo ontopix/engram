@@ -192,8 +192,11 @@ check repository identity and keep protected evidence outside Git.
   Limits are 8 KiB per control packet, 97.5 MiB per pack, 4,096 objects,
   512 commits and 96 MiB of expanded object data per page or pack,
   32 MiB per blob, 2,048
-  bytes per tree and 512 bytes per commit. Temporary files under
-  `/private/tmp` or `/tmp`, subprocesses and memory copies cost extra.
+  bytes per tree and 512 bytes per commit. The controller places incoming
+  and outgoing pack databases in its private per-operation workspace
+  under the encrypted home. A missing or replaced workspace stops the
+  operation. The SSH control socket and standalone transport tests still
+  use `/private/tmp` or `/tmp`. Storage, subprocesses and memory copies cost extra.
   These limits do not provide an OS resource sandbox or secure erasure.
   A crash may leave a quarantine behind.
 

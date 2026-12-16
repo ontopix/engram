@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -148,7 +149,19 @@ func TestHTTPSProxyScopedRoundTrip(t *testing.T) {
 			}
 			a := client(proxiedHandle(t, proxy, roots, true))
 			b := client(proxiedHandle(t, proxy, roots, false))
-			ctx := t.Context()
+			// Exercise the controller's workspace across acquisition, preparation,
+			// dispatch and read-back, including when the system temp root is absent.
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(root, 0700); err != nil {
+				t.Fatal(err)
+			}
+			ctx, err := outergit.WithScratch(t.Context(), root)
+			if err != nil {
+				t.Fatal(err)
+			}
 			ev, first, err := a.PublishScoped(ctx, nil, scopedData("genesis"), allow)
 			if err != nil || !ev.ExactReadback || !ev.Local.CASAttempted {
 				t.Fatal("proxied creation", err)
@@ -171,6 +184,9 @@ func TestHTTPSProxyScopedRoundTrip(t *testing.T) {
 			got, err := a.ObserveScoped(ctx, first.Tip(), first)
 			if err != nil || got.Tip() != second.Tip() || len(got.Entries()) != 2 || calls.Load() < 2 || origin.Authorized() == 0 || origin.Rejected() != 0 {
 				t.Fatal("proxied incremental read", err)
+			}
+			if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
+				t.Fatal("pack workspace not released", err)
 			}
 		})
 	}

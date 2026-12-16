@@ -9,6 +9,7 @@ type capabilityFailure string
 const (
 	capHome         capabilityFailure = "cannot open or lock the private encrypted home"
 	capScratch      capabilityFailure = "cannot create private working storage in the encrypted home"
+	capOuterScratch capabilityFailure = "cannot create, verify or clean up private Git working storage"
 	capSystemGit    capabilityFailure = "encrypted operations require the trusted system Git"
 	capAge          capabilityFailure = "cannot verify or run age and age-keygen"
 	capPointPin     capabilityFailure = "invalid Ed25519 helper SHA-256 configuration"
@@ -22,7 +23,7 @@ const (
 	capLocalCreate  capabilityFailure = "cannot initialize the local Git transport in private storage"
 	capLocalOpen    capabilityFailure = "cannot open the local Git transport in private storage"
 	capSSH          capabilityFailure = "cannot initialize GitHub SSH transport with the local agent socket and private temporary storage"
-	capHTTPS        capabilityFailure = "GitHub HTTPS requires ENGRAM_HTTPS_TOKEN_ENV to name a valid token variable"
+	capHTTPS        capabilityFailure = "check GitHub HTTPS credentials and set ENGRAM_HTTPS_TOKEN_ENV to a variable name such as PILOT_TOKEN. Names starting with ENGRAM_ or GIT_ and the name LC_ALL are reserved"
 	capProxy        capabilityFailure = "ENGRAM_HTTPS_PROXY_ENV must name a separate variable with an HTTP or HTTPS proxy origin without credentials"
 	capTransport    capabilityFailure = "encrypted Git transport unavailable during transfer preparation or verification"
 )
