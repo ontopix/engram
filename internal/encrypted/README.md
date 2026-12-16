@@ -1,7 +1,7 @@
 # Encrypted transport
 
 The experimental reference CLI uses the [scoped controller](controller/),
-[public declarations](../pubkeys/) and [GitHub SSH adapter](githubgit/).
+[public declarations](../pubkeys/) and [GitHub SSH and HTTPS adapter](githubgit/).
 See the [operator guide](../../docs/scoped-encryption.md) and
 [local rehearsal](../../tools/scoped/README.md). Every environment
 uses the same key-pair format without a role field. The independent

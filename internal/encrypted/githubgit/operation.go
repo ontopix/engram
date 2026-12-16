@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -14,10 +15,17 @@ import (
 	"github.com/ontopix/engram/internal/encrypted/outergit"
 )
 
-// OpenOperation gives a single CLI invocation its own control socket.
-// The caller must defer close even on cancellation. No other transport
-// can inherit this path from the environment, a repo or SSH configuration.
+// OpenOperation owns one command's SSH control socket or HTTPS pool.
+// The caller must defer close even on cancellation.
 func OpenOperation(ctx context.Context, url string, b outergit.Binding, create bool) (outergit.Transport, func(), error) {
+	if strings.HasPrefix(url, httpsPrefix) {
+		t, err := open(ctx, url, b, create, "")
+		if err != nil {
+			return nil, nil, err
+		}
+		t.web.pool.DisableKeepAlives = false
+		return t, t.web.close, nil
+	}
 	m, err := newControl()
 	if err != nil {
 		return nil, nil, err

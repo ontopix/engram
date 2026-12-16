@@ -15,12 +15,21 @@ import (
 	"github.com/ontopix/engram/internal/gitraw"
 )
 
+func githubRemote(remote string) bool {
+	_, ok := githubgit.CanonicalRemote(remote)
+	return ok
+}
+
 func (s *session) binding() outergit.Binding {
 	format := gitraw.SHA1
 	if s.state.OuterSHA256 {
 		format = gitraw.SHA256
 	}
-	return outergit.Binding{Destination: sha256.Sum256([]byte(s.state.Remote)), Ref: s.state.Ref, Format: format}
+	remote := s.state.Remote
+	if canonical, ok := githubgit.CanonicalRemote(remote); ok {
+		remote = canonical
+	}
+	return outergit.Binding{Destination: sha256.Sum256([]byte(remote)), Ref: s.state.Ref, Format: format}
 }
 
 func (s *session) connect(ctx context.Context, create bool) error {
@@ -44,7 +53,7 @@ func (s *session) connect(ctx context.Context, create bool) error {
 		if errors.Is(err, outergit.ErrUnavailable) {
 			return capLocalOpen
 		}
-	case strings.HasPrefix(remote, "git@github.com:"):
+	case strings.HasPrefix(remote, "git@github.com:"), strings.HasPrefix(remote, "https://"):
 		if s.closeTransport != nil {
 			if create || s.client.Binding != b {
 				return ErrTrust
@@ -53,6 +62,9 @@ func (s *session) connect(ctx context.Context, create bool) error {
 		}
 		tr, s.closeTransport, err = githubgit.OpenOperation(ctx, remote, b, create)
 		if errors.Is(err, outergit.ErrUnavailable) {
+			if strings.HasPrefix(remote, "https://") {
+				return capHTTPS
+			}
 			return capSSH
 		}
 	default:

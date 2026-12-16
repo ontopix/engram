@@ -152,6 +152,19 @@ def frame(read, oid):
     return parent, read(record, "blob", MiB), read(sig, "blob", 64), packet
 
 
+def destination_id(remote):
+    """Preserve the original signed GitHub name across SSH and HTTPS."""
+    if not remote.startswith("/"):
+        match = re.fullmatch(
+            r"(?:git@github\.com:|https://github\.com/)"
+            r"([a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?)/([a-zA-Z0-9._-]{1,100})\.git",
+            remote,
+        )
+        require(match and "--" not in match[1] and not match[2].lower().endswith((".", ".git")), "binding")
+        remote = f"git@github.com:{match[1]}/{match[2]}.git"
+    return digest(remote.encode())
+
+
 def walk(read, tip, remote, ref, pins):
     """Check all links backwards. No result or checkpoint until genesis."""
     require(len(tip) in (40, 64) and hexid(tip, len(tip)), "tip")
@@ -162,7 +175,7 @@ def walk(read, tip, remote, ref, pins):
         require(hexid(oid, len(tip)) and (not sep or hexid(signed, 64)), "pin")
         expected.append((oid, signed))
     require(expected, "pin")
-    destination = digest(remote.encode())
+    destination = destination_id(remote)
     child, oid, result = None, tip, None
     checked = {}
     while oid:

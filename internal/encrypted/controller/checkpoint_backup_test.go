@@ -49,7 +49,13 @@ func TestCheckpointArchiveFields(t *testing.T) {
 	if !a.valid() {
 		t.Fatal("refused GitHub binding")
 	}
+	a.Remote = "https://github.com/synthetic-owner/example.git"
+	if !a.valid() {
+		t.Fatal("refused HTTPS checkpoint")
+	}
 	for _, change := range []func(*checkpointArchive){
+		func(x *checkpointArchive) { x.Remote = "https://github.com/synthetic-owner/example.git?query" },
+		func(x *checkpointArchive) { x.Remote = "https://user@github.com/synthetic-owner/example.git" },
 		func(x *checkpointArchive) { x.Anchor = signer{} },
 		func(x *checkpointArchive) { x.Member = signer{} },
 		func(x *checkpointArchive) { x.Ref = "refs/tags/main" },

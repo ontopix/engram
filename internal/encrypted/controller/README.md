@@ -42,7 +42,7 @@ Reject any input that does not re-encode byte-identically.
 | Field in wire order | Value |
 |---|---|
 | `Channel` | 16 random bytes as 32 lowercase hex digits, fixed at genesis |
-| `Destination` | Lowercase SHA-256 hex of the exact approved endpoint bytes |
+| `Destination` | Lowercase SHA-256 hex of the repository identifier defined below |
 | `Ref` | Full branch ref |
 | `Number` | One-based contiguous publication ordinal |
 | `Parent` | Previous outer Git ID or the empty string |
@@ -50,6 +50,14 @@ Reject any input that does not re-encode byte-identically.
 | `Author` | Signing pair |
 | `Roots` | New root signing pairs sorted by fingerprint, without duplicate keys |
 | `Payload` | SHA-256 hex of the whole reassembled packet |
+
+For a local bare destination hash the exact approved absolute path bytes.
+For GitHub hash the ASCII bytes of `git@github.com:OWNER/REPO.git` for
+both SSH and HTTPS. Replace only the exact `https://github.com/` prefix
+after [destination validation](../githubgit/README.md). Preserve the
+owner, repository name, case and suffix. This keeps the original SSH
+signature domain and allows peers to authenticate the same publications
+using different transports. Each home seals the actual transport URL.
 
 A signing pair is an object containing `Pair` (the fingerprint of the
 canonical public declaration, including LF) and `Key` (an array of 32

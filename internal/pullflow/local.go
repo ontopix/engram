@@ -17,6 +17,7 @@ import (
 
 	"github.com/ontopix/engram/internal/checker"
 	"github.com/ontopix/engram/internal/fileidentity"
+	"github.com/ontopix/engram/internal/gitenv"
 	"github.com/ontopix/engram/internal/gitraw"
 	"github.com/ontopix/engram/internal/journal"
 	"github.com/ontopix/engram/internal/managedread"
@@ -403,7 +404,7 @@ func (p *Puller) indexForCommit(ctx context.Context, git string, repository *git
 	}
 	defer os.RemoveAll(directory)
 	indexPath := filepath.Join(directory, "index")
-	environment := isolatedEnvironment(p.Environment)
+	environment := localEnvironment(p.Environment)
 	environment = append(environment, "GIT_INDEX_FILE="+indexPath)
 	command := execCommand(ctx, git, repository.Root, environment, nil, "read-tree", commit)
 	if !command.started {
@@ -440,7 +441,7 @@ func (p *Puller) indexForSnapshot(ctx context.Context, git string, repository *g
 	}
 	defer os.RemoveAll(directory)
 	indexPath := filepath.Join(directory, "index")
-	environment := append(isolatedEnvironment(p.Environment), "GIT_INDEX_FILE="+indexPath)
+	environment := append(localEnvironment(p.Environment), "GIT_INDEX_FILE="+indexPath)
 	initialized := execCommand(ctx, git, repository.Root, environment, nil, "read-tree", "--empty")
 	if initialized.err != nil || initialized.status != 0 {
 		return nil, typed(ErrorRepository, "initialize resolution index", errors.New(commandDetail(initialized)))
@@ -741,14 +742,14 @@ func resolveRef(ctx context.Context, root, ref string, format gitraw.ObjectForma
 	if err != nil {
 		return nil, err
 	}
-	probe := execCommand(ctx, git, root, isolatedEnvironment(nil), nil, "show-ref", "--verify", "--quiet", ref)
+	probe := execCommand(ctx, git, root, localEnvironment(nil), nil, "show-ref", "--verify", "--quiet", ref)
 	if probe.status == 1 && probe.err == nil {
 		return nil, nil
 	}
 	if probe.err != nil || probe.status != 0 {
 		return nil, errors.New(commandDetail(probe))
 	}
-	result := execCommand(ctx, git, root, isolatedEnvironment(nil), nil, "show-ref", "--verify", "--hash", ref)
+	result := execCommand(ctx, git, root, localEnvironment(nil), nil, "show-ref", "--verify", "--hash", ref)
 	if result.err != nil || result.status != 0 {
 		return nil, errors.New(commandDetail(result))
 	}
@@ -1176,4 +1177,12 @@ func rendezvousMutation(handle *rendezvous.Handle, err error) *Mutation {
 		return nil
 	}
 	return &Mutation{Durable: durable, LocalRefs: []RefMutation{}, RecoveryRequired: recoveryRequired}
+}
+
+// Local index and ref operations never need the network token.
+func localEnvironment(environment []string) []string {
+	if environment == nil {
+		environment = os.Environ()
+	}
+	return isolatedEnvironment(gitenv.Local(environment))
 }

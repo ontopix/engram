@@ -118,6 +118,7 @@ the Ed25519 helper, Git history export, encryption and the transport.
 | Git history or local Git transport | System Git, private scratch space, directory locks and filesystem support for physical identities |
 | age or keyring encryption | Both verified age executables, private file descriptors and disabled core dumps |
 | GitHub SSH initialization | A local SSH agent socket and private temporary storage in the same execution environment |
+| GitHub HTTPS initialization | A token provided by the named secret variable, a trusted TLS root store and direct access to github.com on port 443 |
 
 The local smoke test needs no SSH agent and makes no GitHub connection.
 Keep an uncertain publication intact for reconciliation. Never retry by
@@ -168,8 +169,35 @@ engram -s "$store" commit --key-home "$home_a" --no-sync \
 
 For a local test set `remote` to an existing empty physical `0700`
 directory reserved for the encrypted transport. For a separately approved
-GitHub pilot use exactly `git@github.com:OWNER/REPO.git` for a new empty
-dedicated repository. See the [SSH and server prerequisites](../internal/encrypted/githubgit/README.md).
+GitHub pilot use a new empty dedicated private repository. Choose the
+transport independently in each environment.
+
+| Transport | Exact value of `remote` | Authentication |
+|---|---|---|
+| HTTPS | `https://github.com/OWNER/REPO.git` | Set `ENGRAM_HTTPS_TOKEN_ENV` to the **name** of a secret variable injected by the host. |
+| SSH | `git@github.com:OWNER/REPO.git` | Use a verified agent socket and host key. |
+
+For example, when a secret manager supplies `MEMORY_TOKEN` to the Engram
+process, the HTTPS environment uses the following settings.
+
+```sh
+remote=https://github.com/OWNER/REPO.git
+export ENGRAM_HTTPS_TOKEN_ENV=MEMORY_TOKEN
+```
+
+Keep the token out of the URL, shell history, memory and agent messages.
+Limit it to that repository and the required access. Keep the 32-byte
+Engram unlock input separate. GitHub authenticates access to encrypted
+objects. The local identity determines which bytes can be decrypted.
+HTTPS needs no SSH agent. It requires direct TLS access, ignores proxy
+settings, refuses redirects and never falls back to SSH. See the
+[transport prerequisites](../internal/encrypted/githubgit/README.md).
+
+Use the same owner, repository spelling, case, suffix and branch on both
+transports. Existing SSH publications need no conversion. Each home keeps
+its selected URL. To use a different transport, provision a separate
+identity and home with an authenticated root and pin.
+
 The first writer explicitly attests to the new destination with
 `--new-empty`. Never select an existing plaintext repository. Keep the
 source under exclusive custody until initialization completes.
@@ -261,9 +289,9 @@ These shortcuts expire at command exit. A long local history can still
 increase the duration of a routine sync.
 
 During one CLI command, successive GitHub queries can reuse a private
-SSH connection. Each Git service session still checks the exact branch.
-On an established branch the writer checks the parent in the updating
-session before it records the handoff or releases the encrypted pack.
+SSH or HTTPS connection. Each Git service still checks the exact branch.
+On an established branch the writer checks the advertised parent
+before it records the handoff or releases the encrypted pack.
 The server must enforce the same condition when applying the update.
 
 Only `encrypted sync` can restart automatically. The basic budget is five

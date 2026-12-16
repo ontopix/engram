@@ -15,7 +15,7 @@ import (
 )
 
 func TestCapabilityRedaction(t *testing.T) {
-	for _, cause := range []error{ErrCapability, capPointStart, capHistory, capAgeData, capLocalCreate, capSSH} {
+	for _, cause := range []error{ErrCapability, capPointStart, capHistory, capAgeData, capLocalCreate, capSSH, capHTTPS} {
 		wrapped := fmt.Errorf("private child output: %w", cause)
 		if !errors.Is(wrapped, ErrCapability) || CapabilityMessage(wrapped) != cause.Error() {
 			t.Errorf("incorrect public failure for %v", cause)
@@ -23,6 +23,31 @@ func TestCapabilityRedaction(t *testing.T) {
 	}
 	if CapabilityMessage(errors.New("private child output")) != ErrCapability.Error() {
 		t.Fatal("unexpected output from an unknown failure")
+	}
+}
+
+func TestHTTPSIdentityAndLocalPreflight(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", "")
+	t.Setenv("ENGRAM_HTTPS_TOKEN_ENV", "")
+	s := session{state: checkpoint{Remote: "git@github.com:example/synthetic.git", Ref: "refs/heads/main"}}
+	ssh := s.binding()
+	s.state.Remote = "https://github.com/example/synthetic.git"
+	if s.binding() != ssh {
+		t.Fatal("same GitHub repository acquired a different signed identity")
+	}
+	if err := s.connect(t.Context(), true); err != capHTTPS || s.client.Transport != nil || s.closeTransport != nil {
+		t.Fatal("missing explicit HTTPS credential", err)
+	}
+	t.Setenv("ENGRAM_HTTPS_TOKEN_ENV", "EXAMPLE_TEST_TOKEN")
+	t.Setenv("ENGRAM_HTTPS_USERNAME", "")
+	t.Setenv("EXAMPLE_TEST_TOKEN", "synthetic-only")
+	if err := s.connect(t.Context(), true); err != nil || s.client.Transport == nil || s.closeTransport == nil {
+		t.Fatal("HTTPS requires no SSH agent", err)
+	}
+	defer s.closeTransport()
+	s.state.Remote = "https://github.com/example/different.git"
+	if s.binding() == ssh || s.connect(t.Context(), false) != ErrTrust {
+		t.Fatal("different destination reused an existing connection")
 	}
 }
 

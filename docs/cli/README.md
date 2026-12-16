@@ -244,14 +244,14 @@ the environment:
 | `ENGRAM_HTTPS_TOKEN_ENV` | Name of the environment variable that holds the token. Unset or empty disables the grant. |
 | `ENGRAM_HTTPS_USERNAME` | Username sent with the token. Default `x-access-token`. |
 
-The grant applies to `clone`, setup acquisition, `pull`, `push`, `shared --refresh`, and `sync`,
+For ordinary Git, the grant applies to `clone`, setup acquisition, `pull`, `push`, `shared --refresh`, and `sync`,
 including their remote observations, and only when the selected URL is `https://`.
 `ssh://`, scp-form, and `file://` remotes behave exactly as without it. Git is
 offered the token only for the URL's exact scheme, host, and port, and HTTP
 redirects are refused while the grant is active, so the token never follows a
 redirect to another origin.
 
-Engram passes Git a host-scoped inline credential helper that names the
+For those operations Engram passes Git a host-scoped inline credential helper that names the
 variable. The token value travels only in the inherited process environment:
 it never appears in Git's argument list, in repository configuration, where
 `origin` stays the plain URL, in temporary files, or in results, and Git output
@@ -260,6 +260,14 @@ digits, and underscores and cannot start with `GIT_` or `ENGRAM_`, which
 engram removes from Git's environment. A configured grant whose variable is
 malformed, unset, or empty is a `usage` error before any network access; the
 message names the variable, never its value.
+
+The [encrypted GitHub transport](#105-encrypted-experimental) uses the
+same explicit grant for HTTPS network operations. It sends HTTP Basic
+authentication directly to `https://github.com` over verified TLS.
+An absent or invalid grant produces a local `capability` failure.
+The username must also exclude `:`. Engram ignores proxy settings,
+refuses redirects and never automatically switches protocols. Keep
+the token separate from the encrypted home's unlock input.
 
 A location that embeds a password or token, such as
 `https://user:secret@example.test/memory.git`, is rejected wherever a
@@ -1857,6 +1865,13 @@ and accepts SHA-1 or SHA-256 inside it. The local bare transport creates
 the outer repository with the inner object format. A subtree export requires explicit
 selection of a permitted directory. A clone requires a root key. Both
 operations require a new destination under a private parent.
+
+For GitHub, `--remote` accepts exactly `https://github.com/OWNER/REPO.git`
+with the [HTTPS grant](#22-https-credentials) or `git@github.com:OWNER/REPO.git`
+with an SSH agent. Different homes can use either form for the same
+signed history. The exact URL selected by each home remains bound to
+that home. Later `encrypted sync`, `pull`, `push` and recovery operations
+use that stored choice.
 
 `init` and `commit` with declaration changes need `--key-home DIR` and
 the same 32-byte input as a private encrypted command. An independently

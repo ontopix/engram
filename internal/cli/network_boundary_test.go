@@ -95,6 +95,10 @@ func TestInterfaceGateRepositoryNetworkBoundary(t *testing.T) {
 	}
 
 	allowedImporters := map[string]map[string]bool{
+		"net/http": {
+			"internal/testgitserver/server.go":      true,
+			"internal/encrypted/githubgit/https.go": true,
+		},
 		modulePath + "/internal/acquire": {
 			"internal/commands/acquire.go":   true,
 			"internal/commands/setup.go":     true,
@@ -166,6 +170,7 @@ func TestInterfaceGateRepositoryNetworkBoundary(t *testing.T) {
 	if files["internal/commands/encrypted.go"] != nil {
 		wantImports[modulePath+"/internal/encrypted/controller"] = []string{"internal/commands/encrypted.go"}
 		wantImports[modulePath+"/internal/encrypted/githubgit"] = []string{"internal/encrypted/controller/transport.go"}
+		wantImports["net/http"] = []string{"internal/encrypted/githubgit/https.go"}
 		wantImports[modulePath+"/internal/pullflow"] = append(wantImports[modulePath+"/internal/pullflow"], "internal/encrypted/controller/local.go")
 	}
 	for path, required := range wantImports {

@@ -238,3 +238,21 @@ func TestGitOffersTheTokenOnlyToTheRepositoryHost(t *testing.T) {
 		}
 	}
 }
+
+func TestBasicAuthorizationIsOriginBound(t *testing.T) {
+	c, err := ResolveCredential("https://github.com/x/y.git", lookupFrom(map[string]string{
+		TokenEnvVariable: "SYNTHETIC", "SYNTHETIC": "password", UsernameEnvVariable: "user",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, origin := range []string{"", "http://github.com", "https://github.com:443", "https://github.com.example", "https://github.com/"} {
+		if header, ok := c.BasicAuthorization(origin); ok || header != "" {
+			t.Fatal("credential offered to a different origin")
+		}
+	}
+	header, ok := c.BasicAuthorization("https://github.com")
+	if !ok || header != "Basic dXNlcjpwYXNzd29yZA==" || c.RedactString(header) != "Basic [REDACTED]" {
+		t.Fatal("unexpected authorization format or redaction")
+	}
+}

@@ -36,7 +36,7 @@ func (a *checkpointArchive) valid() bool {
 	if a.OuterSHA256 {
 		width = 64
 	}
-	return (local || strings.HasPrefix(a.Remote, "git@github.com:") && !a.OuterSHA256) &&
+	return (local || githubRemote(a.Remote) && !a.OuterSHA256) &&
 		local == (a.Physical != (localbare.Identity{})) &&
 		strings.HasPrefix(a.Ref, "refs/heads/") && len(a.Ref) > len("refs/heads/") &&
 		identifier(a.Anchor.Pair, 64) && a.Anchor.Key != ([32]byte{}) &&

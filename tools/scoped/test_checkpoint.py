@@ -86,6 +86,17 @@ class Checkpoint(unittest.TestCase):
     def verify(self, tip, *points):
         return cp.walk(self.read, tip[0], REMOTE, REF, list(points))
 
+    def test_https_and_ssh_share_one_repository_identity(self):
+        base = self.publish()
+        https = "https://github.com/synthetic-owner/example.git"
+        self.assertEqual(cp.walk(self.read, base[0], https, REF, [base[0]]), self.verify(base, base[0]))
+        for remote in (https.replace("example", "other"), https.replace("owner", "Owner"),
+                       https.replace("github.com", "user@github.com"), https + "?x",
+                       https.replace("github.com", "github.com:443"), "https://github.com/a--b/c.git"):
+            with self.assertRaises(cp.Rejected):
+                cp.walk(self.read, base[0], remote, REF, [base[0]])
+        self.assertEqual(cp.destination_id("/path/private"), cp.digest(b"/path/private"))
+
     def test_conflicting_witnesses_and_rollback(self):
         base = self.publish()
         left = self.publish(base)

@@ -25,7 +25,7 @@ func TestStrictDestination(t *testing.T) {
 	ctx := t.Context()
 	b := binding()
 	for _, url := range []string{
-		"https://github.com/x/y.git", "ssh://git@github.com/x/y.git", "git@github.com.evil:x/y.git",
+		"http://github.com/x/y.git", "ssh://git@github.com/x/y.git", "git@github.com.evil:x/y.git",
 		"git@github.com:/x/y.git", "git@GitHub.com:x/y.git", "git@github.com:x/y", "git@github.com:x/y.git\n",
 		"git@github.com:x/y%20z.git", "git@github.com:x/y'.git", "git@github.com:x/y.git?other",
 		"git@github.com:x/y.git.git", "git@github.com:x/abc..git",

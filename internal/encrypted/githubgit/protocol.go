@@ -13,8 +13,6 @@ import (
 	"github.com/ontopix/engram/internal/encrypted/outergit"
 )
 
-// Use smart Git v0 directly over SSH. This lets us cap the remote's
-// bytes before Git decodes them and send the exact inspected pack.
 // A diagnostic (including a move notice) invalidates the exchange.
 type rejectDiagnostic struct{ cancel context.CancelFunc }
 
@@ -23,7 +21,20 @@ func (w rejectDiagnostic) Write([]byte) (int, error) {
 	return 0, outergit.ErrUnavailable
 }
 
-func (t *transport) exchange(ctx context.Context, verb string, allowStatusFlush bool, use func(context.Context, io.Reader, io.Writer) error) (result error) {
+// The same smart Git v0 request drives both the SSH stream and a
+// stateless HTTP RPC. An empty header means discovery alone suffices.
+type gitRequest struct {
+	header  string
+	update  *publication
+	receive func(io.Reader) error
+}
+
+type plan func(context.Context, listing) (gitRequest, error)
+
+func (t *transport) exchange(ctx context.Context, verb string, writing bool, prepare plan) (result error) {
+	if t.web != nil {
+		return t.httpExchange(ctx, verb, writing, prepare)
+	}
 	if t.begin != nil {
 		finish, err := t.begin()
 		if err != nil {
@@ -60,15 +71,20 @@ func (t *transport) exchange(ctx context.Context, verb string, allowStatusFlush 
 		out.Close()
 	})
 	defer stop()
-	err = use(call, out, in)
+	a, err := t.discover(out, writing)
+	var req gitRequest
+	if err == nil {
+		req, err = prepare(call, a)
+	}
+	if err == nil {
+		err = req.sendSSH(in, out)
+	}
 	closeErr := in.Close()
 	if err == nil {
-		// GitHub can terminate a successful report-status with a second
-		// flush. Only a fully verified update may consume it. A fifth byte
-		// proves surplus output without buffering an unbounded response.
-		tail, end := io.ReadAll(io.LimitReader(out, 5))
-		if end != nil || closeErr != nil || len(tail) != 0 && (!allowStatusFlush || string(tail) != "0000") {
+		if closeErr != nil {
 			err = outergit.ErrUnavailable
+		} else {
+			err = endOfReply(out, req.update != nil)
 		}
 	}
 	if err != nil {
@@ -82,6 +98,36 @@ func (t *transport) exchange(ctx context.Context, verb string, allowStatusFlush 
 		return err
 	}
 	if waitErr != nil || call.Err() != nil {
+		return outergit.ErrUnavailable
+	}
+	return nil
+}
+
+func (req gitRequest) sendSSH(w io.Writer, r io.Reader) error {
+	header := req.header
+	if header == "" {
+		header = "0000"
+	}
+	if _, err := io.WriteString(w, header); err != nil {
+		return outergit.ErrUnavailable
+	}
+	if p := req.update; p != nil {
+		p.attempted = true
+		if n, err := w.Write(p.pack); err != nil || n != len(p.pack) {
+			return outergit.ErrUncertain
+		}
+	}
+	if req.receive != nil {
+		return req.receive(r)
+	}
+	return nil
+}
+
+// GitHub can terminate a successful report-status with a second flush.
+// A fifth byte proves surplus output without buffering an unbounded reply.
+func endOfReply(r io.Reader, allowStatusFlush bool) error {
+	tail, err := io.ReadAll(io.LimitReader(r, 5))
+	if err != nil || len(tail) != 0 && (!allowStatusFlush || string(tail) != "0000") {
 		return outergit.ErrUnavailable
 	}
 	return nil
@@ -181,7 +227,7 @@ func (t *transport) discover(r io.Reader, writing bool) (listing, error) {
 	return a, nil
 }
 
-// A scoped request selects the advertised tip on this same connection.
+// A scoped request selects the advertised tip from this exchange.
 // Only an authenticated local prefix may supply a have.
 type readRequest struct {
 	want, have string
@@ -193,71 +239,62 @@ type readRequest struct {
 func (t *transport) readRemote(ctx context.Context, req readRequest) (string, []byte, error) {
 	var tip string
 	var pack []byte
-	err := t.exchange(ctx, "upload-pack", false, func(_ context.Context, r io.Reader, w io.Writer) error {
-		a, err := t.discover(r, false)
-		if err != nil {
-			return err
-		}
+	err := t.exchange(ctx, "upload-pack", false, func(_ context.Context, a listing) (gitRequest, error) {
 		tip = a.tip
-		if req.scoped && tip == "" {
-			return outergit.ErrChanged
+		if req.scoped && tip == "" || !req.scoped && req.want != "" && tip != req.want {
+			return gitRequest{}, outergit.ErrChanged
 		}
-		if (!req.scoped && req.want == "") || (req.scoped && req.have == tip) {
-			if _, err := io.WriteString(w, "0000"); err != nil {
-				return outergit.ErrUnavailable
-			}
-			return nil
-		}
-		if !req.scoped && tip != req.want {
-			return outergit.ErrChanged
+		if !req.scoped && req.want == "" || req.scoped && req.have == tip {
+			return gitRequest{}, nil
 		}
 		if !a.caps["no-progress"] || !a.caps["ofs-delta"] {
-			return outergit.ErrUnavailable
+			return gitRequest{}, outergit.ErrUnavailable
 		}
-		// No thin pack, sidebands or tags. An incremental
-		// request needs an exact acknowledgment of the retained commit.
+		// No thin pack, sidebands or tags. An incremental request
+		// needs an exact acknowledgment of the retained commit.
 		request := pkt("want "+tip+" no-progress ofs-delta") + "0000"
 		if q := req.page; q != nil {
 			if !a.caps["shallow"] {
-				return outergit.ErrUnavailable
+				return gitRequest{}, outergit.ErrUnavailable
 			}
-			if err = deepen(r, w, *q, req.boundary); err != nil {
-				return err
-			}
-			request = ""
+			request = depthRequest(*q)
 		}
 		ackWant := "NAK"
 		if req.have != "" {
 			request += pkt("have " + req.have)
 			ackWant = "ACK " + req.have
 		}
-		request += pkt("done")
-		if _, err := io.WriteString(w, request); err != nil {
-			return outergit.ErrUnavailable
-		}
-		if ack, err := packet(r); err != nil || ack != ackWant {
-			return outergit.ErrInvalid
-		}
-		// A large inventory cannot fit in one bounded exchange. Stop
-		// after the header instead of downloading and discarding the pack.
-		var header [12]byte
-		if _, err := io.ReadFull(r, header[:]); err != nil {
-			return outergit.ErrInvalid
-		}
-		if string(header[:4]) != "PACK" || binary.BigEndian.Uint32(header[4:8]) != 2 {
-			return outergit.ErrInvalid
-		}
-		if binary.BigEndian.Uint32(header[8:]) > maxObjects {
-			return outergit.ErrLimit
-		}
-		pack, err = io.ReadAll(io.LimitReader(io.MultiReader(bytes.NewReader(header[:]), r), maxPack+1))
-		if err != nil {
-			return outergit.ErrUnavailable
-		}
-		if len(pack) > maxPack {
-			return outergit.ErrLimit
-		}
-		return nil
+		return gitRequest{header: request + pkt("done"), receive: func(r io.Reader) error {
+			if q := req.page; q != nil {
+				if err := readDepth(r, *q, req.boundary); err != nil {
+					return err
+				}
+			}
+			var err error
+			if ack, err := packet(r); err != nil || ack != ackWant {
+				return outergit.ErrInvalid
+			}
+			// A large inventory cannot fit in one bounded exchange. Stop
+			// after the header instead of downloading and discarding the pack.
+			var header [12]byte
+			if _, err := io.ReadFull(r, header[:]); err != nil {
+				return outergit.ErrInvalid
+			}
+			if string(header[:4]) != "PACK" || binary.BigEndian.Uint32(header[4:8]) != 2 {
+				return outergit.ErrInvalid
+			}
+			if binary.BigEndian.Uint32(header[8:]) > maxObjects {
+				return outergit.ErrLimit
+			}
+			pack, err = io.ReadAll(io.LimitReader(io.MultiReader(bytes.NewReader(header[:]), r), maxPack+1))
+			if err != nil {
+				return outergit.ErrUnavailable
+			}
+			if len(pack) > maxPack {
+				return outergit.ErrLimit
+			}
+			return nil
+		}}, nil
 	})
 	if err != nil {
 		return "", nil, err
@@ -273,47 +310,36 @@ type publication struct {
 	moved     bool
 }
 
-// A nil publication is a read-only probe for explicit absence. A real update
-// compares in the same receive session and carries exactly one old/new/ref
-// command. The service must still atomically enforce the supplied old ID.
+// A nil publication probes for explicit absence. A real update carries
+// exactly one old/new/ref command. The service must still atomically enforce
+// the supplied old ID even if the ref moves after discovery.
 func (t *transport) writeRemote(ctx context.Context, p *publication) error {
-	return t.exchange(ctx, "receive-pack", p != nil, func(call context.Context, r io.Reader, w io.Writer) error {
-		a, err := t.discover(r, true)
-		if err != nil {
-			return err
-		}
+	return t.exchange(ctx, "receive-pack", true, func(call context.Context, a listing) (gitRequest, error) {
 		if !a.caps["report-status"] {
-			return outergit.ErrUnavailable
+			return gitRequest{}, outergit.ErrUnavailable
 		}
 		if p == nil {
 			if a.tip != "" {
-				return outergit.ErrChanged
+				return gitRequest{}, outergit.ErrChanged
 			}
-			if _, err := io.WriteString(w, "0000"); err != nil {
-				return outergit.ErrUnavailable
-			}
-			return nil
+			return gitRequest{}, nil
 		}
 		u := p.update
 		if a.tip != u.Expected {
 			if a.tip != "" && u.Expected != "" && p.release != nil {
-				// End this session without a command. An incomplete listing
-				// or a failed flush is never evidence for a retry.
-				if _, err := io.WriteString(w, "0000"); err != nil {
-					return outergit.ErrUnavailable
-				}
 				p.moved = true
-				return nil
+				return gitRequest{}, nil
 			}
-			return outergit.ErrChanged
+			return gitRequest{}, outergit.ErrChanged
 		}
 		if p.release != nil {
+			var err error
 			p.pack, err = p.release(call)
 			if err != nil {
-				return err
+				return gitRequest{}, err
 			}
 			if call.Err() != nil || len(p.pack) == 0 {
-				return outergit.ErrBlocked
+				return gitRequest{}, outergit.ErrBlocked
 			}
 		}
 		old := u.Expected
@@ -321,18 +347,13 @@ func (t *transport) writeRemote(ctx context.Context, p *publication) error {
 			old = zeroID
 		}
 		request := pkt(old+" "+u.Tip+" "+u.Ref+"\x00 report-status") + "0000"
-		if _, err := io.WriteString(w, request); err != nil {
-			return outergit.ErrUnavailable
-		}
-		p.attempted = true
-		if n, err := w.Write(p.pack); err != nil || n != len(p.pack) {
-			return outergit.ErrUncertain
-		}
-		for _, expected := range []string{"unpack ok", "ok " + u.Ref, ""} {
-			if reply, err := packet(r); err != nil || reply != expected {
-				return outergit.ErrUncertain
+		return gitRequest{header: request, update: p, receive: func(r io.Reader) error {
+			for _, expected := range []string{"unpack ok", "ok " + u.Ref, ""} {
+				if reply, err := packet(r); err != nil || reply != expected {
+					return outergit.ErrUncertain
+				}
 			}
-		}
-		return nil
+			return nil
+		}}, nil
 	})
 }

@@ -11,7 +11,9 @@ Do not repurpose an existing memory remote.
 1. Obtain explicit approval for both machines, a new empty GitHub repository
    and one test branch. Record the approved endpoint and branch privately.
    Require a single conditional branch, no other refs or services writing
-   to it and a verified SSH host key on each machine.
+   to it. Verify the SSH host key and agent on SSH hosts. For HTTPS use
+   the explicit token grant on a host without an SSH agent. Keep repository
+   spelling and case identical across both transports.
 2. Build the same commit on both machines. Record host, Git version,
    verified provider digests and CLI revision. Run the local rehearsal
    on each host. Abort on any error or unexplained skipped check.
@@ -35,6 +37,7 @@ Stop on disagreement. Never copy secrets, content or private paths to CI.
 | B receives the independently transferred root public file and pin | A fresh clone reproduces all inner commits and reachable objects. A substituted initial key or pin leaves no checkout. |
 | C requests a view | Root clone, root export and sibling export fail. The notes export matches all intended files, with no sibling, parent map or Git objects. |
 | Two concurrent writers | Exactly one direct child wins. Reconcile any uncertain attempt before a new sync. Compare signed ancestry out of band and verify the combined edits on both hosts. |
+| Mixed transports | A creates over HTTPS without an agent. B clones and writes over SSH without a token. A pulls and publishes over HTTPS. Both hosts and a fresh HTTPS clone agree on the final history. |
 | Admission, split and removal | A newly admitted root recovers an older revision. Historical exports retain the original directory layout. After removal the old key cannot open the next packet. |
 | Connectivity failure | Interrupt a synthetic attempt before or after dispatch. A retained pending state blocks further sends. Recovery requires exact evidence. An unchanged parent alone is inconclusive. |
 | Independent comparison | Both hosts confirm the same signed heads. A rollback of a known checkpoint is rejected. Conflicting views require stopping both writers. |

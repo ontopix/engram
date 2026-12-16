@@ -1,8 +1,8 @@
 # Experimental GitHub transport
 
 `githubgit` connects `outergit.Transport` to one dedicated GitHub repository
-over system SSH. It handles Git object transfer and a conditional update of
-one branch. The caller owns the encrypted profile, signatures, recipient
+over system SSH or Smart HTTP over TLS. It handles Git object transfer
+and a conditional update of one branch. The caller owns the encrypted profile, signatures, recipient
 selection, journal, protected checkpoints and recovery. The transport never
 opens the inner repository or reads `.engram/pubkeys/`.
 
@@ -10,8 +10,12 @@ opens the inner repository or reads `.engram/pubkeys/`.
 
 ```go
 // url and branch are exact, independently approved controller inputs.
+canonical, ok := githubgit.CanonicalRemote(url)
+if !ok {
+    return outergit.ErrInvalid
+}
 b := outergit.Binding{
-    Destination: sha256.Sum256([]byte(url)),
+    Destination: sha256.Sum256([]byte(canonical)),
     Ref:         branch, // for example, "refs/heads/main"
     Format:      gitraw.SHA1,
 }
@@ -29,11 +33,13 @@ if err != nil {
 
 `Open(ctx context.Context, url string, b outergit.Binding, allowCreation bool)
 (outergit.Transport, error)` validates the binding and pins a local agent
-socket without connecting. Each method rechecks the supplied binding.
+socket or HTTPS credential without connecting. Each method rechecks the supplied binding.
 Each SSH connection checks the socket and authenticates the host afresh.
 
-- Supply exactly `git@github.com:OWNER/REPO.git`. The digest covers the
-  original bytes, including case and suffix. The owner uses 1–39 ASCII
+- Supply exactly `git@github.com:OWNER/REPO.git` or
+  `https://github.com/OWNER/REPO.git`. The digest covers the first form
+  for both transports, including case and suffix. Reject credentials in
+  the URL, explicit ports, escaped paths, queries and fragments. The owner uses 1–39 ASCII
   letters, digits or single internal hyphens. The repository name uses
   1–100 ASCII letters, digits, dots, underscores or hyphens and cannot end
   in a dot or a second `.git` suffix.
@@ -59,9 +65,34 @@ reply alone cannot establish a durable receipt.
 ## Host requirements
 
 Supported targets are Darwin arm64 and Linux amd64/arm64. Use a trusted
-host, local filesystem, system Git and OpenSSH. Git runs from
+host, local filesystem and system Git. Git runs from
 `/Library/Developer/CommandLineTools/usr/bin/git` on Darwin and
-`/usr/bin/git` on Linux. SSH runs from `/usr/bin/ssh` with `-F /dev/null`,
+`/usr/bin/git` on Linux.
+
+### HTTPS
+
+Set `ENGRAM_HTTPS_TOKEN_ENV` to the name of the secret variable to use
+for this command, following the [CLI contract](../../../docs/cli/README.md#22-https-credentials).
+Use a private process environment controlled by the host. A missing grant
+stops initialization. No agent, credential helper or global Git configuration
+is involved. The adapter sends Basic authentication only to the exact
+`https://github.com` origin. It uses HTTP/1.1 with TLS 1.2 or newer and
+the system's trusted certificate roots. Protect that trust store and the
+process environment. There is no proxy discovery or redirect handling.
+
+The adapter discovers refs with `GET /OWNER/REPO.git/info/refs?service=git-…`.
+It verifies the media type, service preamble, complete advertisement and
+end of the response before authorizing a pack. Unchanged scoped reads stop
+here. A transfer uses one fixed-length `POST /OWNER/REPO.git/git-…` with
+the shared Git request and response grammar. An update carries the exact
+old ID even when a different connection serves the POST. A missing or
+invalid acknowledgment leaves an attempted update uncertain. The adapter
+never follows a redirect or replays a POST. The CLI closes its private
+connection pool at command exit.
+
+### SSH
+
+SSH runs from `/usr/bin/ssh` with `-F /dev/null`,
 strict host checking against the account's independently provisioned
 `~/.ssh/known_hosts`, batch public-key authentication and no identity
 files, prompts, agent forwarding or proxies. Only `LC_ALL=C` and the
@@ -79,7 +110,9 @@ socket can use the authenticated connection.
 Provide an absolute path to a protected, locally controlled agent socket
 owned by the effective user. The adapter checks file type and identity.
 The operator must exclude agent relays, forwarded sockets and hostile local
-processes. SSH authenticates GitHub. The URL digest cannot detect a silent
+processes. SSH authenticates GitHub.
+
+For either transport, the signed repository identifier cannot detect a silent
 server-side rename, reassignment, rollback or split view. Independently
 check repository identity and keep protected evidence outside Git.
 
@@ -93,14 +126,14 @@ check repository identity and keep protected evidence outside Git.
   Diagnostics are discarded. A late warning can arrive after exposure.
 - For a scoped advance, verify the full write advertisement before
   calling the controller to record the exact intent. A mismatched
-  nonempty tip ends the connection with an empty command list. Only
-  a clean exit qualifies as a stale parent. On a match, inspect the
+  nonempty tip ends the exchange without issuing an update. Only a
+  complete discovery qualifies as a stale parent. On a match, inspect the
   released pack and issue the single conditional update. A controller
   may separately reconcile an attempted CAS against a fresh signed
   observation. The adapter itself never retries an update.
 - Creation requires the manual attestation, a completed empty read
   advertisement and an explicit all-zero `capabilities^{}` write
-  advertisement. The latter is checked again on the updating connection.
+  advertisement. The latter is checked again before the update.
   EOF, a failed process or a flush alone never suffice. Observing an
   existing branch or consuming the creation attempt disables creation on
   that handle. Git cannot independently establish absence of hidden state.
@@ -151,9 +184,10 @@ check repository identity and keep protected evidence outside Git.
 Run `go test -race ./internal/encrypted/githubgit` and
 `go vet ./internal/encrypted/githubgit` on a supported host. Tests use
 opaque synthetic envelopes, Git services on disposable bare repositories,
-scripted protocol peers and an inert Unix socket for inspecting the SSH
-command. They make no SSH or network connections. They exercise the
+scripted protocol peers, an authenticated loopback TLS Git backend and
+an inert Unix socket for inspecting the SSH command. They make no external
+connections. They exercise the
 transport directly for a data root and child, and the original outergit
 client for the authorization, release, update and independent receive
-sequence. Use a dedicated synthetic destination to verify actual SSH behavior
+sequence. Use a dedicated synthetic destination to verify actual GitHub behavior
 and cryptographic end-to-end recovery separately.

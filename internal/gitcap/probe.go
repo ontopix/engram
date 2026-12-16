@@ -11,6 +11,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/ontopix/engram/internal/gitenv"
 )
 
 // Report is the locally observed Git capability set.
@@ -133,15 +135,7 @@ func run(ctx context.Context, git, repository string, input []byte, args ...stri
 }
 
 func isolatedEnvironment(environment []string) []string {
-	result := make([]string, 0, len(environment)+8)
-	for _, item := range environment {
-		name, _, _ := strings.Cut(item, "=")
-		upper := strings.ToUpper(name)
-		if strings.HasPrefix(upper, "GIT_") || strings.HasPrefix(upper, "ENGRAM_") {
-			continue
-		}
-		result = append(result, item)
-	}
+	result := gitenv.Local(environment)
 	return append(result,
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL="+os.DevNull,

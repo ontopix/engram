@@ -12,15 +12,16 @@ import (
 // Always request the advertised tip. When deepening an existing page,
 // report its shallow boundary and the tip already received. The server
 // may send one new boundary and must remove the exact previous one.
-func deepen(r io.Reader, w io.Writer, q outergit.Page, boundary *string) error {
+func depthRequest(q outergit.Page) string {
 	request := pkt("want " + q.Tip + " no-progress ofs-delta shallow")
 	if q.Shallow != "" {
 		request += pkt("shallow " + q.Shallow)
 	}
 	request += pkt("deepen "+strconv.Itoa(q.Offset+q.Depth)) + "0000"
-	if _, err := io.WriteString(w, request); err != nil {
-		return outergit.ErrUnavailable
-	}
+	return request
+}
+
+func readDepth(r io.Reader, q outergit.Page, boundary *string) error {
 	removed := false
 	for i := 0; i <= 2; i++ {
 		line, err := packet(r)

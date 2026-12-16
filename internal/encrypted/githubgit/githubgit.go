@@ -20,9 +20,10 @@ import (
 )
 
 const (
-	timeout = 60 * time.Second
-	prefix  = "git@github.com:"
-	zeroID  = "0000000000000000000000000000000000000000"
+	timeout     = 60 * time.Second
+	prefix      = "git@github.com:"
+	httpsPrefix = "https://github.com/"
+	zeroID      = "0000000000000000000000000000000000000000"
 )
 
 var (
@@ -30,14 +31,26 @@ var (
 	component  = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,240}$`)
 )
 
-func validBinding(url string, b outergit.Binding) bool {
+// CanonicalRemote preserves the original signed repository identifier for
+// both protocols. Only the exact transport prefix can differ between peers.
+func CanonicalRemote(url string) (string, bool) {
 	path, ok := strings.CutPrefix(url, prefix)
-	if !ok || !repository.MatchString(path) || b.Format != gitraw.SHA1 ||
-		sha256.Sum256([]byte(url)) != b.Destination {
-		return false
+	if !ok {
+		path, ok = strings.CutPrefix(url, httpsPrefix)
+	}
+	if !ok || !repository.MatchString(path) {
+		return "", false
 	}
 	owner, name, _ := strings.Cut(strings.TrimSuffix(path, ".git"), "/")
-	if strings.Contains(owner, "--") || strings.HasSuffix(name, ".") || strings.HasSuffix(strings.ToLower(name), ".git") ||
+	if strings.Contains(owner, "--") || strings.HasSuffix(name, ".") || strings.HasSuffix(strings.ToLower(name), ".git") {
+		return "", false
+	}
+	return prefix + path, true
+}
+
+func validBinding(url string, b outergit.Binding) bool {
+	canonical, ok := CanonicalRemote(url)
+	if !ok || b.Format != gitraw.SHA1 || sha256.Sum256([]byte(canonical)) != b.Destination ||
 		!strings.HasPrefix(b.Ref, "refs/heads/") || len(b.Ref) > 512 {
 		return false
 	}
@@ -60,12 +73,13 @@ type service func(context.Context, string) (*exec.Cmd, error)
 type transport struct {
 	binding  outergit.Binding
 	command  service
+	web      *smartHTTP
 	creation atomic.Bool
 	// Only command-scoped transports use a private OpenSSH connection.
 	begin func() (finish func() error, err error)
 }
 
-// Open pins exactly url, b and the current local SSH agent socket. It does
+// Open pins exactly url, b and its SSH agent socket or HTTPS credential. It does
 // no network I/O. Pass true only with fresh independent manual evidence
 // that this exact repository is new, dedicated and completely empty.
 // Use a separate handle with false for an established destination.
@@ -84,11 +98,16 @@ func open(ctx context.Context, url string, b outergit.Binding, allowCreation boo
 	if !validBinding(url, b) {
 		return nil, outergit.ErrInvalid
 	}
-	command, err := sshService(strings.TrimPrefix(url, prefix), control)
+	t := &transport{binding: b}
+	var err error
+	if strings.HasPrefix(url, httpsPrefix) {
+		t.web, err = newHTTPS(url)
+	} else {
+		t.command, err = sshService(strings.TrimPrefix(url, prefix), control)
+	}
 	if err != nil {
 		return nil, err
 	}
-	t := &transport{binding: b, command: command}
 	t.creation.Store(allowCreation)
 	return t, nil
 }
