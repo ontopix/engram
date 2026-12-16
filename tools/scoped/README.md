@@ -1,5 +1,9 @@
 # Scoped encryption rehearsals
 
+For an existing private GitHub repository that still contains plaintext,
+see the [offline preparation and cutover checks](stage-github-root/README.md).
+The standard `--new-empty` flow remains exclusive to fresh destinations.
+
 ## Local smoke test
 
 Use Bash 3.2 or newer on macOS or Linux, Git, Python 3.6+ (standard library)

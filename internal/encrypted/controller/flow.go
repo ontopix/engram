@@ -54,7 +54,7 @@ func (s *session) run(ctx context.Context) (Result, error) {
 				return Result{}, ErrConflict
 			}
 			s.state = checkpoint{Root: root, Remote: req.Remote, Ref: req.Ref, Anchor: s.member()}
-			return s.publish(ctx, nil, nil, nil)
+			return s.publish(ctx, nil, nil, nil, nil)
 		}
 	case "encrypted.sync", "encrypted.pull":
 	case "encrypted.recover":
@@ -271,7 +271,7 @@ func (s *session) exchange(ctx context.Context, before gitraw.OID, retry int) (R
 		// retains its integrated, unacknowledged suffix for the next drain.
 		return Result{}, ErrConflict
 	}
-	return s.publish(ctx, h, received, rs)
+	return s.publish(ctx, h, received, rs, nil)
 }
 
 func (s *session) acquire(ctx context.Context) (Result, error) {
@@ -331,8 +331,11 @@ func (s *session) acquire(ctx context.Context) (Result, error) {
 	return s.install(ctx, v)
 }
 
-func (s *session) publish(ctx context.Context, h history, received *bundle.Verified, prior rings) (Result, error) {
+func (s *session) publish(ctx context.Context, h history, received *bundle.Verified, prior rings, stage *rootStage) (Result, error) {
 	initial := len(h) == 0
+	if stage != nil && (!initial || s.old != nil || received != nil || prior != nil) {
+		return Result{}, ErrConflict
+	}
 	lock, err := s.lease(ctx)
 	if err != nil {
 		return Result{}, err
@@ -400,6 +403,11 @@ func (s *session) publish(ctx context.Context, h history, received *bundle.Verif
 	if err != nil {
 		return Result{}, err
 	}
+	if stage != nil {
+		if err := stage.validate(ctx, s, v, view); err != nil {
+			return Result{}, err
+		}
+	}
 	inner := v.Range().Tip
 	if inner != tip {
 		if s.batch == nil || !sameProjections(s.baseline, view) {
@@ -425,7 +433,11 @@ func (s *session) publish(ctx context.Context, h history, received *bundle.Verif
 		return Result{}, err
 	}
 	digest := hash(append(bytes.Clone(e.Record), e.Signature...))
-	if initial {
+	if stage != nil {
+		if err = stage.open(ctx, s); err != nil {
+			return Result{}, err
+		}
+	} else if initial {
 		if err = s.connect(ctx, true); err != nil {
 			return Result{}, err
 		}
@@ -469,6 +481,11 @@ func (s *session) publish(ctx context.Context, h history, received *bundle.Verif
 	}
 	if s.state.Pending == nil || proof.Tip != id || next.Tip() != id || observed.last().digest != digest {
 		return Result{}, ErrPending
+	}
+	if stage != nil {
+		// Local read-back cannot confirm inclusion on GitHub. Keep the
+		// original sealed flight for encrypted recover on the live service.
+		return stage.review(ctx, s, observed.last(), v)
 	}
 	s.base, s.line = next, observed
 	s.state.Pin = id

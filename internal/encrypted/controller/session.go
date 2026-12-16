@@ -169,6 +169,10 @@ func private(ctx context.Context, req Request, master []byte) (Result, error) {
 // Each pass borrows the home lock and the identity only for the lifetime
 // of that pass. Never sleep between batches with a checkout or home locked.
 func cycle(ctx context.Context, req Request, master []byte, w *worker) (Result, error) {
+	return runCycle(ctx, req, master, w, nil)
+}
+
+func runCycle(ctx context.Context, req Request, master []byte, w *worker, stage *rootStage) (Result, error) {
 	state, err := securestate.Open(ctx, req.Home)
 	if err != nil {
 		return Result{}, capHome
@@ -313,6 +317,10 @@ func cycle(ctx context.Context, req Request, master []byte, w *worker) (Result, 
 			s.closeTransport()
 		}
 	}()
+	// Offline staging has no route to run(), connect() or the remote cache.
+	if stage != nil {
+		return stage.run(ctx, s)
+	}
 	var res Result
 	if req.Pending {
 		res, err = s.pendingArchive(ctx)
