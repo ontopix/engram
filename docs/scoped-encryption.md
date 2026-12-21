@@ -98,7 +98,7 @@ export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export ENGRAM_AGE_DIR="$private/age"
 export ENGRAM_ED25519_HELPER="$private/ed25519check"
 export ENGRAM_ED25519_SHA256="$approved_helper_digest"
-tools/scoped/rehearse.sh "$absolute_engram_binary"
+tools/scoped/rehearse.bash "$absolute_engram_binary"
 ```
 
 The [rehearsal](../tools/scoped/README.md) creates and removes a disposable

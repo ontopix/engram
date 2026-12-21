@@ -690,7 +690,7 @@ func releaseAssets(ctx context.Context, root string, tracked map[string]struct{}
 		"internal/encrypted/controller/README.md", "internal/encrypted/bundle/data.go",
 		"internal/encrypted/githubgit/README.md", "internal/encrypted/labsign/README.md",
 		"tools/ed25519check/README.md", "tools/ed25519check/check.c", "tools/ed25519check/build-linux.sh",
-		"tools/scoped/README.md", "tools/scoped/github-pilot.md", "tools/scoped/rehearse.sh",
+		"tools/scoped/README.md", "tools/scoped/github-pilot.md", "tools/scoped/rehearse.bash",
 		"tools/scoped/scale.py", "tools/scoped/load.py", "tools/scoped/queue_rehearsal.py", "tools/scoped/pending_rehearsal.py",
 		"tools/scoped/history_rehearsal.py",
 	}
@@ -746,7 +746,7 @@ func releaseAssets(ctx context.Context, root string, tracked map[string]struct{}
 			}
 		}
 		mode := fs.FileMode(0o644)
-		if name == "tools/scoped/rehearse.sh" || name == "tools/ed25519check/build-linux.sh" {
+		if name == "tools/scoped/rehearse.bash" || name == "tools/ed25519check/build-linux.sh" {
 			mode = 0o755
 		}
 		result = append(result, asset{name: name, data: data, mode: mode})

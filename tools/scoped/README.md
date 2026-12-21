@@ -15,8 +15,8 @@ Set the provider paths and the independently verified helper digest.
 export ENGRAM_AGE_DIR=/absolute/path/to/age-bin
 export ENGRAM_ED25519_HELPER=/absolute/path/to/ed25519check
 export ENGRAM_ED25519_SHA256='<verified lowercase SHA-256>'
-tools/scoped/rehearse.sh /absolute/path/to/engram
-ENGRAM_REHEARSE_SHA256=1 tools/scoped/rehearse.sh /absolute/path/to/engram
+tools/scoped/rehearse.bash /absolute/path/to/engram
+ENGRAM_REHEARSE_SHA256=1 tools/scoped/rehearse.bash /absolute/path/to/engram
 ```
 
 The script creates a private temporary directory, disposable Git author,
@@ -210,7 +210,7 @@ a rollover, checks a nested export, then exercises admission and removal.
 ulimit -c 0
 ENGRAM_TEST_PUBLICATIONS=1024 go test -timeout=40m -count=1 -v \
   -run '^TestNativeLongPublications$' ./internal/encrypted/controller
-ENGRAM_REHEARSE_WINDOWS=1 ENGRAM_REHEARSE_SHA256=1 bash tools/scoped/rehearse.sh "$ENGRAM"
+ENGRAM_REHEARSE_WINDOWS=1 ENGRAM_REHEARSE_SHA256=1 bash tools/scoped/rehearse.bash "$ENGRAM"
 ```
 
 ## Short multiwriter load test

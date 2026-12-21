@@ -150,7 +150,7 @@ func TestReleaseAssetsBindSkillsAndUnicodeProvenance(t *testing.T) {
 		"tools/ed25519check/build-linux.sh":                                   false,
 		"tools/scoped/README.md":                                              false,
 		"tools/scoped/github-pilot.md":                                        false,
-		"tools/scoped/rehearse.sh":                                            false,
+		"tools/scoped/rehearse.bash":                                            false,
 		"tools/scoped/load.py":                                                false,
 		"tools/scoped/pending_rehearsal.py":                                   false,
 		"tools/scoped/history_rehearsal.py":                                   false,
@@ -175,7 +175,7 @@ func TestReleaseAssetsBindSkillsAndUnicodeProvenance(t *testing.T) {
 			if _, listed := want[current.name]; !listed {
 				t.Errorf("unexpected encryption asset %s", current.name)
 			}
-			if (current.mode.Perm()&0o111 != 0) != strings.HasSuffix(current.name, ".sh") {
+			if (current.mode.Perm()&0o111 != 0) != (strings.HasSuffix(current.name, ".sh") || strings.HasSuffix(current.name, ".bash")) {
 				t.Errorf("unexpected executable mode for %s", current.name)
 			}
 		}

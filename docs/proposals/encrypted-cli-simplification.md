@@ -756,11 +756,11 @@ sealed key has a plaintext key.
 | 3 | Mode selection and shared verbs; remove `encrypted.*` dispatch | `internal/commands/{push,pull,sync,clonesync,initialize,acceptance}.go`, `doctor`, `status` |
 | 3 | `engram export`, `backup --pending`, `restore --pending` | `controller/export.go`, `controller/pending.go` |
 | 4 | `config.yaml`, `trust.json`, `config encryption`, `config prune`, `config migrate`, `config show --user`; checkout identifier at `init` and `clone` | new `internal/userconfig` (merging `internal/hooks/registry.go` and `internal/syncgrant`), `commands/{runtime,hooks,clonesync,initialize}.go`, `transport/location.go` (data root), `doctor` |
-| 5 | Docs and rehearsals | `docs/scoped-encryption.md`, `docs/cli/README.md` (§10.5 split into §10.1–10.4, a new section for keys, and the configuration section), `docs/operator-guide.md` (hook trust, synchronization, backup and restore), `docs/release-notes.md`, `tools/scoped/rehearse.sh`, `tools/scoped/github-pilot.md` |
+| 5 | Docs and rehearsals | `docs/scoped-encryption.md`, `docs/cli/README.md` (§10.5 split into §10.1–10.4, a new section for keys, and the configuration section), `docs/operator-guide.md` (hook trust, synchronization, backup and restore), `docs/release-notes.md`, `tools/scoped/rehearse.bash`, `tools/scoped/github-pilot.md` |
 
 ## 12. Acceptance criteria
 
-1. `tools/scoped/rehearse.sh` passes using only `--private-key`, with a
+1. `tools/scoped/rehearse.bash` passes using only `--private-key`, with a
    sealed key in one environment and a plaintext key in another.
 2. Publications made by rc.13 can be cloned and extended by rc.14, and the
    reverse, in the local transport rehearsal.
