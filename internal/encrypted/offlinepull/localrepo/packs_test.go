@@ -27,7 +27,7 @@ func TestRestoredPacks(t *testing.T) {
 			must(os.Chmod(root, 0700))
 			git := func(args ...string) {
 				t.Helper()
-				cmd := exec.CommandContext(ctx, Git, append([]string{"-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-c", "user.name=Writer", "-c", "user.email=writer@example.invalid"}, args...)...)
+				cmd := exec.CommandContext(ctx, Git, append([]string{"-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "user.name=Writer", "-c", "user.email=writer@example.invalid"}, args...)...)
 				cmd.Dir = root
 				cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ALLOW_PROTOCOL=", "GIT_TERMINAL_PROMPT=0"}
 				must(cmd.Run())
