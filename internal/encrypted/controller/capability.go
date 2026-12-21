@@ -7,7 +7,7 @@ import "errors"
 type capabilityFailure string
 
 const (
-	capHome         capabilityFailure = "cannot open or lock the private encrypted home"
+	capHome         capabilityFailure = "cannot open or lock the private encrypted state of this clone"
 	capScratch      capabilityFailure = "cannot create private working storage in the encrypted home"
 	capOuterScratch capabilityFailure = "cannot create, verify or clean up private Git working storage"
 	capSystemGit    capabilityFailure = "encrypted operations require the trusted system Git"

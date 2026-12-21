@@ -217,13 +217,10 @@ func stateFor(root string) (string, *cli.Result) {
 	return dir, nil
 }
 
-// runEncrypted opens the key and runs one controller action.
-func runEncrypted(ctx context.Context, app *cli.App, inv *cli.Invocation, req controller.Request, key keySelection) cli.Result {
-	m, perr := key.load(app.Stdin)
-	if perr != nil {
-		return cli.Result{Outcome: cli.OutcomeError, Error: perr}
-	}
-	defer m.Destroy()
+// runWith runs one controller action with an opened key. Callers open the
+// key before they create any local state, so a missing or locked key leaves
+// nothing behind.
+func runWith(ctx context.Context, req controller.Request, m *keyfile.Material) cli.Result {
 	req.Scratch = EncryptedScratch(ctx)
 	r, err := controller.Run(ctx, req, m)
 	if err != nil {
@@ -323,15 +320,11 @@ func (r encryptedRouter) Run(ctx context.Context, inv *cli.Invocation) cli.Resul
 	if r.name == cli.CommandStatus {
 		return r.status(ctx, inv, root, key)
 	}
-	if key.path == "" {
-		return commandError(cli.ErrorTrust, noKeyMessage)
-	}
-	home, fail := stateFor(root)
-	if fail != nil {
-		return *fail
+	if r.name != cli.CommandSync && (inv.Options.Has("drain") || inv.Options.Has("watch")) {
+		return usageResult("--drain and --watch apply to sync")
 	}
 	arg := func(name string) string { s, _ := inv.Options.One(name); return s }
-	req := controller.Request{Home: home, Registry: routerRegistry}
+	req := controller.Request{Registry: routerRegistry}
 	switch r.name {
 	case cli.CommandPull:
 		req.Action, req.Continue, req.Abort = "encrypted.pull", inv.Options.Has("continue"), inv.Options.Has("abort")
@@ -357,10 +350,17 @@ func (r encryptedRouter) Run(ctx context.Context, inv *cli.Invocation) cli.Resul
 	case cli.CommandDoctor:
 		req.Action = "encrypted.recover"
 	}
-	if r.name != cli.CommandSync && (inv.Options.Has("drain") || inv.Options.Has("watch")) {
-		return usageResult("--drain and --watch apply to sync")
+	m, perr := key.load(r.app.Stdin)
+	if perr != nil {
+		return cli.Result{Outcome: cli.OutcomeError, Error: perr}
 	}
-	return runEncrypted(ctx, r.app, inv, req, key)
+	defer m.Destroy()
+	home, fail := stateFor(root)
+	if fail != nil {
+		return *fail
+	}
+	req.Home = home
+	return runWith(ctx, req, m)
 }
 
 // status adds the encrypted transport state to the ordinary result when a
@@ -379,11 +379,16 @@ func (r encryptedRouter) status(ctx context.Context, inv *cli.Invocation, root s
 	merged["transport"] = "encrypted"
 	lines := []string{"transport encrypted"}
 	if key.path != "" {
+		m, perr := key.load(r.app.Stdin)
+		if perr != nil {
+			return cli.Result{Outcome: cli.OutcomeError, Error: perr}
+		}
+		defer m.Destroy()
 		home, fail := stateFor(root)
 		if fail != nil {
 			return *fail
 		}
-		res := runEncrypted(ctx, r.app, inv, controller.Request{Action: "encrypted.status", Home: home, Queue: inv.Options.Has("queue")}, key)
+		res := runWith(ctx, controller.Request{Action: "encrypted.status", Home: home, Queue: inv.Options.Has("queue")}, m)
 		if res.Outcome == cli.OutcomeError {
 			return res
 		}
@@ -422,6 +427,11 @@ func encryptedAcquire(ctx context.Context, app *cli.App, inv *cli.Invocation, ac
 	if err != nil {
 		return usageResult("invalid destination")
 	}
+	m, perr := selectKey(inv, "").load(app.Stdin)
+	if perr != nil {
+		return cli.Result{Outcome: cli.OutcomeError, Error: perr}
+	}
+	defer m.Destroy()
 	home, fail := stateFor(to)
 	if fail != nil {
 		return *fail
@@ -434,7 +444,7 @@ func encryptedAcquire(ctx context.Context, app *cli.App, inv *cli.Invocation, ac
 	if action == "encrypted.clone" {
 		req.Registry = registry
 	}
-	result := runEncrypted(ctx, app, inv, req, selectKey(inv, ""))
+	result := runWith(ctx, req, m)
 	if action == "encrypted.export" || result.Outcome == cli.OutcomeError && !recoveryRequired(home) {
 		_ = controller.RemoveState(home)
 	}
@@ -456,13 +466,17 @@ func encryptedBackup(ctx context.Context, app *cli.App, inv *cli.Invocation) cli
 	if err != nil {
 		return failure(err, cli.ErrorRepository, "select store")
 	}
+	m, perr := selectKey(inv, root).load(app.Stdin)
+	if perr != nil {
+		return cli.Result{Outcome: cli.OutcomeError, Error: perr}
+	}
+	defer m.Destroy()
 	home, fail := stateFor(root)
 	if fail != nil {
 		return *fail
 	}
 	out, _ := inv.Options.One("out")
-	req := controller.Request{Action: "encrypted.backup", Home: home, Out: out, Pending: true}
-	return runEncrypted(ctx, app, inv, req, selectKey(inv, root))
+	return runWith(ctx, controller.Request{Action: "encrypted.backup", Home: home, Out: out, Pending: true}, m)
 }
 
 func encryptedRestore(ctx context.Context, app *cli.App, inv *cli.Invocation) cli.Result {
@@ -474,12 +488,17 @@ func encryptedRestore(ctx context.Context, app *cli.App, inv *cli.Invocation) cl
 	if err != nil {
 		return usageResult("invalid destination")
 	}
+	m, perr := selectKey(inv, "").load(app.Stdin)
+	if perr != nil {
+		return cli.Result{Outcome: cli.OutcomeError, Error: perr}
+	}
+	defer m.Destroy()
 	home, fail := stateFor(to)
 	if fail != nil {
 		return *fail
 	}
 	req := controller.Request{Action: "encrypted.restore", Home: home, In: arg("in"), To: to, ExpectBackup: arg("expect-backup"), Pending: true}
-	result := runEncrypted(ctx, app, inv, req, selectKey(inv, ""))
+	result := runWith(ctx, req, m)
 	if result.Outcome == cli.OutcomeError && !recoveryRequired(home) {
 		_ = controller.RemoveState(home)
 	}

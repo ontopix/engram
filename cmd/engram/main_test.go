@@ -253,12 +253,13 @@ func TestExecutableRealCommandSurface(t *testing.T) {
 	assertExecutableError(t, binary, root, environment, "add", "usage",
 		[]string{"--store", store, "add", "../outside", "--format", "json"})
 
-	// Resolving public keys works without a private identity or stdin.
-	covered["encrypted.keys"]++
-	t.Run("encrypted.keys/no-declarations", func(t *testing.T) {
-		result := assertExecutableResult(t, binary, root, environment, "encrypted.keys", "ok", 0,
-			[]string{"-s", store, "encrypted", "keys", "--path", ".", "--format", "json"},
-			"profile", "state", "keys", "recovery_required")
+	// Resolving public keys works without a private key or stdin.
+	covered["key.list"]++
+	t.Run("key.list/no-declarations", func(t *testing.T) {
+		outer := assertExecutableResult(t, binary, root, environment, "key.list", "ok", 0,
+			[]string{"-s", store, "key", "list", "--path", ".", "--format", "json"},
+			"transport", "encryption")
+		result, _ := outer["encryption"].(map[string]any)
 		keys, ok := result["keys"].([]any)
 		_, profile := result["profile"].(string)
 		if !ok || len(keys) != 0 || !profile || result["state"] != "resolved" || result["recovery_required"] != false {
@@ -266,55 +267,37 @@ func TestExecutableRealCommandSurface(t *testing.T) {
 		}
 	})
 
-	// Every other action rejects empty stdin before checking the platform,
-	// opening input files or creating local state.
+	// Every command that needs a private key refuses a missing key file
+	// before checking the platform, opening input files or creating state.
 	const encryptedRemote = "https://example.invalid/repo.git"
 	pin := strings.Repeat("a", 64)
+	missing := []string{"--private-key", "missing.key", "--no-input"}
 	for _, test := range []struct {
-		action  string
-		options []string
+		command, kind string
+		args          []string
 	}{
-		{"identity", []string{"--out", "key.pub"}},
-		{"public", []string{"--out", "key.pub"}},
-		{"backup", []string{"--out", "backup"}},
-		{"restore", []string{"--in", "backup"}},
-		{"backup", []string{"--checkpoint", "--out", "recovery"}},
-		{"restore", []string{"--checkpoint", "--in", "recovery", "--expect-backup", strings.Repeat("a", 64)}},
-		{"backup", []string{"--pending", "--out", "archive"}},
-		{"restore", []string{"--pending", "--in", "archive", "--expect-backup", strings.Repeat("a", 64), "--to", "review"}},
-		{"push", nil},
-		{"push", []string{"--store", "source", "--remote", encryptedRemote, "--ref", "refs/heads/main", "--new-empty"}},
-		{"clone", []string{"--remote", encryptedRemote, "--ref", "refs/heads/main", "--pin", pin, "--to", "target"}},
-		{"export", []string{"--remote", encryptedRemote, "--ref", "refs/heads/main", "--pin", pin, "--to", "target"}},
-		{"pull", nil},
-		{"sync", nil},
-		{"sync", []string{"--drain"}},
-		{"sync", []string{"--watch", "2m"}},
-		{"status", nil},
-		{"status", []string{"--queue"}},
-		{"recover", nil},
+		{"key.public", "trust", []string{"key", "public", "--out", "key.pub"}},
+		{"key.password", "trust", []string{"key", "password", "--no-password"}},
+		{"key.new", "usage", []string{"key", "new", "--out", "member.key", "--no-input"}},
+		{"key.import", "trust", []string{"key", "import", "--home", "home", "--out", "member.key", "--no-password"}},
+		{"backup", "trust", []string{"-s", store, "backup", "--pending", "--out", "archive"}},
+		{"restore", "trust", []string{"restore", "--pending", "--in", "archive", "--expect-backup", strings.Repeat("a", 64), "--to", "review"}},
+		{"export", "trust", []string{"export", "--encrypted", encryptedRemote, "target", "--ref", "refs/heads/main", "--pin", pin}},
 	} {
-		command := "encrypted." + test.action
-		covered[command]++
-		name := command + "/empty-stdin"
-		if test.action == "push" && len(test.options) != 0 {
-			name += "-new-empty"
-		} else if len(test.options) > 0 && (test.options[0] == "--pending" || test.options[0] == "--checkpoint") {
-			name += strings.TrimPrefix(test.options[0], "-")
-		} else if (test.action == "sync" || test.action == "status") && len(test.options) > 0 {
-			name += strings.TrimPrefix(test.options[0], "-")
-		}
-		t.Run(name, func(t *testing.T) {
+		covered[test.command]++
+		t.Run(test.command+"/missing-key", func(t *testing.T) {
 			dir := t.TempDir()
-			home := filepath.Join(dir, "private-home")
-			args := append([]string{"--format", "json", "encrypted", test.action, "--home", home}, test.options...)
-			envelope := assertExecutableError(t, binary, dir, environment, command, "trust", args)
+			args := append([]string{"--format", "json"}, test.args...)
+			if test.command != "key.new" && test.command != "key.import" {
+				args = append(args, missing...)
+			}
+			envelope := assertExecutableError(t, binary, dir, environment, test.command, test.kind, args)
 			result, ok := envelope["result"].(map[string]any)
 			if !ok || len(result) != 0 {
-				t.Fatalf("unlock failure exposed a result: %#v", result)
+				t.Fatalf("key failure exposed a result: %#v", result)
 			}
 			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
-				t.Fatalf("unexpected state after unlock failure: %v, %v", entries, err)
+				t.Fatalf("unexpected state after key failure: %v, %v", entries, err)
 			}
 		})
 	}

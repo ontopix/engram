@@ -45,7 +45,7 @@ func run(ctx context.Context, args []string, input io.Reader, out, diagnostic io
 	}
 	data, err := keyfile.Read(keyPath)
 	if err != nil {
-		fmt.Fprintln(diagnostic, "cannot read the private key file:", err)
+		fmt.Fprintln(diagnostic, "cannot read the private key file")
 		return 2
 	}
 	defer clear(data)
@@ -53,7 +53,7 @@ func run(ctx context.Context, args []string, input io.Reader, out, diagnostic io
 	if keyfile.Sealed(data) {
 		password, err = keyfile.Source{Env: passwordEnv, Stdin: input}.Password("Password for the private key: ", false)
 		if err != nil {
-			fmt.Fprintln(diagnostic, err)
+			fmt.Fprintln(diagnostic, "the private key file is sealed: give --private-key-password-env NAME or run in a terminal")
 			return 2
 		}
 		defer clear(password)
