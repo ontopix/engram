@@ -1,6 +1,6 @@
 //go:build windows
 
-package hooks
+package userconfig
 
 import (
 	"fmt"

@@ -419,6 +419,7 @@ func executableTestEnvironment(t *testing.T) []string {
 		"USERPROFILE":     home,
 		"XDG_CONFIG_HOME": filepath.Join(configuration, "config"),
 		"XDG_DATA_HOME":   filepath.Join(configuration, "data"),
+		"XDG_STATE_HOME":  filepath.Join(configuration, "state"),
 	})
 }
 

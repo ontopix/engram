@@ -26,7 +26,7 @@ func blockFixture(t *testing.T) (string, *cli.App) {
 		t.Fatal(err)
 	}
 	app := cli.NewApp()
-	RegisterReferenceAt(app, filepath.Join(t.TempDir(), "config", "hook-trust-v1.json"))
+	RegisterReferenceAt(app, filepath.Join(t.TempDir(), "config", "trust.json"))
 	RegisterEncryptedBlock(app)
 	RegisterEncryptedBlock(app)
 	return root, app

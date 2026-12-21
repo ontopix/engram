@@ -35,7 +35,7 @@ func TestHooksListTrustAndRevokeJSON(t *testing.T) {
 	}
 	managedGit(t, root, "add", ".engram/hooks/prepare-changeset/20-test.sh")
 	managedGit(t, root, "commit", "--no-verify", "-m", "add hook")
-	registry := filepath.Join(t.TempDir(), "controller", "hook-trust-v1.json")
+	registry := filepath.Join(t.TempDir(), "controller", "trust.json")
 
 	listed := runHooksJSON(t, root, registry, "hooks", "list", "--format", "json")
 	assertEnvelope(t, listed, "hooks.list", cli.OutcomeOK, 0)
@@ -89,7 +89,7 @@ func TestHooksStagedSelectsOnlyApplicableBaseScopes(t *testing.T) {
 	}
 	managedGit(t, root, "add", "README.md")
 
-	registry := filepath.Join(t.TempDir(), "controller", "hook-trust-v1.json")
+	registry := filepath.Join(t.TempDir(), "controller", "trust.json")
 	listed := runHooksJSON(t, root, registry, "hooks", "list", "--state", "staged", "--format", "json")
 	assertEnvelope(t, listed, "hooks.list", cli.OutcomeOK, 0)
 	result := decodeObject(t, listed.Result)

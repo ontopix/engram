@@ -65,8 +65,11 @@ type Options struct {
 	AcquireClone    func(context.Context, string, acquire.Options) (acquire.Result, error)
 	AcquireReuse    func(context.Context, string, string, acquire.Options) (acquire.Result, error)
 	HarnessSetup    func(string, string, string, bool) (harness.Result, error)
-	PlanManaged     func(string, string, string, []string) (attachment.ManagedResult, error)
-	ApplyManaged    func(string, string, string, []string) (attachment.ManagedResult, error)
+	// DefaultHarness returns the user's preferred harness (config.yaml), used
+	// only when neither Harness nor the project's configuration names one.
+	DefaultHarness func() (string, error)
+	PlanManaged    func(string, string, string, []string) (attachment.ManagedResult, error)
+	ApplyManaged   func(string, string, string, []string) (attachment.ManagedResult, error)
 }
 
 type FileChange struct {
@@ -140,8 +143,15 @@ func Run(ctx context.Context, options Options) (Result, error) {
 	if harnessName == "" && config != nil {
 		harnessName = config.Harness
 	}
+	if harnessName == "" && options.DefaultHarness != nil {
+		preferred, err := options.DefaultHarness()
+		if err != nil {
+			return Result{}, fmt.Errorf("%w: %w", ErrUsage, err)
+		}
+		harnessName = preferred
+	}
 	if harnessName == "" {
-		return Result{}, fmt.Errorf("%w: harness must be set in %s or with --harness", ErrUsage, ConfigFileName)
+		return Result{}, fmt.Errorf("%w: harness must be set in %s, in the user's config.yaml or with --harness", ErrUsage, ConfigFileName)
 	}
 	if _, err := harness.Resolve(harnessName); err != nil {
 		return Result{}, err

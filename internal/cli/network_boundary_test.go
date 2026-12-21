@@ -260,6 +260,11 @@ func networkLiteralAllowed(relative, function, value string) bool {
 			"<declaration>": {"clone": true, "pull": true, "push": true},
 			"DefaultModel":  {"clone": true, "pull": true, "push": true},
 		},
+		// A configuration source label ("the clone's own setting"), never a
+		// Git operation.
+		"internal/userconfig/preferences.go": {
+			"<declaration>": {"clone": true},
+		},
 		"internal/remoteselect/select.go": {
 			"<declaration>": {"fetch": true, "push": true},
 		},

@@ -42,10 +42,16 @@ var protocolCommandGoldens = []commandGolden{
 	{CommandConfigAttachmentAdd, []string{"config", "attachment", "add"}, "engram config attachment add NAME URL [--project PATH]", []string{"config", "attachment", "add", "project-memory", "git@github.com:ontopix/memory.git"}, StoreForbidden},
 	{CommandConfigAttachmentRemove, []string{"config", "attachment", "remove"}, "engram config attachment remove NAME [--project PATH]", []string{"config", "attachment", "remove", "project-memory"}, StoreForbidden},
 	{CommandConfigHarness, []string{"config", "harness"}, "engram config harness HARNESS [--project PATH]", []string{"config", "harness", "codex"}, StoreForbidden},
-	{CommandConfigShow, []string{"config", "show"}, "engram config show [--project PATH]", []string{"config", "show"}, StoreForbidden},
+	{CommandConfigShow, []string{"config", "show"}, "engram config show [--project PATH]\nengram config show --user", []string{"config", "show"}, StoreForbidden},
 	{CommandConfigSyncGrant, []string{"config", "sync", "grant"}, "engram config sync grant [REMOTE [BRANCH]] [--max-attempts N]", []string{"config", "sync", "grant", "origin", "main", "--max-attempts", "3"}, StoreAllowed},
 	{CommandConfigSyncRevoke, []string{"config", "sync", "revoke"}, "engram config sync revoke", []string{"config", "sync", "revoke"}, StoreAllowed},
 	{CommandConfigSyncShow, []string{"config", "sync", "show"}, "engram config sync show", []string{"config", "sync", "show"}, StoreAllowed},
+	{CommandConfigPrune, []string{"config", "prune"}, "engram config prune [--dry-run]", []string{"config", "prune", "--dry-run"}, StoreForbidden},
+	{CommandConfigRevoke, []string{"config", "revoke"}, "engram config revoke", []string{"config", "revoke"}, StoreAllowed},
+	{CommandConfigMigrate, []string{"config", "migrate"}, "engram config migrate [--dry-run]", []string{"config", "migrate", "--dry-run"}, StoreForbidden},
+	{CommandConfigEncryptionSet, []string{"config", "encryption", "set"}, "engram config encryption set --private-key FILE [--password-env NAME]", []string{"config", "encryption", "set", "--private-key", "key", "--password-env", "KEY_PASSWORD"}, StoreAllowed},
+	{CommandConfigEncryptionShow, []string{"config", "encryption", "show"}, "engram config encryption show", []string{"config", "encryption", "show"}, StoreAllowed},
+	{CommandConfigEncryptionUnset, []string{"config", "encryption", "unset"}, "engram config encryption unset", []string{"config", "encryption", "unset"}, StoreAllowed},
 	{CommandStatus, []string{"status"}, "engram status", []string{"status"}, StoreAllowed},
 	{CommandShared, []string{"shared"}, "engram shared [REMOTE [BRANCH]] [--refresh] [--export PATH]", []string{"shared", "origin", "main", "--export", "snapshot"}, StoreAllowed},
 	{CommandDiff, []string{"diff"}, "engram diff [REV-A [REV-B]] [--staged|--cached] [--stat|--name-only]\nengram diff --since REV [--stat|--name-only]", []string{"diff", "--since", "HEAD", "--name-only"}, StoreAllowed},
@@ -163,7 +169,7 @@ const rootHelpGolden = "Usage:\n" +
 	"  attach     Attach a store through a project memory manifest\n" +
 	"  detach     Detach a store from a project memory manifest\n" +
 	"  setup      Converge project memories and agent-harness integration\n" +
-	"  config     Inspect and edit project setup and synchronization grants\n\n" +
+	"  config     Inspect and edit project setup, preferences and authorizations\n\n" +
 	"Inspect state:\n" +
 	"  status     Show working draft and initial candidate status\n" +
 	"  shared     Verify the last observed shared revision\n" +
@@ -237,8 +243,12 @@ const configHelpGolden = "Usage:\n  engram config COMMAND [ARGS]\n\n" +
 	"Commands:\n" +
 	"  attachment  Manage declared memory repositories\n" +
 	"  harness     Set the default project harness\n" +
-	"  show        Show declarative project setup\n" +
-	"  sync        Manage this clone's synchronization grant\n\n" +
+	"  show        Show declarative project setup or user preferences\n" +
+	"  sync        Manage this clone's synchronization grant\n" +
+	"  prune       Remove trust entries of clones that no longer exist or match\n" +
+	"  revoke      Remove every authorization of this clone\n" +
+	"  migrate     Convert rc.13 hook trust and grant registries into trust.json\n" +
+	"  encryption  Manage this clone's default private key\n\n" +
 	"Run 'engram config COMMAND --help' for more information on a command.\n"
 
 const configAttachmentHelpGolden = "Usage:\n  engram config attachment COMMAND [ARGS]\n\n" +

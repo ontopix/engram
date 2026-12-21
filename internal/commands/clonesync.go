@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -20,18 +18,19 @@ import (
 	"github.com/ontopix/engram/internal/managedwrite"
 	"github.com/ontopix/engram/internal/syncgrant"
 	"github.com/ontopix/engram/internal/syncstate"
+	"github.com/ontopix/engram/internal/userconfig"
 )
 
 // RegisterClonesync installs sync, the synchronization grant commands, the
 // opt-in synchronization after commit, and the status upstream view, using
 // the controller configuration directory.
 func RegisterClonesync(app *cli.App) {
-	root, err := os.UserConfigDir()
+	trustPath, err := userconfig.TrustPath()
 	if err != nil {
 		registerClonesyncFailure(app, err)
 		return
 	}
-	RegisterClonesyncAt(app, filepath.Join(root, "engram", "hook-trust-v1.json"))
+	RegisterClonesyncAt(app, trustPath)
 }
 
 // RegisterClonesyncAt is the deterministic embedding and test variant. The
@@ -42,7 +41,7 @@ func RegisterClonesyncAt(app *cli.App, registryPath string) {
 		registerClonesyncFailure(app, err)
 		return
 	}
-	grants, err := syncgrant.New(filepath.Join(filepath.Dir(registryPath), syncgrant.FileName))
+	grants, err := syncgrant.New(registryPath)
 	if err != nil {
 		registerClonesyncFailure(app, err)
 		return
@@ -374,7 +373,7 @@ func grantState(ctx context.Context, store *managedread.Store, grant *syncgrant.
 // never contacts a remote and never reports the destination URL, which may
 // carry credentials.
 func NewSyncGrantInspector(registryPath string) doctor.SyncGrantInspector {
-	grants, registryErr := syncgrant.New(filepath.Join(filepath.Dir(registryPath), syncgrant.FileName))
+	grants, registryErr := syncgrant.New(registryPath)
 	return func(ctx context.Context, target string) doctor.SyncGrantReport {
 		if registryErr != nil {
 			return doctor.SyncGrantReport{Status: doctor.Error, Detail: "synchronization grants are unavailable: " + registryErr.Error()}

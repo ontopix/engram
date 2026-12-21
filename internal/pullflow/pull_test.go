@@ -1350,7 +1350,7 @@ func (f pullFixture) puller(t *testing.T) *Puller {
 	if _, err := guard.Install(t.Context(), repository); err != nil {
 		t.Fatal(err)
 	}
-	registry, err := hooks.NewRegistry(filepath.Join(f.root, "config", "hook-trust-v1.json"))
+	registry, err := hooks.NewRegistry(filepath.Join(f.root, "config", "trust.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -230,3 +230,35 @@ func TestRecycledFileIdentityDoesNotInheritGrant(t *testing.T) {
 		t.Fatalf("the granted checkout lost its grant: %#v, %v", grant, err)
 	}
 }
+
+func TestCopiedCheckoutDoesNotInheritGrant(t *testing.T) {
+	root := t.TempDir()
+	storeRoot := filepath.Join(root, "store")
+	repository := testRepository(t, storeRoot)
+	registry, _ := New(filepath.Join(root, "config", FileName))
+	binding, err := Establish(repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.Put(t.Context(), testGrant(binding)); err != nil {
+		t.Fatal(err)
+	}
+	copied := filepath.Join(root, "copy")
+	if output, err := exec.Command("cp", "-R", storeRoot, copied).CombinedOutput(); err != nil {
+		t.Skipf("cp unavailable: %v %s", err, output)
+	}
+	copiedRepository, err := gitraw.Discover(t.Context(), copied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copiedBinding, err := Identify(copiedRepository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if copiedBinding.Checkout != binding.Checkout {
+		t.Fatalf("cp -R should carry the checkout identifier: %q != %q", copiedBinding.Checkout, binding.Checkout)
+	}
+	if grant, err := registry.Lookup(copiedBinding); err != nil || grant != nil {
+		t.Fatalf("cp -R copy inherited the grant: %#v, %v", grant, err)
+	}
+}

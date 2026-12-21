@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 
 	"github.com/ontopix/engram/internal/checker"
 	"github.com/ontopix/engram/internal/cli"
@@ -13,6 +11,7 @@ import (
 	"github.com/ontopix/engram/internal/hooks"
 	"github.com/ontopix/engram/internal/initialize"
 	"github.com/ontopix/engram/internal/managedwrite"
+	"github.com/ontopix/engram/internal/userconfig"
 )
 
 type initializationRunner interface {
@@ -23,12 +22,12 @@ type initializationRunner interface {
 // location used by managed acceptance. Initialization intrinsically selects
 // the empty base hook set, but still resolves the physical store binding.
 func RegisterInitialization(app *cli.App) {
-	root, err := os.UserConfigDir()
+	trustPath, err := userconfig.TrustPath()
 	if err != nil {
 		registerInitializationFailure(app, err)
 		return
 	}
-	RegisterInitializationAt(app, filepath.Join(root, "engram", "hook-trust-v1.json"))
+	RegisterInitializationAt(app, trustPath)
 }
 
 func RegisterInitializationAt(app *cli.App, registryPath string) {
@@ -82,6 +81,9 @@ func runInitialize(ctx context.Context, invocation *cli.Invocation, runner initi
 	})
 	if err != nil {
 		return initializationFailure(err, "initialize managed store")
+	}
+	if !result.DryRun {
+		establishCheckout(result.Root)
 	}
 	switch result.Validation.Status {
 	case checker.StatusIndeterminate:
