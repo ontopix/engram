@@ -486,9 +486,13 @@ engram key public --private-key "$key_a"
 engram clone --encrypted "$remote" "$new_checkout" --ref "$ref" \
   --pin "$trusted_pin" --root-key "$root_pub" --private-key "$key_a" \
   --name "$writer_name" --email "$writer_email"
-engram restore --pending --in "$safe/work-1.enc" --expect-backup "$work_digest" \
-  --to "$review" --private-key "$key_a"
+engram -s "$new_checkout" restore --pending --in "$safe/work-1.enc" \
+  --expect-backup "$work_digest" --to "$review" --private-key "$key_a"
 ```
+
+`restore` runs on the active clone (`-s STORE`, or the configured store):
+it checks the archive against that clone's verified base and writes the
+review copy to `--to`, a new directory.
 
 Keep the active clone clean and at its verified base until the review
 copy is ready. The backup and restore commands run offline. Only the clone above needs the destination. An identity that

@@ -281,7 +281,7 @@ func TestExecutableRealCommandSurface(t *testing.T) {
 		{"key.new", "usage", []string{"key", "new", "--out", "member.key", "--no-input"}},
 		{"key.import", "trust", []string{"key", "import", "--home", "home", "--out", "member.key", "--no-password"}},
 		{"backup", "trust", []string{"-s", store, "backup", "--pending", "--out", "archive"}},
-		{"restore", "trust", []string{"restore", "--pending", "--in", "archive", "--expect-backup", strings.Repeat("a", 64), "--to", "review"}},
+		{"restore", "trust", []string{"-s", store, "restore", "--pending", "--in", "archive", "--expect-backup", strings.Repeat("a", 64), "--to", "review"}},
 		{"export", "trust", []string{"export", "--encrypted", encryptedRemote, "target", "--ref", "refs/heads/main", "--pin", pin}},
 	} {
 		covered[test.command]++

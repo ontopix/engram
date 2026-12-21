@@ -67,12 +67,10 @@ def exercise(root, binary, count, writers, extra_files, churn_files=0):
     stores = dict(a=a, b=b, d=d)
 
     def enc(actor, action, *args, **kw):
-        # clone and export take the destination first; restore names its
-        # own; other operations run on the actor's checkout.
+        # clone and export take the destination first; other operations,
+        # restore included, run on the actor's checkout.
         if action in ("clone", "export"):
             cmd = [action, "--encrypted", str(remote), *args]
-        elif action == "restore":
-            cmd = [action, *args]
         else:
             verb = ["doctor", "--recover"] if action == "recover" else [action]
             cmd = ["-s", stores[actor], *verb, *args]
@@ -177,6 +175,7 @@ def exercise(root, binary, count, writers, extra_files, churn_files=0):
         keys["fresh"] = root / "keys/fresh.key"
         shutil.copyfile(root / "writer.key", keys["fresh"])
         fresh, review = root / "recovered", root / "review"
+        stores["fresh"] = fresh
         result = enc("fresh", "clone", fresh, *access)
         require(result["pin"] == final, "incomplete recovery")
         enc("fresh", "restore", "--pending", "--in", root / "unpublished.enc",

@@ -1693,7 +1693,7 @@ engram status [--queue] --private-key FILE
 engram commit -m MESSAGE [--sync] --private-key FILE
 engram doctor --recover --private-key FILE
 engram backup --pending --out FILE --private-key FILE
-engram restore --pending --in FILE --expect-backup SHA256 --to PATH --private-key FILE
+engram [-s STORE] restore --pending --in FILE --expect-backup SHA256 --to PATH --private-key FILE
 ```
 
 Every form that takes `--private-key FILE` also takes

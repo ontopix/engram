@@ -493,21 +493,23 @@ func encryptedRestore(ctx context.Context, app *cli.App, inv *cli.Invocation) cl
 	if err != nil {
 		return usageResult("invalid destination")
 	}
-	m, perr := selectKey(inv, "").load(app.Stdin)
+	// The archive is checked against the active clone that holds its
+	// verified base: restore runs on the selected store, never on --to.
+	root, err := selectedStore(inv)
+	if err != nil {
+		return failure(err, cli.ErrorRepository, "select store")
+	}
+	m, perr := selectKey(inv, root).load(app.Stdin)
 	if perr != nil {
 		return cli.Result{Outcome: cli.OutcomeError, Error: perr}
 	}
 	defer m.Destroy()
-	home, fail := stateFor(to)
+	home, fail := stateFor(root)
 	if fail != nil {
 		return *fail
 	}
 	req := controller.Request{Action: "encrypted.restore", Home: home, In: arg("in"), To: to, ExpectBackup: arg("expect-backup"), Pending: true}
-	result := runWith(ctx, inv, req, m)
-	if result.Outcome == cli.OutcomeError && !recoveryRequired(home) {
-		_ = controller.RemoveState(home)
-	}
-	return result
+	return runWith(ctx, inv, req, m)
 }
 
 // Resolve the explicit host authority before entering the clone lease.

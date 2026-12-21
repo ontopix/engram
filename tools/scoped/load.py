@@ -113,20 +113,18 @@ class Trial:
             if calls is not None:
                 calls.append(dict(op=op, result=outcome, seconds=round(time.monotonic() - start, 4)))
 
-    def enc(self, i, op, *args, calls=None):
+    def enc(self, i, op, *args, calls=None, store=None):
         """Run one encrypted operation as writer i with its private key file.
 
         clone and export take the destination as their first argument and
-        use the trial's remote; restore names its own destination; every
-        other operation runs on writer i's checkout.
+        use the trial's remote; every other operation, restore included,
+        runs on a checkout, by default writer i's.
         """
         if op in ("clone", "export"):
             cmd = [op, "--encrypted", str(self.remote), *args]
-        elif op == "restore":
-            cmd = [op, *args]
         else:
             verb = ["doctor", "--recover"] if op == "recover" else [op]
-            cmd = ["-s", self.stores[i], *verb, *args]
+            cmd = ["-s", store or self.stores[i], *verb, *args]
         return self.cli(i, op, *cmd, "--private-key", self.keys[i], calls=calls, encrypted=True)
 
     def identity(self, i, pub):
