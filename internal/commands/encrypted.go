@@ -308,9 +308,6 @@ func (r encryptedRouter) Run(ctx context.Context, inv *cli.Invocation) cli.Resul
 		if !explicit {
 			return r.plain.Run(ctx, inv)
 		}
-		if r.name == cli.CommandStatus && !inv.Options.Has("private-key") && !inv.Options.Has("queue") {
-			return r.plain.Run(ctx, inv)
-		}
 		return usageResult("this checkout is not bound to an encrypted destination; enrol it with engram push --encrypted --new-empty --remote URL --ref REF --private-key FILE")
 	}
 	if enrol && !inv.Options.Has("encrypted") {

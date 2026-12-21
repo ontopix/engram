@@ -72,19 +72,15 @@ engram
 ├── pull
 ├── push
 ├── sync
-├── encrypted
-│   ├── identity
+├── export
+├── backup
+├── restore
+├── key
+│   ├── new
 │   ├── public
-│   ├── backup
-│   ├── restore
-│   ├── keys
-│   ├── push
-│   ├── clone
-│   ├── export
-│   ├── pull
-│   ├── sync
-│   ├── status
-│   └── recover
+│   ├── password
+│   ├── list
+│   └── import
 └── version
 ```
 
@@ -104,7 +100,7 @@ Authority is intentionally centralized:
 | `hooks` | Core §8 and Appendix C |
 | local Git guard | Git annex §5 |
 | `pull`, `push`, `sync` | Git annex §7 and Appendix B |
-| `encrypted` | Experimental encrypted transport under this CLI contract (§10.5) |
+| `export`, `backup`, `restore`, `key`, and the encryption options of `clone`, `pull`, `push`, `sync`, `status`, `commit` and `doctor` | Experimental encrypted transport under this CLI contract (§10.5) |
 | `doctor` | CLI integration checks; Git annex Appendix B for managed recovery |
 | `version` | This CLI contract |
 
@@ -148,7 +144,7 @@ description:
 | Work on the current draft | `add`, `fmt`, `new`, `mv`, `schema` |
 | Accept and undo changes | `commit`, `revert` |
 | Manage hooks and trust | `hooks` |
-| Synchronize repositories | `pull`, `push`, `sync`, `encrypted` |
+| Synchronize repositories | `pull`, `push`, `sync`, `export`, `backup`, `restore`, `key` |
 | Diagnose and inspect runtime | `doctor`, `version` |
 
 In human text mode, invoking `engram` without a command writes the same root
@@ -184,9 +180,8 @@ owner of an independent store.
 `push`, `sync`, `config sync`, and `doctor` without a positional path. It is not
 accepted by `init`, `clone`, `attach`, `detach`, `setup`, the other `config`
 commands, `schema inventory`, `version`, explicit-path or snapshot-pair `check`,
-or positional-path `doctor`. The `encrypted` group never discovers a store.
-`encrypted keys` and `encrypted push --new-empty` require an explicit
-`--store PATH` or `-s PATH`. All other encrypted forms reject both spellings.
+or positional-path `doctor`. `backup` and `key list` accept it; `export`,
+`restore` and the other `key` commands reject it.
 
 Unless a command says otherwise, command paths are relative to the selected
 store. Logical paths in output are store-root-relative and use `/`. Host paths
@@ -236,18 +231,17 @@ successful text, not errors or JSON.
 
 ### 2.1 Network and authority boundary
 
-Outside the explicit `encrypted` group, repository network access is limited
-to `clone`, `pull`, `push`, `sync`, `shared --refresh`, declarative `setup` and
-`commit` when synchronization is requested with `--sync` or granted for the
+Repository network access is limited to `clone`, `pull`, `push`, `sync`,
+`export`, `shared --refresh`, declarative `setup`, `doctor --recover` on an
+encrypted clone, and `commit` when synchronization is requested with `--sync` or granted for the
 clone ([§10.3](#103-sync)). Setup may clone a configured store only when its
 `.memory/<name>` destination is absent. It never fetches an existing store.
 Otherwise, local inspection, editing, staging, attachment, acceptance, and
 recovery do not fetch or publish implicitly.
 
-Within `encrypted`, only `push`, `clone`, `export`, `pull`, `sync`, and `recover`
-may contact a remote repository. `identity`, `public`, `backup`, `restore`,
-`keys`, and `status` are local. Ordinary commands never select encrypted
-transport implicitly.
+The checkout selects the transport (§10.5): an encrypted clone always uses
+the encrypted transport and never falls back to plaintext, and a plaintext
+clone never uses it. `key`, `backup`, `restore` and `status` are local.
 
 Repository-network Git never prompts and never waits without bound. `ssh`
 runs in batch mode, so a passphrase, password, or unknown host key fails the
@@ -299,13 +293,13 @@ engram removes from Git's environment. A configured grant whose variable is
 malformed, unset, or empty is a `usage` error before any network access; the
 message names the variable, never its value.
 
-The [encrypted GitHub transport](#105-encrypted-experimental) uses the
+The [encrypted GitHub transport](#105-encrypted-transport-experimental) uses the
 same explicit grant for HTTPS network operations. It sends HTTP Basic
 authentication directly to `https://github.com` over verified TLS.
 An absent or invalid grant produces a local `capability` failure.
 The username must also exclude `:`. Engram refuses redirects and never
 automatically switches protocols. Keep
-the token separate from the encrypted home's unlock input.
+the token separate from the private key file and its password.
 
 Encrypted GitHub commands use a direct connection by default. To require
 an authorized HTTP CONNECT proxy, set `ENGRAM_HTTPS_PROXY_ENV` to the name
@@ -435,7 +429,7 @@ from `message`.
 | `cancelled` | Caller interruption observed before another causal failure |
 | `internal` | Violated CLI invariant or recognized impossible state |
 | `capability` | Unsupported platform, Git, specification feature, required object/history availability, or protocol representation |
-| `trust` | Missing authorization for the selected preparation-hook set or failed encrypted unlock check |
+| `trust` | Missing authorization for the selected preparation-hook set, or a missing, unsafe, unreadable or locked private key |
 | `hook` | Hook launch or execution failure, or rejection of hook-produced state under core §8 |
 | `network` | Transport, credential, fetch, or push failure |
 | `conflict` | Content, preservation, or history conflict requiring caller action |
@@ -650,7 +644,8 @@ flags do not change JSON shape.
 | `pull` | `state`, `remote`, full `remote_ref`, `before`, `after`, `fetched`, `replayed`, `conflicts`, nullable `changes`, managed-store `validation`, nullable `candidate_validation`, root-to-tip `audits` |
 | `push` | `state`, `remote`, full `remote_ref`, `remote_observed`, nullable remote `before`, local `after`, `commits`, nullable `changed`, managed-store `validation`, root-to-tip `audits` |
 | `sync` | `state`, `remote`, full `remote_ref`, `attempts`, `before` and `after` Git states, nullable `remote_before` and `remote_after`, `fetched`, `replayed`, `published`, nullable `stop`, nullable managed-store `validation` |
-| `encrypted.<action>` | `profile` string, `state` string, `recovery_required` boolean, optional strings `fingerprint` and `pin`, optional `keys` array of strings, optional `queue` object, `batches` integer, `backup_sha256` string and `pending_commits` integer (§10.5) |
+| encrypted operations (`clone`, `export`, `pull`, `push`, `sync`, `doctor --recover`, `backup`, `restore`, `key list`) | `transport` string `"encrypted"` and an `encryption` object: `profile` string, `state` string, `recovery_required` boolean, optional strings `fingerprint` and `pin`, optional `keys` array of strings, optional `queue` object, `batches` integer, `backup_sha256` string and `pending_commits` integer (§10.5). `status` on an encrypted clone adds `transport` and, with a key, `encryption` to its ordinary result |
+| `key.new`, `key.public`, `key.password`, `key.import` | `state` string, `fingerprint` string, optional strings `private_key`, `public_key`, `public` and `clone`, optional boolean `sealed` |
 | `version` | `cli_version`, ordered `core_versions`, `annex_versions`, `git` capability object, `build` object |
 
 Nested objects are closed in protocol v1:
@@ -698,7 +693,7 @@ candidate even when acceptance is rejected.
 ### 4.1 `init`
 
 ```text
-engram init [PATH] [--schema TYPE_REF]... [--key-home DIR] [--dry-run]
+engram init [PATH] [--schema TYPE_REF]... [--private-key FILE] [--dry-run]
 ```
 
 Both modes check whether the projected files can represent the complete
@@ -1319,7 +1314,7 @@ local schema governed by [core §6](../spec/README.md#6-types-and-schemas).
 ### 7.1 `commit`
 
 ```text
-engram commit -m MESSAGE [--key-home DIR] [--sync|--no-sync]
+engram commit -m MESSAGE [--sync|--no-sync] [--private-key FILE] [--private-key-password-env NAME|--private-key-password-file FILE] [--no-input]
 engram commit --dry-run [-m MESSAGE]
 ```
 
@@ -1680,34 +1675,84 @@ grants future access. A failed refresh never falls back to cached success.
   An existing export is never replaced. Keep the export isolated from writers,
   read maps, pins, schemas and evidence from it, and dispose of it after use.
 
-### 10.5 `encrypted` (experimental)
+### 10.5 Encrypted transport (experimental)
 
 ```text
-engram encrypted identity --home DIR --out FILE
-engram encrypted public --home DIR --out FILE
-engram encrypted backup --home DIR --out FILE [--checkpoint|--pending]
-engram encrypted restore --home DIR --in FILE [--checkpoint --expect-backup SHA256|--pending --expect-backup SHA256 --to PATH]
-engram encrypted keys --store PATH [--path DIRECTORY]
-engram encrypted push --home DIR [--store PATH --remote REMOTE --ref REF --new-empty]
-engram encrypted clone --home DIR --remote REMOTE --ref REF --pin PIN --to PATH [--root-key FILE] [--name NAME --email EMAIL]
-engram encrypted export --home DIR --remote REMOTE --ref REF --pin PIN --to PATH [--root-key FILE] [--path DIRECTORY] [--revision OID]
-engram encrypted pull --home DIR [--continue|--abort]
-engram encrypted sync --home DIR [--drain|--watch DURATION]
-engram encrypted status --home DIR [--queue]
-engram encrypted recover --home DIR
+engram key new --out FILE [--pub FILE] [--password-env NAME|--password-file FILE|--no-password] [--no-input]
+engram key public --private-key FILE [--out FILE]
+engram key password --private-key FILE [--password-env NAME|--password-file FILE|--no-password]
+engram key list [--path DIRECTORY]
+engram key import --home DIR --out FILE [--password-env NAME|--password-file FILE|--no-password]
+engram push --encrypted --new-empty --remote URL --ref REF --private-key FILE
+engram clone --encrypted URL PATH --ref REF --pin PIN [--root-key FILE] [--name NAME --email EMAIL] --private-key FILE
+engram export --encrypted URL PATH --ref REF --pin PIN [--root-key FILE] [--path DIRECTORY] [--revision OID] --private-key FILE
+engram pull [--continue|--abort] --private-key FILE
+engram push --private-key FILE
+engram sync [--drain|--watch DURATION] --private-key FILE
+engram status [--queue] --private-key FILE
+engram commit -m MESSAGE [--sync] --private-key FILE
+engram doctor --recover --private-key FILE
+engram backup --pending --out FILE --private-key FILE
+engram restore --pending --in FILE --expect-backup SHA256 --to PATH --private-key FILE
 ```
 
-All arguments are options. `keys` uses only public declarations in the
-selected store. It rejects `--home` and reads no standard input. Every
-other action requires `--home DIR` and an unlock key supplied as exactly
-32 raw bytes on standard input followed by EOF. Supply no encoding or
-trailing newline. Empty input produces a `trust` error (exit 2, empty
-result) before platform checks or any operation. Help and parsing consume
-no key material. The key has no command-line option.
+Every form that takes `--private-key FILE` also takes
+`--private-key-password-env NAME`, `--private-key-password-file FILE` and
+`--no-input`.
 
-The JSON command name is `encrypted.<action>`, for example `encrypted.clone`.
+**Private key file.** One identity is one file, created by `key new`. The
+plaintext form is one line, `engram-privkey-v1 <AGE-SECRET-KEY-PQ-1…>
+<64 hex digits of the Ed25519 seed>` and a final LF. The sealed form
+(`engram-privkey-v1-sealed`) encrypts that line with AES-256-GCM under a
+PBKDF2-SHA256 key derived from a password (600 000 iterations by
+default, recorded in the file). The file must be a regular file owned by
+the user, without group or other permissions, with one link, and outside
+every Git worktree or repository; otherwise every command refuses it with
+`trust`. `key new` and `key password` write it atomically with mode `0600`.
+`key new` without a terminal requires `--password-env`, `--password-file`
+or `--no-password`, so a plaintext key is never written by accident.
+
+**Password.** For a sealed key the password comes from
+`--private-key-password-env NAME` (the name of a variable, never its
+value), `--private-key-password-file FILE` (mode `0600`; `-` reads
+standard input), `ENGRAM_PRIVATE_KEY_PASSWORD_ENV`, or a prompt on the
+terminal without echo. With none of them and no terminal, or with
+`--no-input`, the command fails at once with `trust`. Variable names
+follow the rule of §2.2. Engram removes the variable from its
+environment once read, so no child process inherits it.
+
+**Key resolution.** `--private-key FILE`, then `ENGRAM_PRIVATE_KEY`, then
+the clone's setting from `engram config encryption set`, then the user
+default in `config.yaml`.
+
+**Mode selection.** The checkout decides. A checkout marked by a first
+encrypted publication or an encrypted clone uses the encrypted transport
+for `pull`, `push`, `sync`, `status`, `commit --sync` and
+`doctor --recover`; without a key these fail with `trust` (`status`
+still succeeds and reports `transport`). On a plaintext checkout `--encrypted`, `--private-key` or an option that exists
+only for encryption (`--pin`, `--root-key`, `--new-empty`, `--drain`,
+`--watch`, `--queue`, `--ref`, `--remote`) is a `usage` error there,
+except `push --encrypted --new-empty`, which enrols it. `REMOTE`, `BRANCH`
+and the plaintext-only options of `pull` and `sync` are `usage` errors on
+an encrypted clone, which reads its destination from its private state.
+`clone` and `export` use the encrypted transport with `--encrypted`.
+
+**Local state.** Each encrypted clone keeps a private directory under
+`$ENGRAM_STATE_DIR`, `$XDG_STATE_HOME/engram` or `~/.local/state/engram`,
+at `encrypted/<SHA-256 of the clone's physical path>/` (mode `0700`,
+outside Git). It holds the verified observation, any interrupted
+operation and a disposable cache, sealed under a key derived from the
+private key; it holds no key material. Losing it costs a new `clone`. A
+failed clone without a recovery record and every export remove theirs.
+Temporary files go to the per-operation workspace of §2.
+
+**Migration.** `key import` reads the 32-byte unlock key of a
+1.0.0-rc.13 home from standard input, writes the key file and seals the
+home's state again into the state directory of the clone it names. The
+home is only read.
+
 Results contain only the metadata in §3.3. They never include memory
-contents, paths or secrets.
+contents, paths other than the key files a `key` command wrote, or secrets.
 
 #### Public keys and inheritance
 
@@ -1738,10 +1783,10 @@ encrypted publication requires at least one key at the root.
 
 #### Accepted data queue
 
-`encrypted status --queue` adds a local `queue` object without contacting
-the destination. Each accepted commit after the last authenticated and
-locally verified base is a queue entry. The accepted branch and the
-sealed checkpoint survive process exits. The count excludes uncommitted
+`status --queue` on an encrypted clone adds a local `queue` object without
+contacting the destination. Each accepted commit after the last
+authenticated and locally verified base is a queue entry. The accepted
+branch and the sealed local state survive process exits. The count excludes uncommitted
 work. The queue makes no claim about the current remote tip.
 
 | Field | Meaning |
@@ -1751,11 +1796,11 @@ work. The queue makes no claim about the current remote tip.
 | `queue.reason` | Present on a block. One of `unbound`, `checkout`, `checkpoint`, `history`, `draft`, `keys`, `membership`, `pending`, `install` or `replay` |
 | `batches` | Number of successfully processed batches in a data worker. Another writer may already have satisfied a batch. |
 
-`encrypted sync --drain` checks the queue and, if ready, runs the normal
+`sync --drain` checks the queue and, if ready, runs the normal
 authenticated synchronization for the accepted suffix. It checks again
 after each successful batch until the queue is empty. Concurrent commands
-serialize on the same home. An empty queue needs no remote access. Use
-ordinary `encrypted sync` or `encrypted pull` to acquire remote changes
+serialize on the clone's private state. An empty queue needs no remote
+access. Use an ordinary `sync` or `pull` to acquire remote changes
 even when the local queue is empty.
 
 A worker can divide an oversized, verified data suffix at existing Git
@@ -1768,12 +1813,12 @@ subtree projection byte for byte. An unsafe cut or a commit that does
 not fit stops the worker with a capability error. Ordinary push and sync
 retain their single-publication behavior.
 
-`encrypted sync --watch DURATION` runs the same data worker in the foreground
+`sync --watch DURATION` runs the same data worker in the foreground
 and checks for more work during a window of 1 second to 5 minutes. An
 admitted batch can finish after the window, subject to the ten-minute
-command deadline. The worker releases the checkout and home between
-scans. It does not create a service, install a grant or persist its
-unlock input. An idle watch waits for a clean checkout if it finds staged
+command deadline. The worker releases the checkout and private state
+between scans. It does not create a service, install a grant or persist
+its key. An idle watch waits for a clean checkout if it finds staged
 or unstaged work.
 
 Worker results include the final queue and `batches`. The top-level state
@@ -1789,35 +1834,8 @@ automatically resumes a prior invocation's uncertain handoff.
 
 #### Offline recovery of accepted work
 
-Without either mode, backup and restore operate on the environment
-identity alone. This original format carries no independent history
-observation. Preserve the unlock input independently. Restoring an
-identity requires a new private home.
-
-With `--checkpoint`, backup seals the identity together with its original
-signer, exact destination, branch, object format, local transport identity
-where applicable, observed outer pin and signed record digest. The
-environment must already have an authenticated observation and no
-unresolved publication, installation or replay. Use a fresh private file
-outside the home and Git. Success returns `backed-up-checkpoint`, the
-fingerprint, the pin and `backup_sha256`. Keep the digest independently.
-This mode does not include accepted but unpublished commits or a checkout.
-
-For this mode, restore requires `--checkpoint --expect-backup SHA256`
-and an empty private home. Supply the original unlock input. A successful
-`restored-checkpoint` returns the fingerprint, pin and archive digest.
-Restoration installs a new local binding to the protected observation.
-A clone or export must satisfy both that observation and the independently
-supplied pin. A more recent valid descendant is allowed. A stale input
-pin cannot lower the restored requirement. A restore makes no network
-request, installs no checkout and grants no publishing authority.
-
-A checkpoint-restored home requires `--checkpoint` for subsequent identity
-backups. If its bound state is missing or belongs to another installation,
-operations requiring that state fail. Retain an interrupted restoration
-for inspection and start again in a new empty home. A coherent rollback
-of the backup and its reference digest cannot be detected from those
-two files alone.
+Back up an identity by copying its private key file. rc.14 has no
+identity or checkpoint archives; record recent pins independently.
 
 With `--pending`, backup seals the exact data commits after the verified
 base for that same identity. It requires a clean checkout, root membership,
@@ -1827,7 +1845,7 @@ archive may contain several contiguous encrypted Git bundles. The total
 encrypted payload must fit 64 MiB. The authenticated manifest binds the
 packet boundaries and complete payload. Single-packet backups retain
 their original encoding. Store the
-new file in a private directory outside the home and Git. Success returns
+new file in a private directory outside Git. Success returns
 `backed-up-pending`. Keep its `backup_sha256` independently.
 
 For pending work, restore requires all three options `--pending`,
@@ -1839,10 +1857,10 @@ the file digest, authenticated manifest, packet order, Git objects and
 each transition. A failed packet leaves no partial review checkout.
 It installs a separate, readable review checkout on branch `recovered`,
 with the original commits and no remote. The destination must be absent
-under a private parent outside Git and the home. Success returns
+under a private parent outside Git. Success returns
 `restored-for-review`. Both pending actions return the archive digest and
 a positive `pending_commits` count. The returned `pin` describes the active
-home. Neither command changes that pin, integrates data, contacts a remote
+clone. Neither command changes that pin, integrates data, contacts a remote
 or authorizes publication. Review against the latest memory before
 accepting any recovered changes.
 
@@ -1860,7 +1878,7 @@ a bounded window and, when needed, a key for the preceding encrypted
 window. Update all participants before the first rollover. A fresh clone
 requires the complete validated history and its independent pin.
 
-An ordinary `encrypted sync` may make up to five additional passes with
+An ordinary encrypted `sync` may make up to five additional passes with
 staggered delays. A stale parent detected before handoff requires a
 fresh authenticated observation. For ordinary data, if this invocation
 attempted the conditional update and closed its sender, it may also
@@ -1889,24 +1907,25 @@ send another update. An outstanding local suffix then requires another
 explicit drain.
 
 An unresolved handoff left by a previous invocation requires explicit
-`encrypted recover`. An unchanged parent cannot resolve a handoff.
+`doctor --recover`. An unchanged parent cannot resolve a handoff.
 A retained content conflict requires local resolution. Creation, key
-changes and explicit `encrypted push` have no automatic publication retry.
+changes and explicit `push` have no automatic publication retry.
 
-For the first `push`, supply `--store`, `--remote`, `--ref`, and `--new-empty`
-together. The last flag attests that the operator independently verified a
-new, empty, dedicated destination. For a subsequent `push`, omit all four.
+For the first `push`, supply `--encrypted`, `--new-empty`, `--remote` and
+`--ref` together on the selected store. `--new-empty` attests that the
+operator independently verified a new, empty, dedicated destination. For
+a subsequent `push`, omit all four.
 
 For `clone` and `export`, supply an independently confirmed outer repository
 commit ID as `--pin`. Use `--root-key FILE` for the independently supplied
-original signer's public file. Omission selects the previously pinned signer
-or, on first use, the local identity. For `clone`, supply `--name` and `--email` together or
+original signer's public file. Omission selects the local identity as the
+expected first signer. For `clone`, supply `--name` and `--email` together or
 omit both. For `export`, `--revision` selects a previously published outer
 commit. Both `--pin` and `--revision` take a full lowercase hexadecimal
 object ID (40 digits for SHA-1 or 64 for SHA-256). A revision never
 replaces the independent pin.
 
-For `keys` and `export`, `--path` selects a relative directory using `/`
+For `key list` and `export`, `--path` selects a relative directory using `/`
 separators or `.` for the store root. Use a normalized path without empty,
 `.` or `..` components.
 
@@ -1920,13 +1939,12 @@ operations require a new destination under a private parent.
 
 For GitHub, `--remote` accepts exactly `https://github.com/OWNER/REPO.git`
 with the [HTTPS grant](#22-https-credentials) or `git@github.com:OWNER/REPO.git`
-with an SSH agent. Different homes can use either form for the same
-signed history. The exact URL selected by each home remains bound to
-that home. Later `encrypted sync`, `pull`, `push` and recovery operations
-use that stored choice.
+with an SSH agent. Different clones can use either form for the same
+signed history. The exact URL selected by each clone remains bound to
+it. Later `sync`, `pull`, `push` and recovery operations use that stored
+choice.
 
-`init` and `commit` with declaration changes need `--key-home DIR` and
-the same 32-byte input as a private encrypted command. An independently
+`init` and `commit` with declaration changes need `--private-key FILE`. An independently
 provisioned root identity authorizes the initial declaration. Subsequent
 changes require a member of the accepted root. The authorization is for
 the exact captured paths and bytes. Preparation cannot add, replace,
@@ -1936,10 +1954,10 @@ The reference CLI requires at least one root pair after a key change.
 An ordinary pull cannot import a key-bearing history into a keyless store.
 
 A retained replay blocks publication. Inspect the draft and staged
-resolution before `encrypted pull --continue`, or explicitly discard
-the replay draft with `encrypted pull --abort`. Both forms use the local
-checkpoint without publishing or observing a new tip. If the queue then
-reports `checkpoint`, run an explicit `encrypted pull` to verify the
+resolution before `pull --continue`, or explicitly discard
+the replay draft with `pull --abort`. Both forms use the local
+state without publishing or observing a new tip. If the queue then
+reports `checkpoint`, run an explicit `pull` to verify the
 shared base before draining the remaining commits.
 
 ## 11. Advisory and runtime commands

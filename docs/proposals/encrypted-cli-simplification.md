@@ -7,7 +7,7 @@
 | Baseline | Engram 1.0.0-rc.13 (`feat/encrypted-product`, 27820a4) |
 | Target | Engram 1.0.0-rc.14 |
 | Wire profile | `engram-scoped/v1`, **unchanged** |
-| Related | [Scoped encryption guide](../scoped-encryption.md), [CLI §10.5](../cli/README.md#105-encrypted-experimental), [encrypted transport proposal](encrypted-transport.md) |
+| Related | [Scoped encryption guide](../scoped-encryption.md), [CLI §10.5](../cli/README.md#105-encrypted-transport-experimental), [encrypted transport proposal](encrypted-transport.md) |
 
 ## 0. Summary
 
