@@ -16,6 +16,7 @@ import (
 	"github.com/ontopix/engram/internal/encrypted/keyfile"
 	"github.com/ontopix/engram/internal/encrypted/plainblock"
 	"github.com/ontopix/engram/internal/managedwrite"
+	"github.com/ontopix/engram/internal/optemp"
 )
 
 // DefaultEncryptionKey resolves the configured private key of a clone, if
@@ -38,10 +39,6 @@ var EncryptedStateBase = func() (string, error) {
 	}
 	return filepath.Join(home, ".local", "state", "engram"), nil
 }
-
-// EncryptedScratch returns the per-operation workspace for quarantine
-// files, or "" to place them in the clone's state directory.
-var EncryptedScratch = func(context.Context) string { return "" }
 
 // encryptedResult is the protocol value of an operation that ran over the
 // encrypted transport.
@@ -220,9 +217,20 @@ func stateFor(root string) (string, *cli.Result) {
 // runWith runs one controller action with an opened key. Callers open the
 // key before they create any local state, so a missing or locked key leaves
 // nothing behind.
-func runWith(ctx context.Context, req controller.Request, m *keyfile.Material) cli.Result {
-	req.Scratch = EncryptedScratch(ctx)
+func runWith(ctx context.Context, inv *cli.Invocation, req controller.Request, m *keyfile.Material) cli.Result {
+	ws, err := optemp.Open(ctx, optemp.Options{Root: inv.Globals.TmpDir, Debug: inv.Globals.Debug})
+	if err != nil {
+		if optemp.KindOf(err) == optemp.KindCancelled {
+			return commandError(cli.ErrorCapability, "encrypted operation interrupted")
+		}
+		return commandError(cli.ErrorCapability, "cannot create the private temporary workspace ("+optemp.Stage+")")
+	}
+	ctx, stop := optemp.WithSignals(ctx, ws)
+	ws.Trace().Stage(req.Action)
+	req.Scratch = ws.Path()
 	r, err := controller.Run(ctx, req, m)
+	ws.Close(err)
+	stop()
 	if err != nil {
 		return controllerError(err)
 	}
@@ -360,7 +368,7 @@ func (r encryptedRouter) Run(ctx context.Context, inv *cli.Invocation) cli.Resul
 		return *fail
 	}
 	req.Home = home
-	return runWith(ctx, req, m)
+	return runWith(ctx, inv, req, m)
 }
 
 // status adds the encrypted transport state to the ordinary result when a
@@ -388,7 +396,7 @@ func (r encryptedRouter) status(ctx context.Context, inv *cli.Invocation, root s
 		if fail != nil {
 			return *fail
 		}
-		res := runWith(ctx, controller.Request{Action: "encrypted.status", Home: home, Queue: inv.Options.Has("queue")}, m)
+		res := runWith(ctx, inv, controller.Request{Action: "encrypted.status", Home: home, Queue: inv.Options.Has("queue")}, m)
 		if res.Outcome == cli.OutcomeError {
 			return res
 		}
@@ -444,7 +452,7 @@ func encryptedAcquire(ctx context.Context, app *cli.App, inv *cli.Invocation, ac
 	if action == "encrypted.clone" {
 		req.Registry = registry
 	}
-	result := runWith(ctx, req, m)
+	result := runWith(ctx, inv, req, m)
 	if action == "encrypted.export" || result.Outcome == cli.OutcomeError && !recoveryRequired(home) {
 		_ = controller.RemoveState(home)
 	}
@@ -476,7 +484,7 @@ func encryptedBackup(ctx context.Context, app *cli.App, inv *cli.Invocation) cli
 		return *fail
 	}
 	out, _ := inv.Options.One("out")
-	return runWith(ctx, controller.Request{Action: "encrypted.backup", Home: home, Out: out, Pending: true}, m)
+	return runWith(ctx, inv, controller.Request{Action: "encrypted.backup", Home: home, Out: out, Pending: true}, m)
 }
 
 func encryptedRestore(ctx context.Context, app *cli.App, inv *cli.Invocation) cli.Result {
@@ -498,7 +506,7 @@ func encryptedRestore(ctx context.Context, app *cli.App, inv *cli.Invocation) cl
 		return *fail
 	}
 	req := controller.Request{Action: "encrypted.restore", Home: home, In: arg("in"), To: to, ExpectBackup: arg("expect-backup"), Pending: true}
-	result := runWith(ctx, req, m)
+	result := runWith(ctx, inv, req, m)
 	if result.Outcome == cli.OutcomeError && !recoveryRequired(home) {
 		_ = controller.RemoveState(home)
 	}
@@ -577,13 +585,12 @@ func registerKeyApproval(app *cli.App) {
 			if !ok || !commit.Created || result.Outcome != cli.OutcomeOK {
 				return result
 			}
-			r, err := controller.Run(ctx, controller.Request{Action: "encrypted.sync", Home: home, Registry: routerRegistry, Scratch: EncryptedScratch(ctx)}, m)
+			synced := runWith(ctx, inv, controller.Request{Action: "encrypted.sync", Home: home, Registry: routerRegistry}, m)
 			sync := &commitSyncResult{Trigger: "flag", Outcome: cli.OutcomeOK}
-			if err != nil {
-				failed := controllerError(err)
-				sync.Outcome, sync.Error = cli.OutcomeError, failed.Error
+			if synced.Outcome == cli.OutcomeError {
+				sync.Outcome, sync.Error = cli.OutcomeError, synced.Error
 				result.Outcome = cli.OutcomeIssues
-			} else if r.State != "published" && r.State != "up-to-date" {
+			} else if st := synced.Value.(encryptedResult).Encryption.State; st != "published" && st != "up-to-date" {
 				sync.Outcome = cli.OutcomeIssues
 			}
 			commit.Sync = sync

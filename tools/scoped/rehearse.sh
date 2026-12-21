@@ -344,4 +344,14 @@ for marker in [*sys.argv[1:], "Synthetic parent marker", "Synthetic post-removal
     if marker.encode() in data:
         sys.exit('plaintext in external Git objects')
 PY
+printf '%s\n' 'Checking temporary workspaces and debug mode'
+[[ -z $(find "$lab/tmp" -name 'op-*' -o -name 'new-*' -o -name 'debug-*') ]] || fail "temporary workspace left behind"
+rc=0
+cli --debug --format json -s "$lab/late" pull --private-key "$lab/keys/d.key" </dev/null >report.json 2>debug.err || rc=$?
+check_report pull "$rc" denied
+kept=$(find "$lab/tmp" -name 'debug-*' -type d)
+[[ -n $kept && -f $kept/trace.log ]] || fail "debug mode kept no trace"
+if grep -rqs -e 'AGE-SECRET-KEY' -e 'engram-privkey' -e "$password" "$kept"; then fail "key material in the debug workspace"; fi
+cli --quiet doctor --clean-debug </dev/null
+[[ -z $(find "$lab/tmp" -name 'debug-*') ]] || fail "doctor --clean-debug left a debug workspace"
 printf '%s\n' 'PASS: key files, scoped export, two writers, history, admission, removal and private Git inventory'
