@@ -18,9 +18,11 @@ Do not repurpose an existing memory remote.
    verified provider digests and CLI revision. Run the local rehearsal
    on each host. Abort on any error or unexplained skipped check.
 3. Give writer A on host one, writer B on host two and a separate,
-   isolated subtree environment C distinct homes and unlock inputs.
-   C must have no access to A's or B's home, checkout, temporary directory
-   or credentials. Verify the three fingerprints out of band.
+   isolated subtree environment C distinct private key files
+   (`engram key new`), each outside any repository and, where it is
+   sealed, with its own password. C must have no access to A's or B's key
+   file, user state directory, checkout, temporary directory or
+   credentials. Verify the three fingerprints out of band.
 4. Initialize a private test store for A. Use unique synthetic markers
    in root, sibling, notes, a nested directory, an attachment and an
    earlier commit. Include a deleted file in history. Make A and B root
@@ -42,7 +44,7 @@ Stop on disagreement. Never copy secrets, content or private paths to CI.
 | Connectivity failure | Interrupt a synthetic attempt before or after dispatch. A retained pending state blocks further sends. Recovery requires exact evidence. An unchanged parent alone is inconclusive. |
 | Independent comparison | Both hosts confirm the same signed heads. A rollback of a known checkpoint is rejected. Conflicting views require stopping both writers. |
 | Confidentiality inspection | Inspect decompressed external objects and diagnostics for every synthetic marker, path, inner ID, message and private key. Record visible timing, box sizes and public signing metadata. |
-| Checkpoint recovery | After a confirmed write, run `encrypted backup --checkpoint` and retain the digest independently. Advance the other writer, restore into an empty home with `--checkpoint --expect-backup` and clone again. Verify both observations and the complete checkout before enabling the replacement. |
+| Writer recovery | After a confirmed write, retain a copy of the writer's private key file and the latest pin independently. Advance the other writer, then remove the writer's checkout and user state directory and clone again with the copied key file and the retained pin. Verify both observations and the complete checkout before enabling the replacement. |
 | Cost and recovery | Measure elapsed time, memory, process and disk peaks, packet growth, backup restoration and clean acquisition. Report host-specific limits and failures. |
 
 After each round, retain the two pins outside the test channel. A pin
@@ -55,5 +57,5 @@ environments and pause publication. An earlier common ancestor cannot
 resolve which of two later views is current.
 
 The pilot ends with a review of the evidence. Keep any unsettled
-obligation and both independent checkpoints. Retiring the test channel,
+obligation and both independently retained pins. Retiring the test channel,
 issuing release tags and migrating real stores require separate decisions.

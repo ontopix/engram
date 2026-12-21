@@ -44,8 +44,8 @@ def exercise(tr, note):
         if not keys:
             (a / (label + ".md")).write_text(note(label))
         tr.cli(i, "add", "-s", a, "add", "--all")
-        flags = ["--key-home", tr.homes[i]] if keys else []
-        tr.cli(i, "accept", "-s", a, "commit", "--no-sync", "-m", label, *flags, private=keys)
+        flags = ["--private-key", tr.keys[i]] if keys else []
+        tr.cli(i, "accept", "-s", a, "commit", "--no-sync", "-m", label, *flags)
 
     def queue(i, state, commits, reason=None):
         value = tr.enc(i, "status", "--queue")["queue"]
@@ -104,7 +104,7 @@ def exercise(tr, note):
     assert count() == 3
     print("Divergent queue replay passed", flush=True)
 
-    # A worker must release the home and checkout between scans.
+    # A worker must release the clone's state and checkout between scans.
     with ThreadPoolExecutor(max_workers=1) as pool:
         job = pool.submit(tr.enc, 0, "sync", "--watch", "15s")
         time.sleep(0.5)
@@ -159,7 +159,7 @@ def exercise(tr, note):
     print("Explicit winner integration and key history checks passed", flush=True)
 
     fresh = tr.stores[2]
-    tr.enc(2, "clone", *tr.access, "--to", fresh)
+    tr.enc(2, "clone", fresh, *tr.access)
     tr.cli(2, "check", "-s", fresh, "check", "--history")
     git(fresh, "fsck", "--strict")
     for marker in ["offline-0", "offline-1", "offline-2", "from-peer", "watched", "ordinary", "still-queued"]:

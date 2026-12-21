@@ -7,7 +7,8 @@ The standard `--new-empty` flow remains exclusive to fresh destinations.
 ## Local smoke test
 
 Use Bash 3.2 or newer on macOS or Linux, Git, Python 3.6+ (standard library)
-and a trusted Engram executable with `encrypted clone/export --root-key`.
+and a trusted Engram executable with `clone/export --encrypted --root-key`
+and private key files (`engram key`, 1.0.0-rc.14 or later).
 Set the provider paths and the independently verified helper digest.
 
 ```bash
@@ -19,13 +20,14 @@ ENGRAM_REHEARSE_SHA256=1 tools/scoped/rehearse.sh /absolute/path/to/engram
 ```
 
 The script creates a private temporary directory, disposable Git author,
-four synthetic identities and a local directory remote. It passes A's
+four synthetic private key files (one sealed with a password) and a
+local directory remote. It passes A's
 original public key and first publication pin directly to the other environments. It
 uses no network or user store and removes its workspace on exit.
 
 `PASS` requires inherited fingerprints, three explicit trust denials for C
 (full clone, root and sibling exports), a verified `notes/` export without
-the prefix, and A pulling B's new commit. It also checks identity backup,
+the prefix, and A pulling B's new commit. It also checks a copied key file,
 an unauthorized local change, late admission, historical exports across
 scope changes, revocation and the decompressed outer Git inventory.
 This exercises one host only.
@@ -63,11 +65,13 @@ later at a trusted location. The Ed25519 adapter lives in
 For a disposable rehearsal, use the same provider variables as in the
 smoke test. The script provisions a temporary local service. It presents
 two different signed children of the same original publication to two
-writers and compares their observations. It exercises loss of the first
-home and restoration with a protected checkpoint. The replacement must
-refuse both clone and export on the other branch even when given the
-common ancestor. The control deliberately uses a standalone identity
-and the same ancestor in a separate test environment.
+writers and compares their observations. An existing writer must
+reject the rollback and the other branch while keeping its waiting
+change. The control deliberately uses a copied key file in a separate,
+empty user environment: a fresh clone refuses the other branch at the
+writer's latest pin, while the common ancestor alone admits it.
+(Checkpoint backups, which this rehearsal used to restore a protected
+observation, were removed in 1.0.0-rc.14.)
 
 ```sh
 python3 -I -B tools/scoped/fork_rehearsal.py /absolute/path/to/engram
@@ -94,7 +98,7 @@ python3 -I -B tools/scoped/checkpoint.py "$private_bare" \
 
 On success the private JSON reports the head, digest, publication and
 object counts, and the publication number of each supplied pin in argument
-order. Keep this output separately from Git and the identity backup.
+order. Keep this output separately from Git and the private key files.
 Supply `--pin "$head:$digest"` on later comparisons. The digest covers
 the exact head record and its signature. An earlier client can legitimately
 be behind if the later history includes its point. A missing point or a
@@ -197,8 +201,8 @@ With the trusted provider paths and hashes above, run these offline
 checks from the source root. The first is opt-in and builds a temporary
 signed fixture in bulk. It changes a random 100 KiB attachment per
 publication. A real controller performs a fresh clone, publishes the next
-change, synchronizes again, restores the backed-up identity in an empty
-home and verifies an independent cold clone. Fixture construction time
+change, synchronizes again, reuses the same key in an empty state
+directory and verifies an independent cold clone. Fixture construction time
 does not measure throughput. The second keeps one writer offline across
 a rollover, checks a nested export, then exercises admission and removal.
 
@@ -212,8 +216,8 @@ ENGRAM_REHEARSE_WINDOWS=1 ENGRAM_REHEARSE_SHA256=1 bash tools/scoped/rehearse.sh
 ## Short multiwriter load test
 
 Use Python 3.9+, the provider variables above and a trusted CLI binary. Each
-agent is one synthetic writer with its own key, home and Git checkout on the
-same host. All writers use the real CLI. There are no model calls.
+agent is one synthetic writer with its own private key file, user state
+directory and Git checkout on the same host. All writers use the real CLI. There are no model calls.
 
 Run a two-minute local baseline and repeat with a different build.
 
@@ -237,13 +241,13 @@ python3 -I -B tools/scoped/load.py "$OLD" --github OWNER/NEW-REPO --agents 10 --
   `--rate 50` for five changes per minute per agent with ten agents.
   Use `--burst 1` for evenly spaced arrivals or `--burst 10` for ten at once.
 - Each change creates one `note@v1` record, runs `add`, `commit --no-sync` and
-  `encrypted sync`. The synthetic root uses `catalog: none` to keep writes
-  independent. Add `--shared` to also append to one shared note, provoking
+  `sync --private-key FILE` on the encrypted checkout. The synthetic
+  root uses `catalog: none` to keep writes independent. Add `--shared` to also append to one shared note, provoking
   content conflicts. For a quick two-writer test, add
   `--agents 2 --rate 60 --duration 2s --burst 2 --shared`.
 - With `--queue`, each writer stores requests in the simulator until it is
   free. It accepts all requests due at the start of its next turn as
-  individual commits and calls `encrypted sync --drain` once for that
+  individual commits and calls `sync --drain` once for that
   batch. The CLI's queue begins at local acceptance. The simulator's
   in-memory arrival schedule is separate. A failed worker stops and
   leaves subsequent requests blocked. `since_arrival_seconds` includes
@@ -275,20 +279,16 @@ python3 -I -B tools/scoped/load.py "$NEW" --agents 2 --rate 10 --duration 2m --b
 ```
 
 Exercise recovery of accepted work after deleting a disposable writer's
-checkout and private home. The rehearsal disconnects the local transport
-during backup and review, checks the exact history of a deleted attachment,
+checkout, encrypted state directory and private key file. The rehearsal
+disconnects the local transport during backup and review, checks the exact history of a deleted attachment,
 rejects altered archives and key changes, then explicitly accepts two
 selected notes and verifies one copy of each from a fresh clone.
+The identity backup is a copy of the key file. (The former `--checkpoint`
+variant exercised checkpoint backups, removed in 1.0.0-rc.14.)
 
 ```sh
 python3 -I -B tools/scoped/pending_rehearsal.py "$NEW"
-python3 -I -B tools/scoped/pending_rehearsal.py "$NEW" --checkpoint
 ```
-
-The checkpoint variant restores a protected observation before acquiring
-a newer signed tip. It also checks a replacement journal, a missing
-journal, a stale backup, the wrong unlock input, a different destination
-and renewal of an already restored identity.
 
 Each load test prints the report directory. Use a new directory with `--out` or
 let the script choose a temporary one. The `events.jsonl` file records each
