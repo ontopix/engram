@@ -1,5 +1,113 @@
 # Changelog
 
+## 1.0.0-rc.14 — 2026-12-21
+
+- **Breaking (experimental encrypted CLI):** the `engram encrypted …` group
+  and its `--home DIR` plus 32-byte unlock key on standard input are
+  removed. An identity is now a private key file, plaintext or sealed with
+  a password (PBKDF2-SHA256, AES-256-GCM). `engram key new|public|password|list|import`
+  manage it. `pull`, `push`, `sync`, `clone`, `status`, `commit` and
+  `doctor --recover` take `--private-key FILE` and run over the encrypted
+  transport when the checkout is encrypted; a marked checkout never falls
+  back to plaintext and without a key fails with `trust`. `export`,
+  `backup --pending` and `restore --pending` are top-level commands.
+  Encrypted results are `{"transport": "encrypted", "encryption": {…}}`.
+- The password of a sealed key comes from `--private-key-password-env NAME`,
+  `--private-key-password-file FILE` or a terminal prompt. Without a source
+  and a terminal the command fails at once. `--no-input` never prompts.
+- Each encrypted clone keeps its private state in the user state directory
+  (`$ENGRAM_STATE_DIR`, `$XDG_STATE_HOME/engram` or `~/.local/state/engram`),
+  sealed under a key derived from the private key. Identity and checkpoint
+  backups are removed: back up the key file. `engram key import --home DIR`
+  migrates an rc.13 home and its bound clone.
+- `restore --pending` runs on the active clone (`-s STORE`) and checks the
+  archive against that clone's verified base; `--to` names the new review
+  directory.
+- `engram config encryption set|show|unset` records a clone's default key.
+  A key is chosen from `--private-key`, then `ENGRAM_PRIVATE_KEY`, then the
+  clone's setting, then `encryption.private-key` in `config.yaml`.
+- **Local configuration:** Engram keeps user configuration in
+  `$XDG_CONFIG_HOME/engram` or `~/.config/engram` (`ENGRAM_CONFIG_DIR`):
+  `config.yaml` for preferences and `trust.json` for hook trust, sync grants
+  and default keys, keyed by a checkout identifier so a `cp -r` copy is not
+  trusted. rc.13 hook trust and grant registries migrate automatically
+  (`engram config migrate [--dry-run]`); copied or unsafe entries are
+  dropped and reported by `doctor`. New `engram config prune`,
+  `config revoke` and `config show --user`. Default clones go to
+  `$XDG_DATA_HOME/engram/stores`.
+- **Temporary workspaces:** each operation uses one private directory under
+  `$TMPDIR/engram-<uid>/` (`--tmp-dir`, `ENGRAM_TMPDIR`) and removes it when
+  it ends, also on interruption. `--debug` (`ENGRAM_DEBUG=1`) keeps it with
+  a trace; `engram doctor --clean-debug` removes kept workspaces.
+- `tools/scoped/stage-github-root` takes `--private-key FILE --state DIR`.
+- The wire profile `engram-scoped/v1` is unchanged: rc.13 and rc.14 peers
+  share the same outer repositories.
+
+## Unreleased — 2026-12-15
+
+- Encrypted identity backups can preserve a signed observation using
+  `--checkpoint`. A restored environment requires the original binding
+  and refuses histories that omit the archived point. Standalone
+  identity and pending work backups keep their existing formats.
+- Encrypted queue workers divide large data-only backlogs at verified
+  Git commits. Partial publications preserve previously shared subtree
+  snapshots. Pending backups can contain several encrypted ranges
+  within the existing combined ciphertext limit.
+- Scoped encryption can verify and install histories spanning more than
+  65,536 objects and 128 MiB across multiple bundles. Each bundle and
+  snapshot retains its own limits. Large operations use a private disk
+  workspace. Repeated checks within one command can reuse verified Git
+  bytes after comparing the compressed database.
+- New scoped clones and pending-work review copies install locally
+  generated packs after verifying the Git closure. Large histories can
+  be restored without allocating one physical file per object.
+- The experimental CLI can back up a verified queue of accepted data
+  commits offline and recover its exact Git history for separate review.
+  `encrypted backup --pending` returns the archive digest required by
+  `encrypted restore --pending`. Existing identity backups are unchanged.
+
+- Release archives include the scoped encryption prerequisites, point
+  validator source and standalone rehearsal tools. The host supplies
+  the independently verified native executables.
+- The experimental encrypted CLI adds a local queue inspection with
+  `encrypted status --queue`, one-shot `encrypted sync --drain` and a
+  bounded foreground `encrypted sync --watch DURATION`. Data workers
+  batch accepted commits and stop for declaration changes or recovery.
+  Queued writers can reconcile a closed update even on the last attempt.
+  They integrate a verified competing child or a successor of their own
+  publication without repeating an uncertain send.
+- Scoped GitHub updates share an invocation-private SSH connection,
+  compare the actual advertised parent before handoff and reconcile
+  eligible concurrent updates. Scoped checkouts can reuse verified Git
+  packs restored from local backups. Larger transport histories can be
+  read in pages.
+
+- Scoped encryption now reuses a sealed verification checkpoint, checks
+  history with bounded snapshot memory and sends incremental directory
+  changes. Earlier full snapshots remain readable. Upgrade all readers
+  before using the incremental format.
+
+- The experimental `1.0.0-rc.13` CLI adds [scoped encryption](docs/scoped-encryption.md)
+  for synthetic trials. It supports environment identities, backups,
+  signed publications, full clones, subtree exports and explicit sync.
+  macOS ARM64 is the initial target. Linux support is under validation.
+- Changes to public declarations require an explicit unlocked identity
+  for local acceptance. Ordinary pushes refuse keyed histories, including
+  histories whose current tree has no remaining key.
+
+- Core v1 and the Git annex v1 now treat `.engram/pubkeys/` at every
+  content directory as managed configuration. Public age and Ed25519
+  pairs carry no roles. Each directory inherits its ancestors' pairs
+  by union, with a limit of 256 distinct fingerprints per effective set.
+  E111 covers invalid declarations, layout, component reuse and overflow.
+  Traversed symbolic links still produce E103.
+- Stores without declarations retain plaintext publication. With declarations
+  anywhere in the tree, publishers must refuse plaintext by default. The
+  first encrypted publication requires an independently pinned root signer.
+  Changes to declarations require a signer from the previously accepted
+  root set. Existing tool-specific files under `.engram/pubkeys/` now
+  fall under the closed declaration grammar.
+
 ## 1.0.0-rc.12 — 2026-12-14
 
 - Added `shared` with offline verification, explicit refresh and snapshot

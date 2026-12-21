@@ -199,6 +199,15 @@ func (c *Credential) Origin() string {
 	return c.origin
 }
 
+// BasicAuthorization is for direct Smart HTTP requests to the resolved
+// origin only. Never log the returned header or put it in a process argument.
+func (c *Credential) BasicAuthorization(origin string) (string, bool) {
+	if c == nil || c.origin != origin || len(c.secrets) != 2 || strings.Contains(c.username, ":") {
+		return "", false
+	}
+	return "Basic " + c.secrets[1], true
+}
+
 // Redact replaces every occurrence of the token, and of its basic
 // authorization encoding, in Git output.
 func (c *Credential) Redact(value []byte) []byte {

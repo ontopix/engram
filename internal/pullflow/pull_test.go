@@ -26,6 +26,33 @@ import (
 	"github.com/ontopix/engram/internal/testpath"
 )
 
+func TestOrdinaryPullRejectsUnsignedAdmissionEvenAfterRemoval(t *testing.T) {
+	f := newPullFixture(t)
+	before := testTip(t, f.local)
+	key, err := os.ReadFile(filepath.Join("..", "snapshot", "testdata", "alice.pub"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const name = "topics/.engram/pubkeys/remote.pub"
+	path := filepath.Join(f.remoteWork, name)
+	if os.MkdirAll(filepath.Dir(path), 0700) != nil || os.WriteFile(path, key, 0600) != nil {
+		t.Fatal("fixture")
+	}
+	gitTest(t, f.remoteWork, "add", name)
+	for _, step := range []string{"introduce", "remove"} {
+		if step == "remove" {
+			gitTest(t, f.remoteWork, "rm", name)
+		}
+		gitTest(t, f.remoteWork, "commit", "--no-verify", "-m", step)
+		gitTest(t, f.remoteWork, "push", "origin", "main")
+		res, err := New(noopWriter{}).Pull(t.Context(), openStore(t, f.local), "origin", "main")
+		var failure *Error
+		if !errors.As(err, &failure) || failure.Kind != ErrorTrust || res != nil || before != testTip(t, f.local) {
+			t.Fatalf("unsigned %s: %v", step, err)
+		}
+	}
+}
+
 func TestPullFastForwardsOnlyAfterCompleteIncomingAudit(t *testing.T) {
 	fixture := newPullFixture(t)
 	appendTestFile(t, filepath.Join(fixture.remoteWork, "topics", "why-files.md"), "\nRemote accepted sentence.\n")
@@ -1323,7 +1350,7 @@ func (f pullFixture) puller(t *testing.T) *Puller {
 	if _, err := guard.Install(t.Context(), repository); err != nil {
 		t.Fatal(err)
 	}
-	registry, err := hooks.NewRegistry(filepath.Join(f.root, "config", "hook-trust-v1.json"))
+	registry, err := hooks.NewRegistry(filepath.Join(f.root, "config", "trust.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

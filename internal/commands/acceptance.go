@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path"
-	"path/filepath"
 	"sort"
 
 	"github.com/ontopix/engram/internal/changeset"
@@ -20,6 +19,7 @@ import (
 	"github.com/ontopix/engram/internal/managedwrite"
 	"github.com/ontopix/engram/internal/replay"
 	"github.com/ontopix/engram/internal/snapshot"
+	"github.com/ontopix/engram/internal/userconfig"
 )
 
 // acceptanceWriter is deliberately the complete one-shot mutation surface.
@@ -32,12 +32,12 @@ type acceptanceWriter interface {
 // RegisterAcceptance installs commit and revert with the controller-owned
 // hook-trust registry used by the hooks commands.
 func RegisterAcceptance(app *cli.App) {
-	root, err := os.UserConfigDir()
+	trustPath, err := userconfig.TrustPath()
 	if err != nil {
 		registerAcceptanceFailure(app, err)
 		return
 	}
-	RegisterAcceptanceAt(app, filepath.Join(root, "engram", "hook-trust-v1.json"))
+	RegisterAcceptanceAt(app, trustPath)
 }
 
 // RegisterAcceptanceAt is the deterministic embedding and test variant.

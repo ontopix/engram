@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/ontopix/engram/internal/gitenv"
 	"github.com/ontopix/engram/internal/gitpath"
 )
 
@@ -149,15 +150,7 @@ func gitOutput(ctx context.Context, root string, arguments ...string) ([]byte, i
 }
 
 func isolatedEnvironment(environment []string) []string {
-	result := make([]string, 0, len(environment)+8)
-	for _, item := range environment {
-		name, _, _ := strings.Cut(item, "=")
-		upper := strings.ToUpper(name)
-		if strings.HasPrefix(upper, "GIT_") || strings.HasPrefix(upper, "ENGRAM_") {
-			continue
-		}
-		result = append(result, item)
-	}
+	result := gitenv.Local(environment)
 	return append(result,
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_COUNT=0",
 		"GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "GIT_PAGER=cat",

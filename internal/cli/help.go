@@ -13,7 +13,13 @@ func WriteHelp(writer io.Writer, model *Model, invocation *Invocation) error {
 	}
 	if invocation != nil && invocation.Group != "" {
 		prefix := strings.Fields(invocation.Group)
-		if _, err := fmt.Fprintf(writer, "Usage:\n  engram %s COMMAND [ARGS]\n\nCommands:\n", invocation.Group); err != nil {
+		arguments := "[ARGS]"
+		if invocation.Group == "key" {
+			arguments = "[OPTIONS]\n\nA private key file holds one member identity, in plaintext or sealed with a password.\n" +
+				"pull, push, sync, clone, export, status and commit take it with --private-key FILE.\n" +
+				"For clone and export, confirm the outer commit ID independently before using --pin."
+		}
+		if _, err := fmt.Fprintf(writer, "Usage:\n  engram %s COMMAND %s\n\nCommands:\n", invocation.Group, arguments); err != nil {
 			return err
 		}
 		var entries []helpEntry
@@ -61,7 +67,7 @@ func WriteHelp(writer io.Writer, model *Model, invocation *Invocation) error {
 			return err
 		}
 	}
-	_, err := fmt.Fprintln(writer, "\nGlobal options:\n  -s, --store PATH       Select a store root\n      --format FORMAT    Set output format: text or json\n      --no-color         Disable ANSI styling\n  -q, --quiet            Suppress ordinary successful text\n  -h, --help             Show help\n  -V, --version          Show CLI version\n\nRun 'engram COMMAND --help' for more information on a command.")
+	_, err := fmt.Fprintln(writer, "\nGlobal options:\n  -s, --store PATH       Select a store root\n      --format FORMAT    Set output format: text or json\n      --no-color         Disable ANSI styling\n  -q, --quiet            Suppress ordinary successful text\n      --debug            Keep temporary files for diagnosis\n      --tmp-dir DIR      Select the temporary root\n  -h, --help             Show help\n  -V, --version          Show CLI version\n\nRun 'engram COMMAND --help' for more information on a command.")
 	return err
 }
 
@@ -83,6 +89,9 @@ func nestedGroupSummary(group, name string) string {
 	}
 	if group == "config" && name == "sync" {
 		return "Manage this clone's synchronization grant"
+	}
+	if group == "config" && name == "encryption" {
+		return "Manage this clone's default private key"
 	}
 	return "Manage " + name
 }

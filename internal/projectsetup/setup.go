@@ -65,8 +65,11 @@ type Options struct {
 	AcquireClone    func(context.Context, string, acquire.Options) (acquire.Result, error)
 	AcquireReuse    func(context.Context, string, string, acquire.Options) (acquire.Result, error)
 	HarnessSetup    func(string, string, string, bool) (harness.Result, error)
-	PlanManaged     func(string, string, string, []string) (attachment.ManagedResult, error)
-	ApplyManaged    func(string, string, string, []string) (attachment.ManagedResult, error)
+	// DefaultHarness returns the user's preferred harness (config.yaml), used
+	// only when neither Harness nor the project's configuration names one.
+	DefaultHarness func() (string, error)
+	PlanManaged    func(string, string, string, []string) (attachment.ManagedResult, error)
+	ApplyManaged   func(string, string, string, []string) (attachment.ManagedResult, error)
 }
 
 type FileChange struct {
@@ -140,8 +143,15 @@ func Run(ctx context.Context, options Options) (Result, error) {
 	if harnessName == "" && config != nil {
 		harnessName = config.Harness
 	}
+	if harnessName == "" && options.DefaultHarness != nil {
+		preferred, err := options.DefaultHarness()
+		if err != nil {
+			return Result{}, fmt.Errorf("%w: %w", ErrUsage, err)
+		}
+		harnessName = preferred
+	}
 	if harnessName == "" {
-		return Result{}, fmt.Errorf("%w: harness must be set in %s or with --harness", ErrUsage, ConfigFileName)
+		return Result{}, fmt.Errorf("%w: harness must be set in %s, in the user's config.yaml or with --harness", ErrUsage, ConfigFileName)
 	}
 	if _, err := harness.Resolve(harnessName); err != nil {
 		return Result{}, err
@@ -179,9 +189,14 @@ func Run(ctx context.Context, options Options) (Result, error) {
 	if err != nil {
 		return result, err
 	}
+	// Preflight every pair from the same manifest used below. Never reload
+	// project configuration between this check and acquisition.
 	destinations := make([]string, len(config.Attachments))
 	for index, configured := range config.Attachments {
 		destinations[index] = filepath.Join(memoryDir, configured.Name)
+		if err := transport.CheckPlaintext(ctx, configured.URL, destinations[index]); err != nil {
+			return result, err
+		}
 	}
 	memoryPlan, err := options.PlanManaged(project, memoryFile, memoryDir, destinations)
 	if err != nil {
@@ -226,6 +241,10 @@ func Run(ctx context.Context, options Options) (Result, error) {
 		result.Changed = result.Changed || created
 	}
 	for index, configured := range config.Attachments {
+		// Local markers can change during earlier acquisitions.
+		if err := transport.CheckPlaintext(ctx, configured.URL, destinations[index]); err != nil {
+			return result, err
+		}
 		acquired, acquireErr := acquireOne(ctx, configured, destinations[index], validationScope, options.AcquireClone, options.AcquireReuse)
 		if acquireErr != nil {
 			return result, acquireErr

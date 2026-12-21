@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strings"
 
 	"github.com/ontopix/engram/internal/changeset"
 	"github.com/ontopix/engram/internal/checker"
@@ -127,6 +128,16 @@ func (p *Puller) Pull(ctx context.Context, store *managedread.Store, remote, bra
 	}
 	if err := requireCompleteIncoming(incoming); err != nil {
 		return nil, typed(ErrorRepository, "audit incoming lineage", err)
+	}
+	// A regular remote cannot authorize a transition to a public key
+	// tree. Check every incoming snapshot, including additions later
+	// removed. The scoped receiver uses its own authenticated local path.
+	for _, entry := range incoming.Raw.Commits {
+		for p := range entry.Snapshot.Boundaries {
+			if p == ".engram/pubkeys" || strings.HasSuffix(p, "/.engram/pubkeys") {
+				return nil, typed(ErrorTrust, "check public key authority", errors.New("ordinary pull cannot authorize a keyed history"))
+			}
+		}
 	}
 	if err := verifyRepository(ctx, repository, local.Tip); err != nil {
 		return nil, err

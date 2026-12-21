@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"fmt"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -64,7 +65,12 @@ const (
 	// ordinary file of the logical tree, so its exact bytes are carried for
 	// changesets and managed states, but nothing decodes or validates them.
 	RoleRetiredRoutine
+	// RolePubkey is a direct public key declaration in .engram/pubkeys.
+	// Keep every path and its exact bytes, even for identical declarations.
+	RolePubkey
 )
+
+var pubkeyFilename = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}\.pub$`)
 
 // RoutineDeclarationName is the exact filename of a routine's declaration.
 const RoutineDeclarationName = "ROUTINE.md"
@@ -260,15 +266,11 @@ func (w *walker) configDir(directory string, root bool) error {
 				return err
 			}
 		case "schemas":
-			if entry.Kind == KindSymlink {
-				w.issue("E103", child)
-				continue
+			if err := w.flatConfigDir(child, entry.Kind, RoleSchema, "E303", validSchemaFilename); err != nil {
+				return err
 			}
-			if entry.Kind != KindDirectory {
-				w.issue("E303", child)
-				continue
-			}
-			if err := w.schemaDir(child); err != nil {
+		case "pubkeys":
+			if err := w.flatConfigDir(child, entry.Kind, RolePubkey, "E111", pubkeyFilename.MatchString); err != nil {
 				return err
 			}
 		case "hooks":
@@ -312,28 +314,38 @@ func (w *walker) configDir(directory string, root bool) error {
 	return nil
 }
 
-func (w *walker) schemaDir(directory string) error {
+// flatConfigDir admits only direct regular files. Apply the closed name
+// grammar before kind checks, so even an unrepresentable name is reported
+// at the containing directory without opening the entry or its descendants.
+func (w *walker) flatConfigDir(directory string, kind Kind, role FileRole, code string, validName func(string) bool) error {
+	if kind == KindSymlink {
+		w.issue("E103", directory)
+		return nil
+	}
+	if kind != KindDirectory {
+		w.issue(code, directory)
+		return nil
+	}
 	entries, err := w.entries(directory)
 	if err != nil {
-		return fmt.Errorf("read schema directory %q: %w", directory, err)
+		return fmt.Errorf("read configuration directory %q: %w", directory, err)
 	}
 	for _, entry := range entries {
-		w.tree.Boundaries[join(directory, entry.Name)] = entry.Kind
-		if !validSchemaFilename(entry.Name) {
-			w.issue("E303", directory)
-			continue
-		}
 		child := join(directory, entry.Name)
-		if entry.Kind == KindSymlink {
+		w.tree.Boundaries[child] = entry.Kind
+		switch {
+		case role == RolePubkey && entry.Name == ".git":
+			w.issue("E110", child)
+		case !validName(entry.Name):
+			w.issue(code, directory)
+		case entry.Kind == KindSymlink:
 			w.issue("E103", child)
-			continue
-		}
-		if entry.Kind != KindRegular {
-			w.issue("E303", directory)
-			continue
-		}
-		if err := w.file(child, RoleSchema); err != nil {
-			return err
+		case entry.Kind != KindRegular:
+			w.issue(code, directory)
+		default:
+			if err := w.file(child, role); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -351,42 +363,7 @@ func (w *walker) hooksDir(directory string) error {
 			w.issue("E308", directory)
 			continue
 		}
-		if entry.Kind == KindSymlink {
-			w.issue("E103", child)
-			continue
-		}
-		if entry.Kind != KindDirectory {
-			w.issue("E308", child)
-			continue
-		}
-		if err := w.hookProgramDir(child); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (w *walker) hookProgramDir(directory string) error {
-	entries, err := w.entries(directory)
-	if err != nil {
-		return fmt.Errorf("read hook program directory %q: %w", directory, err)
-	}
-	for _, entry := range entries {
-		w.tree.Boundaries[join(directory, entry.Name)] = entry.Kind
-		if !validHookFilename(entry.Name) {
-			w.issue("E308", directory)
-			continue
-		}
-		child := join(directory, entry.Name)
-		if entry.Kind == KindSymlink {
-			w.issue("E103", child)
-			continue
-		}
-		if entry.Kind != KindRegular {
-			w.issue("E308", directory)
-			continue
-		}
-		if err := w.file(child, RoleHook); err != nil {
+		if err := w.flatConfigDir(child, entry.Kind, RoleHook, "E308", validHookFilename); err != nil {
 			return err
 		}
 	}

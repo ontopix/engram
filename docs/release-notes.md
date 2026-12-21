@@ -1,4 +1,103 @@
-# engram 1.0.0-rc.12 release notes
+# engram 1.0.0-rc.14 experimental release notes
+
+## Private key files and one command set
+
+rc.14 changes how an operator holds an encrypted identity and which
+commands they run. The cryptography, scopes, wire format and trust
+model are those of rc.13, and both releases share outer repositories.
+
+- `engram key new --out FILE --pub PUBLIC` creates a private key file.
+  Give `--password-env NAME` or `--password-file FILE` to seal it, or
+  `--no-password` for a plaintext file. Keep the file outside every Git
+  repository, with mode 0600; Engram refuses it otherwise.
+- The usual commands take it: `engram sync --private-key FILE`,
+  `engram clone --encrypted URL PATH --ref REF --pin PIN --root-key PUB
+  --private-key FILE`, `engram export --encrypted …`. An encrypted
+  checkout is always synchronized over the encrypted transport.
+- `engram key import --home DIR --out FILE` converts an rc.13 home, read
+  with its unlock key on standard input, and moves the state of its clone.
+  The home is left in place for you to verify and delete.
+- Backing up an identity is copying its key file. Pending work still has
+  `engram backup --pending` and `engram -s STORE restore --pending`.
+- `engram config encryption set --private-key FILE` makes a clone use that
+  key by default, so `engram sync` needs no options.
+
+### Local configuration
+
+Configuration now lives in `~/.config/engram` (or `$XDG_CONFIG_HOME/engram`):
+`config.yaml` holds preferences such as the default harness, temporary
+directory and private key; `trust.json` holds hook trust, sync grants and
+per-clone default keys. Each clone is recognised by an identifier in its
+Git directory, so a copied checkout starts untrusted. The rc.13 registries
+are migrated on first use; run `engram doctor` to see anything dropped, and
+`engram config prune` to forget deleted clones.
+
+Each operation's temporary files live in one private directory that is
+removed when the operation ends. Add `--debug` to keep it for inspection and
+`engram doctor --clean-debug` to remove kept ones.
+
+See the [proposal](proposals/encrypted-cli-simplification.md) and its §14 for
+what rc.14 implements.
+
+## 1.0.0-rc.13
+
+## Encrypted sharing
+
+Use the [scoped encryption guide](scoped-encryption.md) to rehearse on
+synthetic data. A dedicated outer Git repository stores ciphertext.
+The local managed checkout remains readable. A root key can clone and
+publish the complete memory. An additional key declared below the root
+can export its subtree. Only explicit encrypted operations contact this
+destination. The GitHub adapter still needs a live two-machine pilot.
+
+Release archives include the encryption guide, the Ed25519 helper source
+and build instructions, and the [standalone rehearsals](../tools/scoped/README.md).
+Provision and verify the external providers separately on each supported
+host. An encrypted data queue can reconcile a competing update or a lost
+acknowledgement within one command. Inspect the queue after any failure.
+
+Fresh scoped checkouts put historical objects into locally generated
+Git packs. This also applies to the isolated review copy. Existing
+loose-object installations retain their receipt format. Update every
+reader before publishing a history beyond the older in-memory limits.
+The scoped CLI now charges object count and expanded bytes per bundle
+and retains historical objects in a bounded private workspace. Check the
+available space and protect the plaintext workspace on each host. The
+first publication must still fit one bundle. Large histories can still
+require a longer cold acquisition than the command deadline permits.
+
+For a large offline queue, `encrypted sync --drain` and the foreground
+watcher can send several conditional updates at existing commit
+boundaries. Each intermediate publication preserves the previous
+subtree projections. Ordinary push and sync still use one publication.
+After a stop, check the queue and reconcile any uncertain delivery.
+
+For a bound identity use `encrypted backup --checkpoint`. Keep the
+returned digest independently and restore with `--checkpoint` and
+`--expect-backup`. A replacement must verify the saved publication
+and its signed digest before acquiring the history. Use the same or a
+newer compatible reader for these backups. Existing identity-only
+archives remain readable and contain no history requirement.
+
+To protect accepted data before its next sync, use a separate
+`encrypted backup --pending` and retain the digest independently.
+After restoring the writer identity and acquiring the published history,
+`encrypted restore --pending` can reconstruct a private review checkout.
+A pending archive can now carry multiple sequential bundles within a
+64 MiB total ciphertext budget. Use this version to restore those
+archives. An older single-bundle archive remains readable. Restore
+leaves the active clone unchanged. Drafts and uncertain deliveries
+require separate recovery.
+
+### Upgrade from rc.12
+
+Ordinary keyless stores retain their existing workflow. Review any
+pre-existing files under `.engram/pubkeys/` before upgrading. The path is
+now reserved. Adding, moving or removing declarations requires independent
+key authorization at acceptance. Older clients do not enforce this rule.
+Keep existing plaintext remotes separate and preserve independent backups.
+
+## 1.0.0-rc.12
 
 ## Verified shared decisions
 

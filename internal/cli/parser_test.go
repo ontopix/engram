@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -88,6 +89,79 @@ func TestParseGlobalOptionsBeforeAndAfterCommand(t *testing.T) {
 	if at, ok := invocation.Options.One("at"); !ok || at != "topics" {
 		t.Fatalf("--at = %q, %v", at, ok)
 	}
+}
+
+func TestEncryptionOptionsParse(t *testing.T) {
+	model := DefaultModel()
+	accept := func(args ...string) OptionValues {
+		t.Helper()
+		inv, failed := Parse(model, args)
+		if failed != nil {
+			t.Fatalf("Parse(%q): %v", args, failed.Error)
+		}
+		return inv.Options
+	}
+	key := []string{"--private-key", "member.key", "--private-key-password-env", "MEMORY_KEY_PASSWORD"}
+	for _, size := range []int{40, 64} {
+		pin, revision := strings.Repeat("a", size), strings.Repeat("b", size)
+		options := accept(slices.Concat([]string{"clone", "--encrypted", "https://example.test/m.git", "target", "--ref", "refs/heads/main", "--pin", pin, "--name", "Test User", "--email", "user@example.test"}, key)...)
+		if !options.Has("name") || !options.Has("encrypted") {
+			t.Fatalf("clone options = %#v", options)
+		}
+		for _, path := range []string{".", "one/two"} {
+			list := accept("key", "list", "--path", path, "-s", "source")
+			if got, _ := list.One("path"); got != path || len(list) != 1 {
+				t.Fatalf("key list options = %#v", list)
+			}
+			options = accept("export", "--encrypted", "https://example.test/m.git", "target", "--ref", "refs/heads/main", "--pin", pin, "--path", path, "--revision", revision)
+			if got, _ := options.One("revision"); got != revision || !options.Has("path") {
+				t.Fatalf("export options = %#v", options)
+			}
+		}
+	}
+	accept(slices.Concat([]string{"sync", "--watch", "30s"}, key)...)
+	accept("sync", "--drain", "--private-key", "member.key", "--private-key-password-file", "-")
+	accept(slices.Concat([]string{"push", "--encrypted", "--new-empty", "--remote", "https://example.test/m.git", "--ref", "refs/heads/main"}, key)...)
+	accept(slices.Concat([]string{"status", "--queue"}, key)...)
+	accept(slices.Concat([]string{"commit", "-m", "message", "--sync"}, key)...)
+	accept("key", "new", "--out", "member.key", "--password-env", "MEMORY_KEY_PASSWORD", "--pub", "member.pub")
+}
+
+func TestEncryptionOptionsReject(t *testing.T) {
+	model := DefaultModel()
+	reject := func(args ...string) {
+		t.Helper()
+		_, failed := Parse(model, args)
+		if failed == nil || failed.Error.Kind != ErrorUsage {
+			t.Errorf("expected a usage error for %q, got %#v", args, failed)
+		}
+	}
+	pin := strings.Repeat("a", 64)
+	base := []string{"--encrypted", "https://example.test/m.git", "target", "--ref", "refs/heads/main", "--pin"}
+	reject(slices.Concat([]string{"clone"}, base, []string{pin, "--name", "Test"})...)
+	reject(slices.Concat([]string{"clone"}, base, []string{pin, "--email", "user@example.test"})...)
+	reject(slices.Concat([]string{"clone"}, base, []string{pin, "--path", "."})...)
+	reject(slices.Concat([]string{"export"}, base, []string{pin, "--name", "Test", "--email", "user@example.test"})...)
+	for _, bad := range []string{"HEAD", pin[:39], pin[:41], pin[:63], pin + "0", strings.ToUpper(pin), pin[:63] + "g"} {
+		reject(slices.Concat([]string{"clone"}, base, []string{bad})...)
+		reject(slices.Concat([]string{"export"}, base, []string{bad})...)
+		reject(slices.Concat([]string{"export"}, base, []string{pin, "--revision", bad})...)
+	}
+	for _, path := range []string{"", "/absolute", "..", "sub/../other", "a\\b"} {
+		reject("key", "list", "-s", "source", "--path", path)
+		reject(slices.Concat([]string{"export"}, base, []string{pin, "--path", path})...)
+	}
+	for _, name := range []string{"lower", "ENGRAM_KEY", "GIT_PASSWORD", "LC_ALL", "1ABC", ""} {
+		reject("sync", "--private-key", "k", "--private-key-password-env", name)
+		reject("key", "new", "--out", "k", "--password-env", name)
+	}
+	reject("sync", "--private-key", "k", "--private-key-password-env", "PW", "--private-key-password-file", "pw")
+	reject("key", "new", "--out", "k", "--no-password", "--password-env", "PW")
+	reject("sync", "--drain", "--watch", "10s")
+	reject("sync", "--watch", "10m")
+	reject("sync", "--private-key", "--encrypted")
+	reject("commit", "--dry-run", "--private-key", "k")
+	reject("encrypted", "sync")
 }
 
 func TestParseRejectsInvalidGrammar(t *testing.T) {
@@ -226,8 +300,8 @@ func TestModelHasUniqueCanonicalCommandsAndAliases(t *testing.T) {
 			}
 		}
 	}
-	if len(commands) != 36 {
-		t.Fatalf("command count = %d, want 36", len(commands))
+	if len(commands) != 50 {
+		t.Fatalf("command count = %d, want 50", len(commands))
 	}
 }
 
@@ -274,6 +348,45 @@ func TestHelpMetadataCoversEveryTopLevelAndCanonicalCommand(t *testing.T) {
 	for name := range topLevels {
 		if !covered[name] {
 			t.Fatalf("top-level command %q is absent from categorized help", name)
+		}
+	}
+}
+
+func TestEncryptedQueueSelection(t *testing.T) {
+	model := DefaultModel()
+	sha := strings.Repeat("a", 64)
+	for _, tc := range []struct {
+		args []string
+		ok   bool
+	}{
+		{[]string{"status", "--queue"}, true},
+		{[]string{"backup", "--out", "path", "--pending"}, true},
+		{[]string{"backup", "--out", "path", "--checkpoint"}, false},
+		{[]string{"backup", "--out", "path", "--pending", "--to", "review"}, false},
+		{[]string{"restore", "--in", "path", "--pending", "--to", "review", "--expect-backup", sha}, true},
+		{[]string{"restore", "--in", "path", "--checkpoint", "--expect-backup", sha}, false},
+		{[]string{"restore", "--in", "path", "--pending", "--to", "review", "--expect-backup", strings.Repeat("A", 64)}, false},
+		{[]string{"restore", "--in", "path", "--pending", "--to", "review", "--expect-backup", strings.Repeat("a", 40)}, false},
+		{[]string{"sync", "--pending"}, false},
+		{[]string{"sync", "--drain"}, true},
+		{[]string{"sync", "--watch", "1s"}, true},
+		{[]string{"sync", "--watch", "5m"}, true},
+		{[]string{"sync", "--watch=5m"}, false},
+		{[]string{"sync", "--watch", "0s"}, false},
+		{[]string{"sync", "--watch", "501ms"}, false},
+		{[]string{"sync", "--watch", "1h"}, false},
+		{[]string{"sync", "--watch", "5m", "--drain"}, false},
+		{[]string{"sync", "--watch", "5m", "--watch", "1m"}, false},
+		{[]string{"sync", "--drain", "--drain"}, false},
+		{[]string{"push", "--drain"}, false},
+		{[]string{"pull", "--watch", "5s"}, false},
+		{[]string{"status", "--drain"}, false},
+		{[]string{"sync", "--queue"}, false},
+		{[]string{"doctor", "--recover", "--watch", "1m"}, false},
+	} {
+		_, failure := Parse(model, tc.args)
+		if (failure == nil) != tc.ok || failure != nil && failure.Error.Kind != ErrorUsage {
+			t.Errorf("%q: expected valid=%v, got %v", tc.args, tc.ok, failure)
 		}
 	}
 }

@@ -392,3 +392,44 @@ func hasFinding(audit *Audit, code string) bool {
 	}
 	return false
 }
+
+func TestTreeSourceProjectsPubkeysWithoutResolvingRejectedEntries(t *testing.T) {
+	t.Parallel()
+	root := mustOID(t, SHA1, '1')
+	config := mustOID(t, SHA1, '2')
+	keys := mustOID(t, SHA1, '3')
+	blob := mustOID(t, SHA1, '4')
+	entries := appendTreeEntry(nil, SHA1, ModeDirectory, ".git", 0x99)
+	entries = appendTreeEntry(entries, SHA1, ModeRegular, "BAD.pub", 0x55)
+	entries = appendTreeEntry(entries, SHA1, ModeRegular, "a.pub", 0x44)
+	entries = appendTreeEntry(entries, SHA1, ModeDirectory, "dir.pub", 0x66)
+	entries = appendTreeEntry(entries, SHA1, ModeSymlink, "link.pub", 0x77)
+	entries = appendTreeEntry(entries, SHA1, ModeGitlink, "module.pub", 0x88)
+	reader := &memoryReader{objects: map[OID]Object{
+		root:   {OID: root, Type: TypeTree, Data: appendTreeEntry(nil, SHA1, ModeDirectory, ".engram", 0x22)},
+		config: {OID: config, Type: TypeTree, Data: appendTreeEntry(nil, SHA1, ModeDirectory, "pubkeys", 0x33)},
+		keys:   {OID: keys, Type: TypeTree, Data: entries},
+		blob:   {OID: blob, Type: TypeBlob, Data: []byte("exact bytes\n")},
+	}}
+	source := NewTreeSource(t.Context(), reader, root)
+	tree, err := snapshot.Load(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []snapshot.Issue{
+		{Code: "E111", Path: ".engram/pubkeys"},
+		{Code: "E110", Path: ".engram/pubkeys/.git"},
+		{Code: "E103", Path: ".engram/pubkeys/link.pub"},
+	}
+	if !reflect.DeepEqual(tree.Issues, want) || len(source.PrunedWithoutCoreFinding()) != 0 {
+		t.Fatalf("issues = %v, pruned = %v", tree.Issues, source.PrunedWithoutCoreFinding())
+	}
+	file := tree.Files[".engram/pubkeys/a.pub"]
+	if len(tree.Files) != 1 || file.Role != snapshot.RolePubkey || string(file.Data) != "exact bytes\n" {
+		t.Fatalf("files = %#v", tree.Files)
+	}
+	reader.objects[blob] = Object{OID: blob, Type: TypeTree}
+	if _, err := snapshot.Load(NewTreeSource(t.Context(), reader, root)); !errors.Is(err, ErrWrongObjectType) {
+		t.Fatalf("wrong pubkey blob type: %v", err)
+	}
+}

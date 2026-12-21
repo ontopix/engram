@@ -15,6 +15,7 @@ import (
 	"github.com/ontopix/engram/internal/lifecycle"
 	"github.com/ontopix/engram/internal/managedread"
 	"github.com/ontopix/engram/internal/managedwrite"
+	"github.com/ontopix/engram/internal/optemp"
 	"github.com/ontopix/engram/internal/pullflow"
 )
 
@@ -49,6 +50,20 @@ func runDoctor(ctx context.Context, invocation *cli.Invocation, recovery doctor.
 	if invocation == nil || len(invocation.Arguments) > 1 {
 		return commandError(cli.ErrorInternal, "doctor invocation has invalid arguments")
 	}
+	temporary := optemp.Options{Root: invocation.Globals.TmpDir}
+	if invocation.Options.Has("clean-debug") {
+		removed, err := optemp.CleanDebug(temporary)
+		if err != nil {
+			return failure(err, cli.ErrorIO, "remove debug files")
+		}
+		detail := fmt.Sprintf("removed %d debug directories", removed)
+		return cli.Result{Outcome: cli.OutcomeOK, Value: doctor.Result{
+			ValidationScope: doctor.ValidationCurrent,
+			Checks: []doctor.Check{{
+				Name: debugCheckName, Class: doctor.Required, Status: doctor.OK, Detail: &detail,
+			}},
+		}}
+	}
 	var target string
 	var err error
 	if len(invocation.Arguments) == 1 {
@@ -71,10 +86,50 @@ func runDoctor(ctx context.Context, invocation *cli.Invocation, recovery doctor.
 	if err != nil {
 		return doctorFailure(err, "inspect managed integration")
 	}
+	result.Checks = insertRequiredCheck(result.Checks, debugCheck(temporary))
 	if result.HasRequiredErrors() {
 		return cli.Result{Outcome: cli.OutcomeIssues, Value: result}
 	}
 	return cli.Result{Outcome: cli.OutcomeOK, Value: result}
+}
+
+// debugCheckName reports the debug-* directories kept by --debug. It is a
+// warning, never an issue: kept files are deliberate, but they may contain
+// plaintext memory and should not be forgotten.
+const debugCheckName = "temporary.debug"
+
+func debugCheck(options optemp.Options) doctor.Check {
+	check := doctor.Check{Name: debugCheckName, Class: doctor.Required, Status: doctor.OK}
+	count, size, err := optemp.DebugReport(options)
+	var detail string
+	switch {
+	case err != nil:
+		check.Status = doctor.Warning
+		detail = fmt.Sprintf("%d debug directories, at least %d bytes; some could not be measured: %v", count, size, err)
+	case count == 0:
+		detail = "no debug directories"
+	default:
+		check.Status = doctor.Warning
+		detail = fmt.Sprintf("%d debug directories, %d bytes; they may contain plaintext memory; remove them with engram doctor --clean-debug", count, size)
+	}
+	check.Detail = &detail
+	return check
+}
+
+// insertRequiredCheck places a required row after the other required rows and
+// before any heuristic row.
+func insertRequiredCheck(checks []doctor.Check, check doctor.Check) []doctor.Check {
+	index := len(checks)
+	for i, existing := range checks {
+		if existing.Class != doctor.Required {
+			index = i
+			break
+		}
+	}
+	out := make([]doctor.Check, 0, len(checks)+1)
+	out = append(out, checks[:index]...)
+	out = append(out, check)
+	return append(out, checks[index:]...)
 }
 
 func doctorFailure(err error, action string) cli.Result {

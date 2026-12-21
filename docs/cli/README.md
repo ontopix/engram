@@ -2,7 +2,7 @@
 
 **Version:** v1
 **Status:** Draft
-**Revision:** 2026-12-14
+**Revision:** 2026-12-15
 **Normative status:** Non-normative with respect to the engram standard
 
 This document defines the observable contract of the reference `engram`
@@ -43,10 +43,17 @@ engram
 │   │   └── remove
 │   ├── harness
 │   ├── show
-│   └── sync
-│       ├── grant
-│       ├── revoke
-│       └── show
+│   ├── sync
+│   │   ├── grant
+│   │   ├── revoke
+│   │   └── show
+│   ├── prune
+│   ├── revoke
+│   ├── migrate
+│   └── encryption
+│       ├── set
+│       ├── show
+│       └── unset
 ├── status
 ├── shared
 ├── diff
@@ -72,6 +79,15 @@ engram
 ├── pull
 ├── push
 ├── sync
+├── export
+├── backup
+├── restore
+├── key
+│   ├── new
+│   ├── public
+│   ├── password
+│   ├── list
+│   └── import
 └── version
 ```
 
@@ -91,6 +107,7 @@ Authority is intentionally centralized:
 | `hooks` | Core §8 and Appendix C |
 | local Git guard | Git annex §5 |
 | `pull`, `push`, `sync` | Git annex §7 and Appendix B |
+| `export`, `backup`, `restore`, `key`, and the encryption options of `clone`, `pull`, `push`, `sync`, `status`, `commit` and `doctor` | Experimental encrypted transport under this CLI contract (§10.5) |
 | `doctor` | CLI integration checks; Git annex Appendix B for managed recovery |
 | `version` | This CLI contract |
 
@@ -118,6 +135,8 @@ GLOBAL-OPTIONS
       --format FORMAT    text or json; default text
       --no-color         Disable ANSI styling
   -q, --quiet            Suppress ordinary successful human output
+      --debug            Keep the operation's temporary files for diagnosis
+      --tmp-dir DIR      Select the temporary root
   -h, --help             Show help
   -V, --version          Show CLI version
 ```
@@ -132,7 +151,7 @@ description:
 | Work on the current draft | `add`, `fmt`, `new`, `mv`, `schema` |
 | Accept and undo changes | `commit`, `revert` |
 | Manage hooks and trust | `hooks` |
-| Synchronize repositories | `pull`, `push`, `sync` |
+| Synchronize repositories | `pull`, `push`, `sync`, `export`, `backup`, `restore`, `key` |
 | Diagnose and inspect runtime | `doctor`, `version` |
 
 In human text mode, invoking `engram` without a command writes the same root
@@ -168,13 +187,50 @@ owner of an independent store.
 `push`, `sync`, `config sync`, and `doctor` without a positional path. It is not
 accepted by `init`, `clone`, `attach`, `detach`, `setup`, the other `config`
 commands, `schema inventory`, `version`, explicit-path or snapshot-pair `check`,
-or positional-path `doctor`.
+or positional-path `doctor`. `backup` and `key list` accept it; `export`,
+`restore` and the other `key` commands reject it.
 
 Unless a command says otherwise, command paths are relative to the selected
 store. Logical paths in output are store-root-relative and use `/`. Host paths
 in JSON are absolute and use native platform spelling. The CLI defines no
-`ENGRAM_STORE` environment variable; `ENGRAM_*` names are reserved for the
-preparation-hook protocol.
+`ENGRAM_STORE` environment variable. Apart from `ENGRAM_DEBUG`,
+`ENGRAM_TMPDIR` (below) and `ENGRAM_HTTPS_TOKEN_ENV` (§2.2), `ENGRAM_*`
+names are reserved for the preparation-hook protocol.
+
+A command that needs scratch space creates one operation workspace,
+`<temp root>/engram-<uid>/op-<random>/` (mode `0700`, locked for the life of
+the process), and removes it before exit, also after `SIGINT` or `SIGTERM`.
+The next invocation removes workspaces left by a killed process. Nothing in a
+workspace is needed for recovery.
+
+`--tmp-dir DIR`, or `ENGRAM_TMPDIR=DIR` when the option is absent, selects the
+temporary root, for sandboxes and isolated environments. Without it the root
+is `$TMPDIR` on macOS, and on Linux `$XDG_RUNTIME_DIR` when it exists and has
+room for the workspace budget, otherwise `/var/tmp`. The root is resolved to
+a physical path. The workspace may use 1/16 of the space available on it; a
+root with too little space fails with `capability` naming the stage
+`temporary storage`, and the CLI never switches silently to another root.
+A per-user `engram-<uid>` directory with another owner, other permissions or
+that is a link is refused in favour of a private `engram-<uid>-<random>`.
+
+`--debug`, or `ENGRAM_DEBUG=1`, keeps the evidence of one invocation. At
+exit, successful or not, the workspace is renamed to
+`engram-<uid>/debug-<UTC timestamp>-<random>/`; it holds `trace.log` (stages,
+timings, commands run with their arguments, exit statuses and the final
+error; environment values are redacted) and `staging.txt` (staging siblings
+a failed write left beside its destination, which later sweeps keep). Kept
+files may contain decrypted memory and ciphertext, never the private key,
+password or HTTPS token. The path appears only on standard error, in exactly
+one line:
+
+```text
+engram: debug files kept in <path>; they may contain plaintext memory
+```
+
+JSON results never carry it; with debug on, the envelope gains
+`"debug": true` (§3). `ENGRAM_DEBUG` accepts `1`, `0` or empty; any other
+value is a usage error. Debug directories are never swept: `doctor` reports
+them and `doctor --clean-debug` removes them (§11.1).
 
 Text results go to standard output. Common text errors go to standard error
 and emit no ordinary standard-output result. `--quiet` suppresses ordinary
@@ -182,13 +238,17 @@ successful text, not errors or JSON.
 
 ### 2.1 Network and authority boundary
 
-`clone`, `pull`, `push`, `sync`, `shared --refresh`, and declarative `setup` are the only built-in
-commands that initiate repository network access, plus `commit` when
-synchronization is requested with `--sync` or granted for the clone
-([§10.3](#103-sync)). Setup may clone a configured store only when its
-`.memory/<name>` destination is absent; it never fetches an existing store.
+Repository network access is limited to `clone`, `pull`, `push`, `sync`,
+`export`, `shared --refresh`, declarative `setup`, `doctor --recover` on an
+encrypted clone, and `commit` when synchronization is requested with `--sync` or granted for the
+clone ([§10.3](#103-sync)). Setup may clone a configured store only when its
+`.memory/<name>` destination is absent. It never fetches an existing store.
 Otherwise, local inspection, editing, staging, attachment, acceptance, and
 recovery do not fetch or publish implicitly.
+
+The checkout selects the transport (§10.5): an encrypted clone always uses
+the encrypted transport and never falls back to plaintext, and a plaintext
+clone never uses it. `key`, `backup`, `restore` and `status` are local.
 
 Repository-network Git never prompts and never waits without bound. `ssh`
 runs in batch mode, so a passphrase, password, or unknown host key fails the
@@ -206,8 +266,8 @@ separate. Selecting or attaching a store grants none of them. A trusted store
 hook is an external program with its own host authority; its authorization
 does not authorize synchronization. A synchronization grant authorizes fetch
 and publication for one clone and one destination only; it lives in
-controller configuration, never in a store or its Git configuration, and it
-grants neither hook trust nor credentials. These boundaries follow
+controller configuration ([§4.7](#47-local-configuration)), never in a store or
+its Git configuration, and it grants neither hook trust nor credentials. These boundaries follow
 [core §8.5](../spec/README.md#85-trust-and-executor-conformance) and
 [Git annex §7](../spec/annex-git.md#7-synchronizer-profile).
 
@@ -223,14 +283,14 @@ the environment:
 | `ENGRAM_HTTPS_TOKEN_ENV` | Name of the environment variable that holds the token. Unset or empty disables the grant. |
 | `ENGRAM_HTTPS_USERNAME` | Username sent with the token. Default `x-access-token`. |
 
-The grant applies to `clone`, setup acquisition, `pull`, `push`, `shared --refresh`, and `sync`,
+For ordinary Git, the grant applies to `clone`, setup acquisition, `pull`, `push`, `shared --refresh`, and `sync`,
 including their remote observations, and only when the selected URL is `https://`.
 `ssh://`, scp-form, and `file://` remotes behave exactly as without it. Git is
 offered the token only for the URL's exact scheme, host, and port, and HTTP
 redirects are refused while the grant is active, so the token never follows a
 redirect to another origin.
 
-Engram passes Git a host-scoped inline credential helper that names the
+For those operations Engram passes Git a host-scoped inline credential helper that names the
 variable. The token value travels only in the inherited process environment:
 it never appears in Git's argument list, in repository configuration, where
 `origin` stays the plain URL, in temporary files, or in results, and Git output
@@ -239,6 +299,25 @@ digits, and underscores and cannot start with `GIT_` or `ENGRAM_`, which
 engram removes from Git's environment. A configured grant whose variable is
 malformed, unset, or empty is a `usage` error before any network access; the
 message names the variable, never its value.
+
+The [encrypted GitHub transport](#105-encrypted-transport-experimental) uses the
+same explicit grant for HTTPS network operations. It sends HTTP Basic
+authentication directly to `https://github.com` over verified TLS.
+An absent or invalid grant produces a local `capability` failure.
+The username must also exclude `:`. Engram refuses redirects and never
+automatically switches protocols. Keep
+the token separate from the private key file and its password.
+
+Encrypted GitHub commands use a direct connection by default. To require
+an authorized HTTP CONNECT proxy, set `ENGRAM_HTTPS_PROXY_ENV` to the name
+of a separate variable holding its origin, for example
+`ENGRAM_HTTPS_PROXY_ENV=HTTPS_PROXY`. The selection is case-sensitive and
+per invocation. No Git proxy configuration or automatic environment
+discovery applies. An explicit grant takes precedence over `NO_PROXY`.
+An invalid selection, missing value or unsupported proxy URL fails
+locally with `capability`. A failed proxy exchange never triggers a
+direct connection. The [operator guide](../scoped-encryption.md)
+describes the prerequisites.
 
 A location that embeds a password or token, such as
 `https://user:secret@example.test/memory.git`, is rejected wherever a
@@ -254,9 +333,9 @@ The grant is opt-in because the default isolation keeps ambient credentials,
 such as keychains, global helpers, and agent-managed logins, out of every Git
 process engram starts: a store, a remote, or a trusted hook cannot cause a
 credential to be used that the invocation did not name. Preparation hooks,
-including those a pull replay runs, never receive the token: their
-environment omits the variable that `ENGRAM_HTTPS_TOKEN_ENV` names, as it
-omits every `GIT_*` and `ENGRAM_*` variable. Like any environment secret, the
+including those a pull replay runs, omit the variables named by
+`ENGRAM_HTTPS_TOKEN_ENV` and `ENGRAM_HTTPS_PROXY_ENV` along with every
+`GIT_*` and `ENGRAM_*` variable. Like any environment secret, the
 token remains visible to same-user processes that can read the environment of
 engram and its Git children. Set it only for the invocations that need it.
 
@@ -299,6 +378,9 @@ Every response has exactly this envelope:
   "error": null
 }
 ```
+
+With `--debug` or `ENGRAM_DEBUG=1`, the envelope has one more member,
+`"debug": true`. It is absent otherwise.
 
 `command` is the canonical dot-separated command name, such as `schema.list`
 or `hooks.trust`. It is `null` only when parsing fails before a command is
@@ -354,7 +436,7 @@ from `message`.
 | `cancelled` | Caller interruption observed before another causal failure |
 | `internal` | Violated CLI invariant or recognized impossible state |
 | `capability` | Unsupported platform, Git, specification feature, required object/history availability, or protocol representation |
-| `trust` | Missing authorization for the selected preparation-hook set |
+| `trust` | Missing authorization for the selected preparation-hook set, or a missing, unsafe, unreadable or locked private key |
 | `hook` | Hook launch or execution failure, or rejection of hook-produced state under core §8 |
 | `network` | Transport, credential, fetch, or push failure |
 | `conflict` | Content, preservation, or history conflict requiring caller action |
@@ -546,6 +628,11 @@ flags do not change JSON shape.
 | `detach` | `project`, `store`, `memory_file` host paths; `changed` |
 | `setup` | `project`, nullable `config_file`, nullable `memory_dir`, `memory_file`, `entrypoint`, and `skills_dir` host paths; `harness`; `dry_run`; `changed`; ordered configured `attachments` with `name`, exact `url`, `store`, `action` (`clone`, `cloned`, `reuse`, `reused`, `rejected`), `validation_scope` (`current` or `history`), nullable validation for that scope, and root-to-tip `audits` only for `history`; ordered `files` with project-relative `path` and `action` (`created`, `updated`) |
 | `config.attachment.add`, `config.attachment.remove`, `config.harness`, `config.show` | `project` and `config_file` host paths; `changed`; `config` with integer `version`, optional `harness`, and ordered `attachments` containing exact `name` and `url` |
+| `config.show --user` | `config_dir`, `data_dir`, `state_dir` host paths; `preferences` with `path`, `present`, ordered `settings` (`key`, `value`, `source` of `config.yaml`, `environment` or `default`, optional `variable`); `trust` with `path`, `present`, `clones` and `stale` counts |
+| `config.prune` | `dry_run`, `changed`, `removed` entries (`store`, `checkout`, `added_at`, `hook_sets` digests, `sync` with `branch`, `remote`, `remote_ref`, nullable `encryption`, `reason`), `kept` count |
+| `config.revoke` | `changed` and nullable `removed` entry |
+| `config.migrate` | `dry_run`, `needed`, `sources`, `kept` and `dropped` grants (`kind`, `store`, `detail`, optional `reason`), `checkout_created`, `renamed`, `ignored` |
+| `config.encryption.set`, `config.encryption.unset`, `config.encryption.show` | `changed` (set, unset) and nullable `encryption` with `private_key` host path, nullable `password_env` name, nullable `set_at`, `source` (`clone` or `user`) |
 | `config.sync.grant`, `config.sync.revoke` | `changed` and nullable `grant` |
 | `config.sync.show` | nullable `grant`, `status` (`absent`, `active`, `destination-changed`, `split-destination`), nullable `detail` |
 | `status` | `mode` (`normal`, `pull-replay`), `accepted`, `candidate_base`, `staged`, `unstaged`, nullable `replay`, nullable `upstream` |
@@ -569,6 +656,8 @@ flags do not change JSON shape.
 | `pull` | `state`, `remote`, full `remote_ref`, `before`, `after`, `fetched`, `replayed`, `conflicts`, nullable `changes`, managed-store `validation`, nullable `candidate_validation`, root-to-tip `audits` |
 | `push` | `state`, `remote`, full `remote_ref`, `remote_observed`, nullable remote `before`, local `after`, `commits`, nullable `changed`, managed-store `validation`, root-to-tip `audits` |
 | `sync` | `state`, `remote`, full `remote_ref`, `attempts`, `before` and `after` Git states, nullable `remote_before` and `remote_after`, `fetched`, `replayed`, `published`, nullable `stop`, nullable managed-store `validation` |
+| encrypted operations (`clone`, `export`, `pull`, `push`, `sync`, `doctor --recover`, `backup`, `restore`, `key list`) | `transport` string `"encrypted"` and an `encryption` object: `profile` string, `state` string, `recovery_required` boolean, optional strings `fingerprint` and `pin`, optional `keys` array of strings, optional `queue` object, `batches` integer, `backup_sha256` string and `pending_commits` integer (§10.5). `status` on an encrypted clone adds `transport` and, with a key, `encryption` to its ordinary result |
+| `key.new`, `key.public`, `key.password`, `key.import` | `state` string, `fingerprint` string, optional strings `private_key`, `public_key`, `public` and `clone`, optional boolean `sealed` |
 | `version` | `cli_version`, ordered `core_versions`, `annex_versions`, `git` capability object, `build` object |
 
 Nested objects are closed in protocol v1:
@@ -616,7 +705,7 @@ candidate even when acceptance is rejected.
 ### 4.1 `init`
 
 ```text
-engram init [PATH] [--schema TYPE_REF]... [--dry-run]
+engram init [PATH] [--schema TYPE_REF]... [--private-key FILE] [--dry-run]
 ```
 
 Both modes check whether the projected files can represent the complete
@@ -673,10 +762,11 @@ starts. A URL carrying a password or token is rejected under
 
 An explicit relative `PATH` is resolved from the current directory and its
 parent must exist. With no `PATH`, the destination is
-`<data-root>/engram/stores/<digest>`, where `digest` is SHA-256 of the exact URL
-argument. The data root is `$HOME/Library/Application Support` on macOS,
-`%LOCALAPPDATA%` on Windows, and `$XDG_DATA_HOME` or `$HOME/.local/share` on
-other systems. A matching
+`<data-dir>/stores/<digest>`, where `digest` is SHA-256 of the exact URL
+argument and `<data-dir>` is the data directory of
+[§4.7](#47-local-configuration) (`~/.local/share/engram` by default, on macOS
+too). Clones that rc.13 made under `~/Library/Application Support/engram/stores`
+stay where they are. A matching
 previous default-destination clone may be reused without fetching; any URL,
 identity, upstream, guard, or presentation drift is a conflict. Explicit paths
 are never reused implicitly.
@@ -862,9 +952,12 @@ engram config attachment add NAME URL [--project PATH]
 engram config attachment remove NAME [--project PATH]
 engram config harness HARNESS [--project PATH]
 engram config show [--project PATH]
+engram config show --user
 ```
 
 Edits or inspects the tracked project-root `engram.yaml` consumed by `setup`.
+`config show --user` instead shows the user configuration of
+[§4.7](#47-local-configuration).
 The project follows the same explicit/current-Git-root/current-directory
 selection as `attach`. These commands are local and network-silent: they do
 not clone or delete stores, reconcile `MEMORY.md`, edit `.gitignore`, install
@@ -902,16 +995,18 @@ engram config sync show
 A grant authorizes `commit` to run `sync` after every commit it creates in
 this clone ([§10.3](#103-sync)). Unlike the other `config` commands, these
 operate on the selected store, accept `--store`, and edit no project file.
-Grants are stored in `sync-grants-v1.json` in the controller configuration
-directory, beside the hook trust registry, and never inside a repository.
+Grants are stored in the `sync` member of the clone's entry in `trust.json`
+([§4.7](#47-local-configuration)), beside its hook trust, and never inside a
+repository.
 
 `grant` resolves `REMOTE` and `BRANCH` like `pull`, without network access,
-and records the clone's physical identity, its accepted branch, and the exact
-remote name, full remote ref, and URL. The physical identity includes a random
-checkout identifier that `grant` creates in the checkout's own Git directory
+and records the clone's identity, its accepted branch, and the exact
+remote name, full remote ref, and URL. The identity includes a random
+checkout identifier in the checkout's own Git directory
 (`engram/sync/checkout-id`), because a checkout recreated at the same path can
 reuse the old path and file-system identifiers; Git never transfers that
-file. `--max-attempts` (1–10, default 3)
+file. `init` and `clone` create it, and `grant` creates it for an older clone
+that has none. `--max-attempts` (1–10, default 3)
 becomes the bound for granted synchronization. A remote whose fetch and push
 locations differ cannot be granted. Granting the same destination again is an
 unchanged success; granting another one replaces the grant. `revoke` removes
@@ -922,8 +1017,114 @@ the clone's grant; a missing grant is an unchanged success.
 granted location, or `split-destination`. A grant that does not apply is
 never used; synchronization fails closed instead.
 
-A grant belongs to one checkout. A linked worktree, a fresh clone, or another
-directory moved to the same path has no grant until one is made for it.
+A grant belongs to one checkout. A linked worktree, a fresh clone, a `cp -r`
+copy, or another directory moved to the same path has no grant until one is
+made for it.
+
+### 4.7 Local configuration
+
+```text
+engram config show --user
+engram config prune [--dry-run]
+engram config revoke
+engram config migrate [--dry-run]
+engram config encryption set --private-key FILE [--password-env NAME]
+engram config encryption show
+engram config encryption unset
+```
+
+The CLI keeps the operator's configuration and data in three directories, on
+every platform including macOS:
+
+| Directory | Default | Override |
+| --- | --- | --- |
+| configuration | `$XDG_CONFIG_HOME/engram`, else `~/.config/engram` | `ENGRAM_CONFIG_DIR` |
+| data | `$XDG_DATA_HOME/engram`, else `~/.local/share/engram` | `ENGRAM_DATA_DIR` |
+| state | `$XDG_STATE_HOME/engram`, else `~/.local/state/engram` | `ENGRAM_STATE_DIR` |
+
+On Windows the last fallbacks are `%AppData%\engram`, `%LocalAppData%\engram`
+and `%LocalAppData%\engram\state`. A relative value in any of these variables
+is an error. The data directory holds default clone destinations
+(`stores/<digest>`, [§4.2](#42-clone)).
+
+The configuration directory holds two files that follow one rule: **nothing
+read from `config.yaml` grants authority**.
+
+| | `config.yaml` | `trust.json` |
+| --- | --- | --- |
+| Written by | The operator, by hand | Engram commands only |
+| Format | YAML, closed set of keys | Strict JSON, closed schema |
+| Scope | User-wide preferences | One entry per clone |
+| Unknown or wrong content | `usage` error naming the key | Every authorization is refused (`integration`) until it is repaired |
+
+`config.yaml` is optional:
+
+```yaml
+version: 1                          # required
+harness: claude-code                # setup default when engram.yaml names none
+tmp-dir: /var/tmp                   # temporary root
+encryption:
+  private-key: ~/.config/engram/keys/me.key   # ~ is expanded
+  password-env: MY_KEY_PASSWORD
+```
+
+`harness` is used by `setup` when neither `--harness` nor the project's
+`engram.yaml` names one. `password-env` names a variable with the rules of
+`ENGRAM_HTTPS_TOKEN_ENV`: uppercase letters, digits and underscores, not
+starting with `ENGRAM_` or `GIT_`, and not `LC_ALL`. No key can make a hook
+run, a clone publish or a remote change: hook trust, synchronization, remotes,
+credentials and tokens are not keys, and an unknown key is an error.
+`config show --user` prints the directories, every preference with its value
+and source (`config.yaml`, `environment` with the variable, or `default`),
+and a summary of `trust.json`.
+
+`trust.json` holds every authorization, one entry per clone: its complete
+trusted hook sets ([§8](#8-hooks-and-trust)), its synchronization grants
+([§4.6](#synchronization-grants)) and its default private key. An entry
+applies only when three things match: the checkout identifier in
+`<git-dir>/engram/sync/checkout-id`, the canonical store path with the
+store directory's physical identity, and the same for the common Git
+directory. A moved store, a recreated one, a substituted `.git` and a `cp -r`
+copy (which carries the checkout identifier but not the directory identity)
+therefore inherit no authorization. The file stores digests, names and
+paths, never program bytes, keys, passwords or tokens; a reader learns which
+clones exist, which hook sets were approved and where each clone publishes.
+It is mode `0600`, at most 4 MiB, replaced atomically under
+`trust.json.lock`, and refused inside a store or its Git directory. Unknown
+members, duplicate entries, a non-canonical serialization or a wrong
+`version` make it malformed.
+
+`config encryption set` records this clone's default private key (stored as
+an absolute path) and, optionally, the name of the variable holding its
+password; `unset` removes it, and `show` reports the default that applies
+below flags and environment: the clone's own (`source: clone`), else
+`config.yaml` (`source: user`), else `null`. The key and the password are
+never read or stored by these commands.
+
+`config revoke` removes the selected clone's whole entry: hook trust,
+synchronization grants and default key. `config prune` removes entries whose
+store no longer exists or whose store identity, Git directory or checkout
+identifier no longer matches, and never an entry whose clone still matches;
+`--dry-run` reports them without writing. `doctor` reports such stale entries
+(`config.trust`) and migration leftovers (`config.migration`) as heuristic
+rows.
+
+**Migration from rc.13.** The first command that needs `trust.json`, when it
+is absent, converts `hook-trust-v1.json` and `sync-grants-v1.json` found in the
+configuration directory or in the former one (`~/Library/Application
+Support/engram` on macOS; skipped when `ENGRAM_CONFIG_DIR` is set) under the
+lock. A legacy file is read only under the rules of `trust.json`: a real,
+owner-private regular file in a directory no other account can write; a
+symlinked or exposed file makes the migration fail (`integration`) instead of
+importing it. Hook grants move to the clone whose store still matches, creating its
+checkout identifier; synchronization grants move to the clone whose checkout
+identifier and identities still match. Every other grant is dropped and
+listed. The old files are renamed to `*.migrated-rc14` and never read again,
+and the result is kept in `trust-migration-rc14.json` so `doctor` can report
+it until those files are deleted. `config migrate --dry-run` shows the same
+conversion without creating checkout identifiers or writing anything; a
+legacy registry that reappears beside an existing `trust.json` is reported as
+ignored.
 
 ## 5. Inspecting state
 
@@ -1237,7 +1438,7 @@ local schema governed by [core §6](../spec/README.md#6-types-and-schemas).
 ### 7.1 `commit`
 
 ```text
-engram commit -m MESSAGE [--sync|--no-sync]
+engram commit -m MESSAGE [--sync|--no-sync] [--private-key FILE] [--private-key-password-env NAME|--private-key-password-file FILE] [--no-input]
 engram commit --dry-run [-m MESSAGE]
 ```
 
@@ -1318,7 +1519,9 @@ path, interpreter, exact file digest, set digest, and local trust state. It
 does not execute hooks.
 
 `trust` explicitly authorizes the complete non-empty reported set for this
-physical managed-store binding. A copied, moved, added, removed, renamed, or
+clone: its checkout identifier, physical store and Git directory
+([§4.7](#47-local-configuration)). It creates the checkout identifier of an
+older clone that has none. A copied, moved, added, removed, renamed, or
 byte-changed set needs a new grant. The empty set needs no code-execution grant
 but still needs valid local integration identity. `revoke` removes every
 historical grant containing a named hook, or all grants for the store when no
@@ -1327,9 +1530,10 @@ path such as `journal/.engram/hooks/prepare-changeset/10-normalize.py`. For
 compatibility, a direct program filename with no `/` denotes the corresponding
 root hook only.
 
-Trust lives in controller-owned user configuration outside the store and its
-history. Repository-controlled marker bytes alone confer no trust. Moving or
-copying a repository therefore requires an explicit new local binding and
+Trust lives in the `hooks` member of the clone's entry in `trust.json`
+([§4.7](#47-local-configuration)), outside the store and its history.
+Repository-controlled marker bytes alone confer no trust. Moving or copying a
+repository therefore requires an explicit new local binding and
 authorization. An invalid selected hook tree is a repository error and never
 produces a partial result or grant. Interpreter availability is checked only
 when acceptance launches the hook.
@@ -1598,12 +1802,298 @@ grants future access. A failed refresh never falls back to cached success.
   An existing export is never replaced. Keep the export isolated from writers,
   read maps, pins, schemas and evidence from it, and dispose of it after use.
 
+### 10.5 Encrypted transport (experimental)
+
+```text
+engram key new --out FILE [--pub FILE] [--password-env NAME|--password-file FILE|--no-password] [--no-input]
+engram key public --private-key FILE [--out FILE]
+engram key password --private-key FILE [--password-env NAME|--password-file FILE|--no-password]
+engram key list [--path DIRECTORY]
+engram key import --home DIR --out FILE [--password-env NAME|--password-file FILE|--no-password]
+engram push --encrypted --new-empty --remote URL --ref REF --private-key FILE
+engram clone --encrypted URL PATH --ref REF --pin PIN [--root-key FILE] [--name NAME --email EMAIL] --private-key FILE
+engram export --encrypted URL PATH --ref REF --pin PIN [--root-key FILE] [--path DIRECTORY] [--revision OID] --private-key FILE
+engram pull [--continue|--abort] --private-key FILE
+engram push --private-key FILE
+engram sync [--drain|--watch DURATION] --private-key FILE
+engram status [--queue] --private-key FILE
+engram commit -m MESSAGE [--sync] --private-key FILE
+engram doctor --recover --private-key FILE
+engram backup --pending --out FILE --private-key FILE
+engram [-s STORE] restore --pending --in FILE --expect-backup SHA256 --to PATH --private-key FILE
+```
+
+Every form that takes `--private-key FILE` also takes
+`--private-key-password-env NAME`, `--private-key-password-file FILE` and
+`--no-input`.
+
+**Private key file.** One identity is one file, created by `key new`. The
+plaintext form is one line, `engram-privkey-v1 <AGE-SECRET-KEY-PQ-1…>
+<64 hex digits of the Ed25519 seed>` and a final LF. The sealed form
+(`engram-privkey-v1-sealed`) encrypts that line with AES-256-GCM under a
+PBKDF2-SHA256 key derived from a password (600 000 iterations by
+default, recorded in the file). The file must be a regular file owned by
+the user, without group or other permissions, with one link, and outside
+every Git worktree or repository; otherwise every command refuses it with
+`trust`. `key new` and `key password` write it atomically with mode `0600`.
+`key new` without a terminal requires `--password-env`, `--password-file`
+or `--no-password`, so a plaintext key is never written by accident.
+
+**Password.** For a sealed key the password comes from
+`--private-key-password-env NAME` (the name of a variable, never its
+value), `--private-key-password-file FILE` (mode `0600`; `-` reads
+standard input), `ENGRAM_PRIVATE_KEY_PASSWORD_ENV`, or a prompt on the
+terminal without echo. With none of them and no terminal, or with
+`--no-input`, the command fails at once with `trust`. Variable names
+follow the rule of §2.2. Engram removes the variable from its
+environment once read, so no child process inherits it.
+
+**Key resolution.** `--private-key FILE`, then `ENGRAM_PRIVATE_KEY`, then
+the clone's setting from `engram config encryption set`, then the user
+default in `config.yaml`.
+
+**Mode selection.** The checkout decides. A checkout marked by a first
+encrypted publication or an encrypted clone uses the encrypted transport
+for `pull`, `push`, `sync`, `status`, `commit --sync` and
+`doctor --recover`; without a key these fail with `trust` (`status`
+still succeeds and reports `transport`). On a plaintext checkout `--encrypted`, `--private-key` or an option that exists
+only for encryption (`--pin`, `--root-key`, `--new-empty`, `--drain`,
+`--watch`, `--queue`, `--ref`, `--remote`) is a `usage` error there,
+except `push --encrypted --new-empty`, which enrols it. `REMOTE`, `BRANCH`
+and the plaintext-only options of `pull` and `sync` are `usage` errors on
+an encrypted clone, which reads its destination from its private state.
+`clone` and `export` use the encrypted transport with `--encrypted`.
+
+**Local state.** Each encrypted clone keeps a private directory under
+`$ENGRAM_STATE_DIR`, `$XDG_STATE_HOME/engram` or `~/.local/state/engram`,
+at `encrypted/<SHA-256 of the clone's physical path>/` (mode `0700`,
+outside Git). It holds the verified observation, any interrupted
+operation and a disposable cache, sealed under a key derived from the
+private key; it holds no key material. Losing it costs a new `clone`. A
+failed clone without a recovery record and every export remove theirs.
+Temporary files go to the per-operation workspace of §2.
+
+**Migration.** `key import` reads the 32-byte unlock key of a
+1.0.0-rc.13 home from standard input, writes the key file and seals the
+home's state again into the state directory of the clone it names. The
+home is only read.
+
+Results contain only the metadata in §3.3. They never include memory
+contents, paths other than the key files a `key` command wrote, or secrets.
+
+#### Public keys and inheritance
+
+Edit public declarations under `.engram/pubkeys/` at the store root or at
+any directory level and commit them like other files. There are no roles
+or separate permission commands. Each declaration is a regular file
+directly in that directory named `<name>.pub`, where `<name>` matches
+`[a-z0-9][a-z0-9_-]{0,62}`. Its entire content is one ASCII line with
+exactly one space between fields and one mandatory final LF, without
+quotes. The angle brackets below mark placeholders.
+
+```text
+engram-pubkey-v1 <hybrid-age-recipient> <Ed25519-public-key>
+```
+
+The hybrid age recipient starts with `age1pq`. The Ed25519 public key is
+64 lowercase hexadecimal digits. The fingerprint is the lowercase
+hexadecimal SHA-256 digest of the complete line including the LF. The
+filename does not enter the digest.
+
+`keys` resolves the union of declarations at the requested directory and
+all ancestors up to the store root. A child can add keys. It cannot
+override inherited keys by reusing a filename. Identical fingerprints
+count once. Reusing either component in a different key pair is an error.
+A store with no declarations remains valid in plaintext and returns
+`state` equal to `resolved` and `keys` equal to `[]`. If declarations exist,
+encrypted publication requires at least one key at the root.
+
+#### Accepted data queue
+
+`status --queue` on an encrypted clone adds a local `queue` object without
+contacting the destination. Each accepted commit after the last
+authenticated and locally verified base is a queue entry. The accepted
+branch and the sealed local state survive process exits. The count excludes uncommitted
+work. The queue makes no claim about the current remote tip.
+
+| Field | Meaning |
+| --- | --- |
+| `queue.state` | `empty` at the local base, `ready` for a verified data suffix, or `blocked` |
+| `queue.commits` | Integer count, or null when the count cannot be established |
+| `queue.reason` | Present on a block. One of `unbound`, `checkout`, `checkpoint`, `history`, `draft`, `keys`, `membership`, `pending`, `install` or `replay` |
+| `batches` | Number of successfully processed batches in a data worker. Another writer may already have satisfied a batch. |
+
+`sync --drain` checks the queue and, if ready, runs the normal
+authenticated synchronization for the accepted suffix. It checks again
+after each successful batch until the queue is empty. Concurrent commands
+serialize on the clone's private state. An empty queue needs no remote
+access. Use an ordinary `sync` or `pull` to acquire remote changes
+even when the local queue is empty.
+
+A worker can divide an oversized, verified data suffix at existing Git
+commits. Each publication uses a separate conditional update, durable
+attempt and readback. The checkout stays at the accepted head. Each
+successful update acknowledges only the exact prefix it included. On
+interruption, reconcile any uncertain handoff and inspect the queue again.
+An intermediate boundary must preserve every previously published
+subtree projection byte for byte. An unsafe cut or a commit that does
+not fit stops the worker with a capability error. Ordinary push and sync
+retain their single-publication behavior.
+
+`sync --watch DURATION` runs the same data worker in the foreground
+and checks for more work during a window of 1 second to 5 minutes. An
+admitted batch can finish after the window, subject to the ten-minute
+command deadline. The worker releases the checkout and private state
+between scans. It does not create a service, install a grant or persist
+its key. An idle watch waits for a clean checkout if it finds staged
+or unstaged work.
+
+Worker results include the final queue and `batches`. The top-level state
+is `idle` if no batch was needed, `drained` after processing and finding
+the queue empty, or `waiting` if the watch ended with remaining work.
+Only `idle` and `drained` establish an empty queue at the last inspection.
+A conflict, unverified history, interrupted delivery, change of authority
+or key edit stops automatic work. Workers check declarations throughout
+both the accepted and incoming suffixes, including changes reverted in
+a later commit. Review key changes and use explicit pull or publication.
+No data worker stages files, creates notes, resolves a conflict, or
+automatically resumes a prior invocation's uncertain handoff.
+
+#### Offline recovery of accepted work
+
+Back up an identity by copying its private key file. rc.14 has no
+identity or checkpoint archives; record recent pins independently.
+
+With `--pending`, backup seals the exact data commits after the verified
+base for that same identity. It requires a clean checkout, root membership,
+a nonempty ready queue and no outstanding delivery, replay or installation.
+Every snapshot in the range must preserve all public declarations. The
+archive may contain several contiguous encrypted Git bundles. The total
+encrypted payload must fit 64 MiB. The authenticated manifest binds the
+packet boundaries and complete payload. Single-packet backups retain
+their original encoding. Store the
+new file in a private directory outside Git. Success returns
+`backed-up-pending`. Keep its `backup_sha256` independently.
+
+For pending work, restore requires all three options `--pending`,
+`--expect-backup` (64 lowercase hexadecimal digits) and `--to`. First
+acquire an independently trusted, clean clone with the original identity,
+destination, branch and root signer. Its local queue must be empty and
+its verified history must include the archived base. Restore verifies
+the file digest, authenticated manifest, packet order, Git objects and
+each transition. A failed packet leaves no partial review checkout.
+It installs a separate, readable review checkout on branch `recovered`,
+with the original commits and no remote. The destination must be absent
+under a private parent outside Git. Success returns
+`restored-for-review`. Both pending actions return the archive digest and
+a positive `pending_commits` count. The returned `pin` describes the active
+clone. Neither command changes that pin, integrates data, contacts a remote
+or authorizes publication. Review against the latest memory before
+accepting any recovered changes.
+
+#### Publication and access
+
+The experimental scoped reader verifies oversized histories in pages.
+The outer limits apply to an individual transfer. The reference CLI
+also separates each Git bundle's expansion limit from the accumulated
+history across bundles. A private, operation-scoped workspace can keep
+verified raw Git data on disk. A disconnected writer can import missing
+objects in bounded local packs. See the [capacity and recovery
+guide](../scoped-encryption.md#recovery-and-limits) for resource budgets.
+Each new grant wraps
+a bounded window and, when needed, a key for the preceding encrypted
+window. Update all participants before the first rollover. A fresh clone
+requires the complete validated history and its independent pin.
+
+An ordinary encrypted `sync` may make up to five additional passes with
+staggered delays. A stale parent detected before handoff requires a
+fresh authenticated observation. For ordinary data, if this invocation
+attempted the conditional update and closed its sender, it may also
+reconcile that exact attempt by reading the signed branch. Inclusion
+confirms publication even under a successor. Only a different signed
+direct child of the same parent proves exclusion on a single service
+view. A new attempt requires a full check of the incoming changes,
+continued authority, unchanged declarations and the same clean local
+head. No pack is blindly resent.
+
+An admitted `--drain` or `--watch` batch may make at most sixteen
+publication attempts within the same command deadline. After the first
+six, a stale advertisement before handoff permits another attempt only
+if that pass also integrated a newly verified parent. The worker staggers
+these attempts over longer intervals.
+
+After an attempted update whose sender closed within this batch, the
+worker may read once to reconcile that exact update. An unchanged parent,
+a failed read or ambiguous evidence stops the worker. If a signed direct
+competitor won, it must verify the winning history, check every intervening
+declaration and integrate the winner before preparing another update.
+If the original update is already included under a successor, the worker
+verifies and integrates the successor without publishing the update again.
+After the last attempt it can still reconcile and integrate, but cannot
+send another update. An outstanding local suffix then requires another
+explicit drain.
+
+An unresolved handoff left by a previous invocation requires explicit
+`doctor --recover`. An unchanged parent cannot resolve a handoff.
+A retained content conflict requires local resolution. Creation, key
+changes and explicit `push` have no automatic publication retry.
+
+For the first `push`, supply `--encrypted`, `--new-empty`, `--remote` and
+`--ref` together on the selected store. `--new-empty` attests that the
+operator independently verified a new, empty, dedicated destination. For
+a subsequent `push`, omit all four.
+
+For `clone` and `export`, supply an independently confirmed outer repository
+commit ID as `--pin`. Use `--root-key FILE` for the independently supplied
+original signer's public file. Omission selects the local identity as the
+expected first signer. For `clone`, supply `--name` and `--email` together or
+omit both. For `export`, `--revision` selects a previously published outer
+commit. Both `--pin` and `--revision` take a full lowercase hexadecimal
+object ID (40 digits for SHA-1 or 64 for SHA-256). A revision never
+replaces the independent pin.
+
+For `key list` and `export`, `--path` selects a relative directory using `/`
+separators or `.` for the store root. Use a normalized path without empty,
+`.` or `..` components.
+
+The [operator guide](../scoped-encryption.md) describes the experimental
+`engram-scoped/v1` provider requirements, destination grammar, local
+storage and recovery. GitHub transport uses a SHA-1 outer repository
+and accepts SHA-1 or SHA-256 inside it. The local bare transport creates
+the outer repository with the inner object format. A subtree export requires explicit
+selection of a permitted directory. A clone requires a root key. Both
+operations require a new destination under a private parent.
+
+For GitHub, `--remote` accepts exactly `https://github.com/OWNER/REPO.git`
+with the [HTTPS grant](#22-https-credentials) or `git@github.com:OWNER/REPO.git`
+with an SSH agent. Different clones can use either form for the same
+signed history. The exact URL selected by each clone remains bound to
+it. Later `sync`, `pull`, `push` and recovery operations use that stored
+choice.
+
+`init` and `commit` with declaration changes need `--private-key FILE`. An independently
+provisioned root identity authorizes the initial declaration. Subsequent
+changes require a member of the accepted root. The authorization is for
+the exact captured paths and bytes. Preparation cannot add, replace,
+remove or move a declaration. Dry runs consume no key authority.
+An existing descendant-only configuration cannot bootstrap a root.
+The reference CLI requires at least one root pair after a key change.
+An ordinary pull cannot import a key-bearing history into a keyless store.
+
+A retained replay blocks publication. Inspect the draft and staged
+resolution before `pull --continue`, or explicitly discard
+the replay draft with `pull --abort`. Both forms use the local
+state without publishing or observing a new tip. If the queue then
+reports `checkpoint`, run an explicit `pull` to verify the
+shared base before draining the remaining commits.
+
 ## 11. Advisory and runtime commands
 
 ### 11.1 `doctor`
 
 ```text
 engram doctor [PATH] [--check-history] [--recover] [--format text|json]
+engram doctor --clean-debug
 ```
 
 Without a positional path, ordinary discovery or global `--store` applies.
@@ -1619,8 +2109,9 @@ requires the complete locally available accepted lineage. The result reports
 the selected `validation_scope`; `current` never implies historical
 conformance.
 
-Protocol v1 emits each required name exactly once; heuristic rows occur only
-for suspected logical paths:
+Protocol v1 emits each required name exactly once; `heuristic.*` rows occur
+only for suspected logical paths, and the two `config.*` rows describe the
+user configuration rather than the store:
 
 | Stable `name` | `class` | Condition |
 |---|---|---|
@@ -1637,8 +2128,11 @@ for suspected logical paths:
 | `presentation.transforms` | `required` | Git config and attributes are byte-transparent |
 | `presentation.roundtrip` | `required` | Host path and file-byte round trip |
 | `cache.exclusion` | `required` | Repository-local exclusion of `.engram/cache/` |
+| `temporary.debug` | `required` | Count and total size of the `debug-*` directories kept by `--debug` (§2); a `warning` while any exist |
 | `heuristic.duplicate` | `heuristic` | One possible duplicate record |
 | `heuristic.orphan` | `heuristic` | Record without an editorial link from another document, subject to the calendar exceptions below |
+| `config.trust` | `heuristic` | `trust.json` readable, with any stale entries that apply to no clone; `error` when it is malformed and blocks every authorization |
+| `config.migration` | `heuristic` | Leftover rc.13 registries, `*.migrated-rc14` files and the grants the migration dropped |
 
 Each check has `name`, `class`, `status` (`ok`, `warning`, `error`), nullable
 `path`, and nullable unstable `detail`. Required failures return `issues`;
@@ -1660,6 +2154,14 @@ Doctor skips this warning for a valid `YYYY-MM-DD.md` matching the record's
 `period_end` span that exact ISO week or calendar month, inclusive. These
 conventions let a journal use dates for lookup. A date-like filename alone
 does not suppress the warning.
+
+`--clean-debug` removes every `debug-*` directory of the current user below
+the temporary root (`--tmp-dir`, `ENGRAM_TMPDIR`, or every platform default
+root) and the staging siblings their `staging.txt` lists. It discovers no
+store and cannot be combined with `PATH`, `--store`, `--recover` or
+`--check-history`. Its result has the doctor shape with the single check
+`temporary.debug`, whose detail says how many directories were removed.
+`doctor --recover` never reads a `debug-*` directory.
 
 `--recover` is an explicit, bounded local recovery request. It acts only on
 recognized CLI-owned state after proving that no live owner controls it. It

@@ -2,7 +2,7 @@
 
 **Version:** v1
 **Status:** Draft
-**Revision:** 2026-12-14
+**Revision:** 2026-12-15
 **Normative status:** Normative
 
 ## Table of contents
@@ -81,7 +81,7 @@ This specification defines five independent conformance targets:
 
 | Target | Criterion |
 |---|---|
-| **Snapshot** | No `E` finding from the static E1xx–E4xx rules for one logical state, including any hook-program files and routine directories it contains |
+| **Snapshot** | No `E` finding from the static E1xx–E4xx rules for one logical state, including its hook programs, routine directories and public key declarations |
 | **Managed state** | A conforming current accepted snapshot plus the repository identity, raw-tip projection, and current presentation rules of the normative [Git annex](annex-git.md), without a claim about earlier accepted history |
 | **Managed store** | A conforming managed state plus the complete accepted-lineage rules of the normative [Git annex](annex-git.md) |
 | **Tool** | The applicable consumer or executor obligations in this specification |
@@ -98,11 +98,11 @@ checks MUST NOT be described as full conformance.
 
 This specification defines what exists in a snapshot, what it means,
 and what obligations consumers and agents have. It defines small,
-runtime-neutral formats for optional preparation hooks and scheduled-routine
-declarations. The normative Git annex binds writable managed stores to a
-concrete version-control model without prescribing a CLI, library, hosting
-service, or agent runtime. Authorization, routine execution, and runtime
-synchronization remain external.
+runtime-neutral formats for optional preparation hooks, scheduled routines
+and public key declarations. The normative Git annex binds writable
+managed stores to a concrete version-control model without prescribing
+a CLI, library, hosting service, or agent runtime. Grants of authority,
+routine execution and runtime synchronization remain external.
 
 ### 1.6 Terminology
 
@@ -139,19 +139,21 @@ the logical root.
 
 ### 2.2 Configuration directories
 
-Any directory in a snapshot — the root included — MAY contain an
-`.engram/` directory holding local configuration:
+Any logical content directory in a snapshot, including the root, MAY
+contain a local `.engram/` configuration directory.
 
 - `.engram/schemas/` — type definitions visible from this directory and
   its descendants
-  ([§6](#6-types-and-schemas));
+  ([§6](#6-types-and-schemas)).
 - `.engram/hooks/` — optional preparation-hook programs
-  ([§8](#8-changesets-and-preparation-hooks));
+  ([§8](#8-changesets-and-preparation-hooks)).
 - `.engram/routines/` — optional scheduled-routine directories, each a
   declaration with its support files
-  ([routine declarations annex](annex-routines.md));
-- `.engram/cache/` — RESERVED for derived state
-  ([§10](#10-derived-state)); at the root only.
+  ([routine declarations annex](annex-routines.md)).
+- `.engram/pubkeys/` — optional public key pairs for this directory and
+  its descendants ([§2.7](#27-public-key-declarations)).
+- `.engram/cache/` — RESERVED for derived state at the root only
+  ([§10](#10-derived-state)).
 
 At the root, `.engram/` additionally contains `root.yaml`. Entries
 inside `.engram/` other than the above are tool-specific; consumers
@@ -179,22 +181,21 @@ produce no further finding.
 1. **Name.** For a prospective non-dot content entry, validate its
    logical name under §2.6 before inspecting its kind. An invalid name
    produces E107 at the containing directory and is pruned. Inside
-   `.engram/schemas/`, `.engram/hooks/`, and `.engram/routines/`, the
-   closed name grammars of §6.4, §8.2, and the routine declarations annex
-   apply instead; an invalid direct name produces E303, E308, or E309 at
-   its specified containing directory and is pruned. Literal `.git` is the
-   exception and proceeds to the next step.
+   `.engram/`, the closed trees `schemas/` (§6.4), `hooks/` (§8.2),
+   `routines/` (routine declarations annex) and `pubkeys/` (§2.7) have
+   their own name grammars. An invalid direct name produces E303, E308,
+   E309 or E111 respectively at the specified containing directory and
+   is pruned. Literal `.git` proceeds to the next step.
 2. **Reserved or root-only boundary.** A dot-prefixed content entry is
    reserved and pruned without kind inspection, with three exceptions:
    `.engram` is traversed as described below; root `.git` is pruned as
    repository metadata; and `.git` at any traversed boundary below the
    root produces E110 before being pruned. At a non-root `.engram`, a
    direct `cache` entry produces E109 and is pruned before kind
-   inspection. Within `.engram`, only `root.yaml`, `schemas`, `hooks`, and
-   `routines`, plus the root `cache` boundary, continue; other direct
-   children and all `cache` descendants are pruned. Inside a traversed
-   schema, hook, or routine tree, its closed grammar takes precedence over
-   ordinary dot-reservation.
+   inspection. Within `.engram`, only `root.yaml`, `schemas`, `hooks`,
+   `routines`, `pubkeys` and the root `cache` boundary continue. Other direct
+   children and all `cache` descendants are pruned. Inside each traversed
+   closed tree, its grammar takes precedence over ordinary dot-reservation.
 3. **Symbolic link.** A remaining traversed boundary that is a symbolic
    link produces E103 and is pruned. Consumers MUST NOT follow symbolic
    links.
@@ -202,15 +203,17 @@ produce no further finding.
    be a real directory; every required `README.md` and root
    `.engram/root.yaml` MUST be a regular file; and root `.engram/cache`,
    when present, MUST be a real directory. Another special or wrong kind
-   produces E104 and is pruned. The closed schema, hook, and routine trees
-   use E303, E308, and E309 respectively for their specialized kind rules.
+   produces E104 and is pruned. The closed schema, hook, routine and public
+   key trees use E303, E308, E309 and E111 respectively for their specialized
+   kind rules.
 5. **Content.** Only after those boundary checks may a consumer open and
    decode a normed file. Encoding and dependent-content precedence are
    defined by §9.1.
 
-`hooks` and `routines` are allowed in any traversed `.engram`; `cache` is
-allowed only at the snapshot root. A root `.git` is outside the logical
-snapshot; managed-store consumers access it only under the Git annex.
+`hooks`, `routines` and `pubkeys` are allowed in any traversed `.engram`.
+`cache` is allowed only at the snapshot root. A root `.git` is outside
+the logical snapshot. Managed-store consumers access it only under the
+Git annex.
 
 ### 2.5 Records, assets, maps
 
@@ -292,6 +295,68 @@ this specification — headings, fenced code blocks, inline code spans,
 the catalog block — is interpreted per
 [CommonMark 0.31.2](https://spec.commonmark.org/0.31.2/). Character
 counts in this specification are Unicode code points.
+
+### 2.7 Public key declarations
+
+In any logical content directory `D`, the optional `D/.engram/pubkeys`
+MUST be a real directory containing only direct regular files named
+`<name>.pub`. The entire `<name>` MUST match `[a-z0-9][a-z0-9_-]{0,62}`
+in ASCII. Subdirectories and support files are forbidden. This tree is
+normed configuration and travels with the snapshot. It MUST contain only
+public material. The format has no roles. Consumers MUST NOT infer roles
+from the files or their names.
+
+#### Declaration bytes
+
+Each file MUST contain exactly one ASCII line with this byte grammar.
+Angle brackets delimit placeholders and are absent from the file.
+
+```text
+engram-pubkey-v1 <recipient> <signing-key>
+```
+
+The two separators MUST each be one ASCII space (`0x20`). Exactly one
+LF (`0x0a`) MUST immediately follow the signing key. No other bytes are
+allowed, including a BOM, CR, quotes, comments or trailing spaces.
+
+- `<recipient>` MUST be a lowercase, 1,959-byte hybrid age recipient
+  (`mlkem768x25519`) beginning with `age1pq1`. It MUST use Bech32 with
+  human-readable part `age1pq`, separator `1` and a valid six-character
+  checksum. The data MUST decode to exactly 1,216 bytes with two zero
+  padding bits and re-encode byte-for-byte. The length here replaces
+  the generic Bech32 length limit.
+- `<signing-key>` MUST encode a nonzero 32-byte Ed25519 public key as
+  exactly 64 lowercase hexadecimal digits, two per byte in encoding order.
+
+The **fingerprint** is the lowercase hexadecimal SHA-256 digest of all
+2,042 file bytes including the final LF. The filename and directory play
+no part in this digest. A consumer MUST validate the original bytes
+without trimming, normalizing or repairing them.
+
+#### Effective keys
+
+The **effective set** at `D` is the union of declarations at the root,
+at every intervening content directory and at `D` itself. Consumers MUST
+deduplicate by fingerprint. An absent or empty directory adds nothing.
+A local name cannot shadow or revoke an inherited pair. Each effective
+set MUST contain at most 256 distinct pairs. Across the entire snapshot,
+the same recipient or the same signing key MUST NOT occur in two different
+pairs, even in disjoint subtrees.
+
+For example, suppose `.engram/pubkeys/team.pub` declares A and
+`notes/.engram/pubkeys/team.pub` declares B. A copy of A in
+`notes/.engram/pubkeys/alias.pub` adds nothing. The root and `archive/`
+have A, while `notes/` and `notes/drafts/` have A and B. Moving B to
+`archive/.engram/pubkeys/` changes both subtrees without changing B's
+fingerprint.
+
+Violations of the layout, byte grammar, uniqueness or effective-set limit
+produce E111 under §2.4 and §9.1. Static validation checks the encoding
+and set rules. Before encryption or any other cryptographic use, a
+consumer MUST have its native cryptographic provider validate the
+recipient type, the recipient itself and the Ed25519 point. An
+unavailable or failed check MUST stop that use.
+Publication and authority are separate from snapshot conformance (§8.6).
 
 ---
 
@@ -1052,14 +1117,17 @@ logical validation tree, including normed `.engram/` configuration and
 excluding pruned state. `added` exists only in the candidate, `deleted`
 only in the base, and `modified` in both with different bytes. Entries
 are ordered by the UTF-8 bytes of their normalized store-root-relative
-paths.
+paths. A changed declaration under `D/.engram/pubkeys/` has one entry at its
+actual path. Inheritance does not synthesize entries at descendant paths.
+Identical declarations at different paths remain distinct files in the
+changeset even when §2.7 counts the pair only once.
 
 Before constructing a changeset, a consumer MUST complete the §2.4
-boundary traversal, §2.6 case-collision check, and closed schema and hook
-and routine tree-layout checks in both states. Any such preflight error forbids
-changeset serialization and hook invocation, makes a requested
-transition result `indeterminate` under §9.1, and causes a
-managed writer to reject before preparation.
+boundary traversal, §2.6 case-collision check and closed schema, hook,
+routine and public key tree-layout checks in both states. Any such
+preflight error forbids changeset serialization and hook invocation,
+makes a requested transition result `indeterminate` under §9.1, and
+causes a managed writer to reject before preparation.
 
 An explicitly absent initialization base is a known empty state: every
 candidate file is `added`, no base hook or record policy applies, and the
@@ -1149,9 +1217,10 @@ the host's executable search path.
 The scope of a hook below `<D>` is the logical subtree `<D>/**`; a root hook's
 scope is the complete snapshot. For a non-empty initial changeset, a base-state
 hook is applicable if and only if at least one initial change path is in its
-scope. Changes to `<D>/.engram/hooks/**` are in `<D>`'s scope. A removal and an
-addition are distinct changes, so a move represented by those entries can
-activate both source and destination scopes. V1 has no additional path or type
+scope. Changes to `<D>/.engram/hooks/**` and `<D>/.engram/pubkeys/**`
+are in `<D>`'s scope. A removal and an addition are distinct changes,
+so a move represented by those entries can activate both source and
+destination scopes. V1 has no additional path or type
 filter; an applicable hook may inspect its input and exit successfully without
 changing the candidate.
 
@@ -1198,6 +1267,48 @@ A snapshot remains statically validatable without an executor or
 repository. Hooks are optional preparation machinery; persistent managed
 acceptance follows the Git annex.
 
+### 8.6 Public key changes and publication
+
+A managed writer MUST identify all additions, replacements, moves and
+deletions of public key declarations in the definitive changeset, including
+those made by preparation hooks. Before acceptance it MUST check that
+previously accepted authority covers the exact change against the captured
+base. Initialization requires independent authority. A proposed pair
+MUST NOT authorize its own addition. Trust in a hook supplies no such
+authority.
+
+For example, renaming `notes/.engram/pubkeys/team.pub` within its
+directory produces a deletion and an addition with the same fingerprint.
+Moving that file to the root also changes the effective sets outside
+`notes/`. The writer MUST evaluate the final configuration for the whole
+snapshot, including descendants whose file bytes did not change.
+
+#### Publication
+
+- A store without declarations MAY continue to use plaintext publication.
+  If any directory in a snapshot to be published declares keys, the
+  publisher MUST reject plaintext publication by default. It MUST NOT
+  fall back to plaintext on missing keys, invalid configuration, failed
+  authorization or unavailable encryption. Removing the last declaration
+  does not itself authorize a switch to plaintext.
+- An encrypted publication MUST have at least one pair declared at the root.
+  A declaration confined to a descendant is valid in a snapshot but
+  cannot satisfy that requirement. A publisher MUST use each directory's
+  effective set for its content. A pair declared only in a descendant
+  MUST NOT acquire access to ancestors or siblings through that declaration.
+- The first encrypted publication MUST carry an Ed25519 signature from
+  a root pair. The verifier MUST check the signature and match the pair's
+  fingerprint to a pin obtained independently of the publication.
+  A later publication changing any declaration MUST carry a signature
+  from the **previously accepted root set**, even when the change removes
+  the signer. The verifier MUST authenticate the change against that prior
+  set before adopting the new configuration. A descendant-only pair
+  cannot authorize a change.
+
+These are operational requirements. A snapshot check neither establishes
+publication authority nor requires a signing identity or a pin. Managed
+publication follows the [Git annex §7](annex-git.md#7-synchronizer-profile).
+
 ---
 
 ## 9. Validation
@@ -1238,6 +1349,15 @@ the offending artifact or entry. For cross-artifact rules:
   representable normative path;
 - E109 uses the forbidden non-root `.engram/cache`
   boundary itself and prunes it without descendant findings;
+- E111 uses the `D/.engram/pubkeys` directory for a wrong-kind directory
+  boundary, an invalid direct name or a wrong-kind direct child. Under
+  §2.4 a symbolic link at `pubkeys` or a valid declaration name produces
+  E103 at the link, and literal `.git` produces E110 at that entry.
+  A malformed declaration uses its own file path, including for encoding
+  or line termination errors. Reuse of a component in distinct pairs
+  produces E111 at each participating file. An oversized effective set
+  produces E111 at the `D/.engram/pubkeys` directory where the union first
+  exceeds the §2.7 limit on each root-to-leaf path.
 - E303 schema-tree-layout findings use a wrong-kind `.engram/schemas`
   boundary itself, or the containing `.engram/schemas` directory for an
   invalid direct child; a validly named schema file's own errors use
@@ -1312,10 +1432,14 @@ All suppression follows one **evaluability rule**: check emits the causal
 finding, continues every rule whose inputs remain available, and
 suppresses only a dependent finding whose truth can no longer be
 determined. Boundary availability follows the single traversal order in
-§2.4. For content, encoding and line termination come first: E108 makes
-decoded content unavailable. If required frontmatter in a decoded file
-is absent or unparsable, E105, E201, E209, or E303 makes only that parsed
-value unavailable. Missing files and independent conditions continue.
+§2.4. Public key declarations use the exact byte grammar of §2.7 and
+produce E111 for malformed bytes, including missing LF, without E108.
+Only successfully parsed declarations participate in the pair and set
+checks. For other normed text, encoding and line termination come first.
+E108 makes decoded content unavailable. If required frontmatter in a
+decoded file is absent or unparsable, E105, E201, E209, or E303 makes
+only that parsed value unavailable. Missing files and independent
+conditions continue.
 
 Consequently:
 
@@ -1705,9 +1829,10 @@ stable interface.
 | E105 | Required root `.engram/root.yaml` missing, invalid, or unparsable |
 | E106 | Entries in one directory collide under the Unicode case-fold key of [§2.6](#26-filenames-and-encoding) |
 | E107 | Non-reserved content-entry name violates [§2.6](#26-filenames-and-encoding) |
-| E108 | Normed text file is not UTF-8, has a BOM or CR, or does not end with LF |
+| E108 | Normed text file other than a §2.7 declaration is not UTF-8, has a BOM or CR, or does not end with LF |
 | E109 | Root-only `.engram/cache` entry appears below the store root |
 | E110 | `.git` entry appears at a traversed boundary below the store root |
+| E111 | Under §2.4 precedence, a public key tree violates the [§2.7](#27-public-key-declarations) layout, name, declaration bytes, component uniqueness or effective-set limit |
 
 ### E2xx — Records and maps
 
@@ -1890,8 +2015,8 @@ running another hook, the executor MUST verify that:
 
 - the exposed base still equals its immutable base;
 - no reserved or otherwise pruned entry appeared in the candidate; and
-- the candidate passes the §8.1 boundary, collision, schema-layout, and
-  hook-layout preflight.
+- the candidate passes the complete §8.1 boundary, collision and closed
+  tree-layout preflight.
 
 It then MUST create a controller-private stable capture, rather than
 approve the still-exposed mutable tree for later rereading. With

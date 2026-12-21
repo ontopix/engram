@@ -2,7 +2,7 @@
 
 **Version:** v1
 **Status:** Draft
-**Revision:** 2026-11-11
+**Revision:** 2026-12-15
 **Normative status:** Normative
 
 This annex binds the core standard's portable snapshots and changesets to Git-managed writable
@@ -69,13 +69,17 @@ produces core E110; Git objects, refs, locks, journals, and other metadata are n
 Every accepted commit's recursive raw-tree projection MUST exactly equal its core snapshot's
 explicit directories and regular-file paths and bytes. A raw-tree entry whose Appendix A grammar is
 valid but which the core prunes without emitting its own `E` finding—including root `.git`, cache,
-unknown tool state, or dot-prefixed content—produces E603. An entry pruned by E103, E104, E107,
-E109, E110, E303, E308, or E309 produces that core finding and MUST NOT additionally produce E603.
-Hook trees at every logical content directory remain in the projection and are
-validated and diffed as ordinary normed configuration; they are not pruned
-as unknown state. Routine-declaration trees at every logical content directory
-likewise remain in the projection and are validated and diffed as ordinary
-normed configuration. Untracked, ignored, index-only, and unstaged worktree
+unknown tool state, or dot-prefixed content—produces E603. An entry pruned by
+E103, E104, E107, E109, E110, E111, E303, E308 or E309 produces that core
+finding and MUST NOT additionally produce E603.
+
+Schema, hook, routine and public key trees at every logical content directory
+remain in the projection. Consumers MUST validate and diff them as normed
+configuration. For example, `.engram/pubkeys/team.pub` and
+`notes/.engram/pubkeys/team.pub` each require their own tree entry, even
+when both reference the same blob. The effective set in `notes/` counts
+that pair once under [core §2.7](README.md#27-public-key-declarations).
+Untracked, ignored, index-only, and unstaged worktree
 content is not accepted state. Appendix A defines projection.
 
 ### 2.3 Writable presentation
@@ -106,7 +110,11 @@ MUST conform; the empty-base/root pair and every later parent/candidate pair MUS
 the evidence. Each historical snapshot MUST resolve its exact type references
 against its own schema files. The current tip's definitions MUST NOT reinterpret
 ancestor records. Core E504–E506 publication checks apply to each transition;
-replay MUST NOT silently renumber references or merge differing definitions. Findings aggregate under core §9.1; Appendix A defines raw parsing and suppression.
+replay MUST NOT silently renumber references or merge differing definitions.
+For each historical snapshot the auditor MUST compute the effective public
+key sets from that snapshot's own tree. A later addition, rotation or
+removal MUST NOT reinterpret the declarations of an earlier commit.
+Findings aggregate under core §9.1. Appendix A defines raw parsing and suppression.
 
 Accepted refs, parents, and trees MUST come from raw Git ref and object data; replacement refs,
 grafts, and environment overlays MUST NOT alter them. Author, committer, message, timestamp,
@@ -164,6 +172,10 @@ representable for boundary preflight; it is never followed or treated as a regul
 4. From the sealed final candidate, run complete core snapshot and transition
    validation against the captured base. Continue only on a `complete` result
    with no `E` finding.
+5. For a change to any `.engram/pubkeys/` tree, enforce
+   [core §8.6](README.md#86-public-key-changes-and-publication) against
+   the captured base and exact final candidate before moving the accepted
+   ref. An index entry, working draft or hook result cannot establish trust.
 
 Preparation MUST NOT run in the live worktree. Under Appendix A, a surviving base regular file
 retains its mode, every other regular file uses `100644`, and host or hook-materialization permissions do not
@@ -248,12 +260,12 @@ authority. Removing one MUST NOT delete the store or rewrite its history.
 
 ## 7. Synchronizer profile
 
-This section applies only to software that changes accepted refs or integrates
-accepted histories. Local write authority never implies fetch, push, remote
-creation, credential use, or publication authority. The built-in steps of a
-local transaction MUST NOT initiate or depend on network access. A separately
-trusted hook remains subject to core §8.5 and does not acquire synchronization
-authority.
+This section applies to software that changes accepted refs, integrates
+accepted histories or publishes managed history. Local write authority never
+implies fetch, push, remote creation, credential use, or publication authority.
+The built-in steps of a local transaction MUST NOT initiate or depend on
+network access. A separately trusted hook remains subject to core §8.5 and
+does not acquire synchronization authority.
 
 ### 7.1 Incoming history
 
@@ -265,6 +277,11 @@ the empty-base-to-root transition, and every later parent/candidate transition
 in root-to-tip order. A verified prefix MAY be reused only under §3. Any
 finding, `indeterminate` result, missing ancestry, or capability failure rejects
 the update. Hooks are not rerun; their committed trees are the evidence.
+
+When accepting encrypted publications, the synchronizer MUST also verify
+the publication authority required by §7.4 in order. A valid raw tree,
+successful decryption or a later trusted tip cannot establish that an
+earlier change of keys was authorized.
 
 ### 7.2 Divergent replay
 
@@ -324,6 +341,32 @@ target lineage, and unchanged checkout-safety inputs. The target ref MUST still
 name its audited object when `HEAD` changes. Remote updates use the remote
 service's compare-and-swap or equivalent conditional update; local locks never
 control another clone.
+
+### 7.4 Publication with public key declarations
+
+A publisher MUST apply [core §8.6](README.md#86-public-key-changes-and-publication)
+to the exact accepted history selected for publication. It MUST check for
+declarations at every content directory in every snapshot being sent before
+transferring any objects in plaintext. Checking the root alone, checking
+only the tip or consulting the live worktree is insufficient. A keyless
+store can continue ordinary plaintext synchronization.
+
+For the first encrypted publication, the verifier MUST check the independent
+pin against a pair in the published root and verify its signature. For a
+subsequent change to any public key tree, the signing pair MUST belong to
+the root set of the previously accepted publication for that store and
+destination. This includes changes confined to a descendant, moves and
+removals. The signature MUST bind the exact publication and its predecessor
+when present. The verifier MUST establish the predecessor independently of
+the proposed keys.
+
+For example, if the accepted root contains only A, a publication replacing
+A with B requires A's signature. Only after acceptance can B authorize a
+later change under the new root. A pair added solely under `notes/` cannot
+sign that replacement. If replay changes the base or the proposed tree,
+the publisher MUST establish authorization for the resulting publication.
+These signatures authenticate publications independently of Git commit
+metadata (§3). They grant no network authority.
 
 ## 8. Managed check attribution
 
@@ -385,7 +428,7 @@ containing neither `/` nor NUL. The admitted modes are:
 | `40000` | One explicit directory; if traversal remains required, its target is a tree. An empty directory remains projected and normally produces core E101 because it lacks `README.md`. |
 | `100644`, `100755` | One regular file; if content remains required, its bytes come from a blob. |
 | `120000` | One symbolic link, producing core E103. Its correctly sized object ID is opaque and its target is not resolved. |
-| `160000` | One gitlink, producing core E104. Its object ID is opaque; the target need not exist and is never inspected. |
+| `160000` | One gitlink, producing core E104 or the applicable specialized kind finding under core §2.4. Its object ID is opaque and the target is never inspected. |
 
 `040000` is a pretty-printer spelling, not an admitted raw mode. Any other mode,
 missing delimiter, invalid object-ID width, or duplicate name makes the tree
@@ -400,10 +443,14 @@ Raw entry grammar is evaluated before core boundary precedence. For a valid
 entry, every core rule decidable from accumulated path, name, and projected
 mode is applied before resolving its target. If the rule prunes the entry or
 decides the finding without content or descendants, the target is not required
-or resolved. This covers E103, E104, E106, E107, E109, E110, closed E303/E308/E309
+or resolved. This covers E103, E104, E106, E107, E109, E110, closed E111/E303/E308/E309
 boundaries, and E603 for every grammatically valid raw entry that the core
 prunes without its own `E` finding, including root `.git`, cache,
-dot-prefixed, or unknown tool-state entries.
+dot-prefixed, or unknown tool-state entries. In particular, a validly
+named `.pub` symlink produces E103 without resolving its target. A
+subdirectory in `.engram/pubkeys/` produces E111 without reading its
+tree. A validly named regular declaration requires its exact blob bytes
+for core §2.7, including the final LF.
 
 Only a traversable `40000` entry requires a tree. Only a logical-input
 `100644` or `100755` entry requires a blob. A zero- or one-parent commit

@@ -32,6 +32,7 @@ func runClone(ctx context.Context, invocation *cli.Invocation) cli.Result {
 	if err != nil {
 		return acquireFailure(err, "clone managed store")
 	}
+	establishCheckout(cloned.Root)
 	switch {
 	case cloned.Validation.Status == checker.StatusIndeterminate:
 		return cli.Result{Outcome: cli.OutcomeIndeterminate, Value: cloned}

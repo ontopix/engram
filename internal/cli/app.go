@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"sync"
 
+	"github.com/ontopix/engram/internal/optemp"
 	engramversion "github.com/ontopix/engram/internal/version"
 )
 
@@ -49,6 +51,10 @@ type App struct {
 	// makes parser invocations pure while allowing embedders and tests to supply
 	// a bounded reader instead of inheriting process-global state.
 	Stdin io.Reader
+	// Getenv reads ENGRAM_DEBUG and ENGRAM_TMPDIR. Nil reads no environment,
+	// so library callers and tests are independent of the host; the
+	// executable sets it to os.Getenv.
+	Getenv func(string) string
 }
 
 func NewApp() *App {
@@ -89,18 +95,37 @@ func (a *App) Run(ctx context.Context, arguments []string, stdout, stderr io.Wri
 	if parseFailure != nil {
 		return writeParseFailure(stdout, stderr, a.Model, parseFailure)
 	}
+	if envError := a.applyEnvironment(&invocation.Globals); envError != nil {
+		return writeFailure(stdout, stderr, invocation.Globals, invocation.CommandName(), envError)
+	}
 	if invocation.Globals.Help {
 		if writeError := WriteHelp(stdout, a.Model, invocation); writeError != nil {
-			return writeFailure(stdout, stderr, invocation.Globals.Format, invocation.CommandName(), &ProtocolError{Kind: ErrorIO, Message: writeError.Error()})
+			return writeFailure(stdout, stderr, invocation.Globals, invocation.CommandName(), &ProtocolError{Kind: ErrorIO, Message: writeError.Error()})
 		}
 		return OutcomeOK.ExitStatus()
 	}
 
 	handler, ok := a.Handlers[invocation.Command.Name]
 	if !ok {
-		return writeFailure(stdout, stderr, invocation.Globals.Format, invocation.CommandName(), &ProtocolError{Kind: ErrorInternal, Message: "missing command handler"})
+		return writeFailure(stdout, stderr, invocation.Globals, invocation.CommandName(), &ProtocolError{Kind: ErrorInternal, Message: "missing command handler"})
 	}
+	// A workspace kept by debug mode is named only on standard error, once,
+	// after the handler returns; JSON results never carry its path.
+	var keptMu sync.Mutex
+	var kept []string
+	ctx = optemp.WithReporter(ctx, func(path string) {
+		keptMu.Lock()
+		defer keptMu.Unlock()
+		kept = append(kept, path)
+	})
 	result := handler.Run(ctx, invocation)
+	if invocation.Globals.Debug {
+		keptMu.Lock()
+		for _, path := range kept {
+			fmt.Fprintln(stderr, optemp.KeptMessage(path))
+		}
+		keptMu.Unlock()
+	}
 	if result.Outcome == "" {
 		result.Outcome = OutcomeError
 	}
@@ -109,6 +134,7 @@ func (a *App) Run(ctx context.Context, arguments []string, stdout, stderr io.Wri
 	}
 	if invocation.Globals.Format == FormatJSON {
 		envelope := NewEnvelope(invocation.CommandName(), result.Outcome, result.Value, result.Error)
+		envelope.Debug = invocation.Globals.Debug
 		if writeError := WriteEnvelope(stdout, envelope); writeError != nil {
 			fmt.Fprintf(stderr, "engram: %s\n", writeError)
 			return OutcomeError.ExitStatus()
@@ -152,10 +178,10 @@ func (a *App) Run(ctx context.Context, arguments []string, stdout, stderr io.Wri
 
 func writeParseFailure(stdout, stderr io.Writer, model *Model, failed *ParseFailure) int {
 	if failed.Globals.Format == FormatJSON {
-		return writeFailure(stdout, stderr, failed.Globals.Format, failed.Command, failed.Error)
+		return writeFailure(stdout, stderr, failed.Globals, failed.Command, failed.Error)
 	}
 	if failed.Help == nil && len(failed.Suggestions) == 0 {
-		return writeFailure(stdout, stderr, failed.Globals.Format, failed.Command, failed.Error)
+		return writeFailure(stdout, stderr, failed.Globals, failed.Command, failed.Error)
 	}
 	wroteSection := false
 	if !failed.HelpOnly {
@@ -189,9 +215,10 @@ func writeSuggestions(writer io.Writer, suggestions []string) {
 	}
 }
 
-func writeFailure(stdout, stderr io.Writer, format OutputFormat, command *CommandName, protocolError *ProtocolError) int {
-	if format == FormatJSON {
+func writeFailure(stdout, stderr io.Writer, globals GlobalOptions, command *CommandName, protocolError *ProtocolError) int {
+	if globals.Format == FormatJSON {
 		envelope := NewEnvelope(command, OutcomeError, nil, protocolError)
+		envelope.Debug = globals.Debug
 		if writeError := WriteEnvelope(stdout, envelope); writeError != nil {
 			fmt.Fprintf(stderr, "engram: %s\n", writeError)
 		}
@@ -199,4 +226,28 @@ func writeFailure(stdout, stderr io.Writer, format OutputFormat, command *Comman
 	}
 	fmt.Fprintf(stderr, "engram: %s\n", protocolError.Message)
 	return OutcomeError.ExitStatus()
+}
+
+// applyEnvironment merges ENGRAM_DEBUG and ENGRAM_TMPDIR into globals. The
+// command line wins: --tmp-dir overrides ENGRAM_TMPDIR, and --debug cannot be
+// turned off by the environment. ENGRAM_DEBUG accepts 1 (on), 0 or empty
+// (off); any other value is a usage error.
+func (a *App) applyEnvironment(globals *GlobalOptions) *ProtocolError {
+	if a.Getenv == nil {
+		return nil
+	}
+	switch value := a.Getenv("ENGRAM_DEBUG"); value {
+	case "", "0":
+	case "1":
+		globals.Debug = true
+	default:
+		return usageError("ENGRAM_DEBUG must be 1, 0 or empty")
+	}
+	if !globals.TmpDirSet {
+		if value := a.Getenv("ENGRAM_TMPDIR"); value != "" {
+			globals.TmpDir = value
+			globals.TmpDirSet = true
+		}
+	}
+	return nil
 }

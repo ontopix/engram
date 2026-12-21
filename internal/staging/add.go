@@ -19,6 +19,7 @@ import (
 	"github.com/ontopix/engram/internal/changeset"
 	"github.com/ontopix/engram/internal/checker"
 	"github.com/ontopix/engram/internal/fileidentity"
+	"github.com/ontopix/engram/internal/gitenv"
 	"github.com/ontopix/engram/internal/gitraw"
 	"github.com/ontopix/engram/internal/managedread"
 	"github.com/ontopix/engram/internal/rendezvous"
@@ -233,7 +234,7 @@ func (a *Adder) Add(ctx context.Context, store *managedread.Store, selections []
 		}
 	}()
 
-	audit, err := store.AuditAccepted(ctx)
+	audit, err := store.AuditSummary(ctx)
 	if err != nil {
 		return Result{}, err
 	}
@@ -521,6 +522,11 @@ func existsLogical(name string, view *managedread.SnapshotView) bool {
 	if _, exists := view.Snapshot.Tree.Files[name]; exists {
 		return true
 	}
+	// Configuration directories are absent from the content directory list.
+	// Re-selecting a directory of already staged declarations is a no-op.
+	if path.Base(name) == "pubkeys" && path.Base(path.Dir(name)) == ".engram" {
+		return view.Snapshot.Tree.Boundaries[name] == snapshot.KindDirectory
+	}
 	for _, directory := range view.Snapshot.Tree.Directories {
 		if directory == name {
 			return true
@@ -685,15 +691,7 @@ func sameOID(left, right *gitraw.OID) bool {
 }
 
 func isolatedEnvironment(environment []string, indexPath string) []string {
-	result := make([]string, 0, len(environment)+9)
-	for _, item := range environment {
-		name, _, _ := strings.Cut(item, "=")
-		upper := strings.ToUpper(name)
-		if strings.HasPrefix(upper, "GIT_") || strings.HasPrefix(upper, "ENGRAM_") {
-			continue
-		}
-		result = append(result, item)
-	}
+	result := gitenv.Local(environment)
 	result = append(result,
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL="+os.DevNull,

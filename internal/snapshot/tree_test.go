@@ -4,6 +4,7 @@ import (
 	"errors"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 )
 
@@ -563,5 +564,97 @@ func TestUnicodeCollisionAndAdvisoryHelpers(t *testing.T) {
 	}
 	if ValidTypeSlug("bad--type") || !ValidTypeSlug("good-type2") {
 		t.Fatal("type slug validation is incorrect")
+	}
+}
+
+func TestPubkeyFilesAtContentScopes(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("x", 63) + ".pub"
+	data := []byte{0xff, 0, '\r', '\n'} // Only the projection is under test.
+	source := memorySource{
+		".":                             {kind: KindDirectory},
+		".engram":                       {kind: KindDirectory},
+		".engram/pubkeys":               {kind: KindDirectory},
+		".engram/pubkeys/0.pub":         {kind: KindRegular, data: data},
+		".engram/pubkeys/" + long:       {kind: KindRegular, data: data},
+		".engram/other":                 {kind: KindDirectory},
+		".engram/other/a.pub":           {kind: KindRegular},
+		"team":                          {kind: KindDirectory},
+		"team/.engram":                  {kind: KindDirectory},
+		"team/.engram/pubkeys":          {kind: KindDirectory},
+		"team/.engram/pubkeys/a_-0.pub": {kind: KindRegular, data: data},
+		"team/a.pub":                    {kind: KindRegular},
+	}
+	tree, err := Load(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tree.Issues) != 0 || !reflect.DeepEqual(tree.Directories, []string{".", "team"}) || len(tree.Files) != 4 {
+		t.Fatalf("unexpected projection: %#v", tree)
+	}
+	for _, name := range []string{".engram/pubkeys/0.pub", ".engram/pubkeys/" + long, "team/.engram/pubkeys/a_-0.pub"} {
+		if got := tree.Files[name]; !reflect.DeepEqual(got, File{Path: name, Role: RolePubkey, Data: data}) {
+			t.Errorf("declaration %q = %#v", name, got)
+		}
+	}
+	if file, ok := tree.Files["team/a.pub"]; !ok || file.Role != RoleAsset {
+		t.Fatal("ordinary .pub asset was misclassified")
+	}
+}
+
+func TestPubkeyLayoutPrecedence(t *testing.T) {
+	t.Parallel()
+	const dir = "team/.engram/pubkeys"
+	for _, tc := range []struct {
+		name string
+		kind Kind
+		code string
+	}{
+		{"", KindRegular, "E111"},
+		{"", KindSpecial, "E111"},
+		{"", KindSymlink, "E103"},
+		{"a.pub", KindSymlink, "E103"},
+		{".git", KindDirectory, "E110"},
+		{".git", KindSymlink, "E110"},
+		{"a.pub", KindSpecial, "E111"},
+		{"a.pub", KindDirectory, "E111"},
+		{"subdir", KindDirectory, "E111"},
+		{"UPPER.pub", KindSymlink, "E111"},
+		{"_a.pub", KindRegular, "E111"},
+		{"-a.pub", KindRegular, "E111"},
+		{"a.PUB", KindRegular, "E111"},
+		{"a.pub.pub", KindRegular, "E111"},
+		{"a.pub\n", KindRegular, "E111"},
+		{".pub", KindRegular, "E111"},
+		{".hidden", KindRegular, "E111"},
+		{"café.pub", KindRegular, "E111"},
+		{"\xff.pub", KindRegular, "E111"},
+		{strings.Repeat("a", 64) + ".pub", KindRegular, "E111"},
+	} {
+		source := memorySource{
+			".":            {kind: KindDirectory},
+			"team":         {kind: KindDirectory},
+			"team/.engram": {kind: KindDirectory},
+			dir:            {kind: KindDirectory},
+		}
+		entry := dir
+		if tc.name != "" {
+			entry += "/" + tc.name
+		}
+		source[entry] = memoryNode{kind: tc.kind}
+		if tc.kind == KindDirectory {
+			source[entry+"/hidden.pub"] = memoryNode{kind: KindSymlink}
+		}
+		tree, err := Load(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := Issue{Code: tc.code, Path: dir}
+		if tc.code == "E103" || tc.code == "E110" {
+			want.Path = entry
+		}
+		if len(tree.Files) != 0 || !reflect.DeepEqual(tree.Issues, []Issue{want}) || tree.Boundaries[entry+"/hidden.pub"] != 0 {
+			t.Errorf("name=%q kind=%d: tree=%#v, want %v", tc.name, tc.kind, tree, want)
+		}
 	}
 }

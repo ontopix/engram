@@ -1210,3 +1210,67 @@ func equalStrings(left, right []string) bool {
 func shellQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
 }
+
+func TestCommitVersionsPubkeys(t *testing.T) {
+	f := newManagedFixture(t, gitraw.SHA1, "")
+	alice := readFile(t, filepath.Join("..", "snapshot", "testdata", "alice.pub"))
+	bob := readFile(t, filepath.Join("..", "snapshot", "testdata", "bob.pub"))
+	const first = ".engram/pubkeys/alice.pub"
+	const second = "topics/.engram/pubkeys/alias.pub"
+	for _, name := range []string{first, second} {
+		writeFile(t, filepath.Join(f.root, filepath.FromSlash(name)), alice, 0o644)
+	}
+	gitRun(t, f.root, "add", first, second)
+	commit := func(ctx context.Context, want ...changeset.Change) {
+		t.Helper()
+		result, err := f.engine.Commit(ctx, Request{Store: f.root, Message: "Update public declarations"})
+		if err != nil || result == nil || !result.Created || result.Validation == nil || result.Validation.HasErrors() || !slices.Equal(result.Changes, want) {
+			t.Fatalf("commit = %#v, %v", result, err)
+		}
+		assertNoTransactionArtifacts(t, f.root)
+	}
+	both := map[string][]byte{first: alice, second: alice}
+	commit(expectKeyApproval(t, f, nil, both),
+		changeset.Change{Operation: changeset.Added, Path: first}, changeset.Change{Operation: changeset.Added, Path: second})
+	writeFile(t, filepath.Join(f.root, filepath.FromSlash(first)), bob, 0o644)
+	if err := os.Remove(filepath.Join(f.root, filepath.FromSlash(second))); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, f.root, "add", "-u")
+	commit(expectKeyApproval(t, f, both, map[string][]byte{first: bob}),
+		changeset.Change{Operation: changeset.Modified, Path: first}, changeset.Change{Operation: changeset.Deleted, Path: second})
+	for revision, want := range map[string][]byte{"HEAD:" + first: bob, "HEAD^:" + first: alice, "HEAD^:" + second: alice} {
+		if got, err := gitCombined(f.root, "show", revision); err != nil || !bytes.Equal(got, want) {
+			t.Errorf("wrong committed bytes for %s: %v", revision, err)
+		}
+	}
+	if got := gitOutput(t, f.root, "ls-tree", "HEAD", "--", second); got != "" {
+		t.Fatalf("deleted declaration still present: %s", got)
+	}
+}
+
+func TestCommitRejectsPrunedPubkeyBeforeNoOpOrSealing(t *testing.T) {
+	f := newManagedFixture(t, gitraw.SHA1, "")
+	before := gitOutput(t, f.root, "rev-parse", "HEAD")
+	const invalid = ".engram/pubkeys/not-allowed.txt"
+	writeFile(t, filepath.Join(f.root, filepath.FromSlash(invalid)), []byte("unobserved\n"), 0o644)
+	candidate, err := checker.CheckFS(f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(result *Result, err error) {
+		t.Helper()
+		if !errors.Is(err, ErrValidation) || result == nil || result.Created || result.Changes != nil || result.Validation == nil ||
+			result.Validation.Status != checker.StatusIndeterminate || len(result.Validation.Findings) != 1 ||
+			result.Validation.Findings[0].Code != "E111" || result.Validation.Findings[0].Path != ".engram/pubkeys" {
+			t.Fatalf("commit = %#v, %v", result, err)
+		}
+		if f.trust.callCount() != 0 || gitOutput(t, f.root, "rev-parse", "HEAD") != before {
+			t.Fatal("invalid declaration reached preparation or moved the accepted ref")
+		}
+		assertNoTransactionArtifacts(t, f.root)
+	}
+	check(f.engine.CommitImage(t.Context(), ImageRequest{Store: f.root, Candidate: candidate, Message: "Invalid image"}))
+	gitRun(t, f.root, "add", invalid)
+	check(f.engine.Commit(t.Context(), Request{Store: f.root, Message: "Invalid index"}))
+}

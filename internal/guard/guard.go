@@ -15,9 +15,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strings"
 
 	"github.com/ontopix/engram/internal/fileidentity"
+	"github.com/ontopix/engram/internal/gitenv"
 	"github.com/ontopix/engram/internal/gitraw"
 )
 
@@ -535,15 +535,7 @@ func syncRoot(root *os.Root) error {
 }
 
 func isolatedEnvironment(environment []string) []string {
-	result := make([]string, 0, len(environment)+7)
-	for _, item := range environment {
-		name, _, _ := strings.Cut(item, "=")
-		upper := strings.ToUpper(name)
-		if strings.HasPrefix(upper, "GIT_") || strings.HasPrefix(upper, "ENGRAM_") {
-			continue
-		}
-		result = append(result, item)
-	}
+	result := gitenv.Local(environment)
 	return append(result,
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL="+os.DevNull,

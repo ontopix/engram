@@ -71,12 +71,10 @@ func MarshalInput(changes []changeset.Change) ([]byte, error) {
 // comparison are rejected on case-insensitive hosts by the caller-selected
 // flag.
 //
-// The variable named by an HTTPS credential grant (networkgit's
-// ENGRAM_HTTPS_TOKEN_ENV) is also removed. The grant authorizes engram's
-// own repository-network Git processes; a preparation hook never acquires
-// synchronization authority, so it never receives the token.
+// Also remove the token and proxy variables selected by HTTPS grants.
+// A preparation hook never acquires synchronization authority.
 func Environment(inherited []string, base, candidate string, caseInsensitiveHost bool) ([]string, error) {
-	granted := grantedTokenVariables(inherited, caseInsensitiveHost)
+	granted := grantedHTTPSVariables(inherited, caseInsensitiveHost)
 	seen := make(map[string]struct{})
 	result := make([]string, 0, len(inherited)+3)
 	for _, item := range inherited {
@@ -152,21 +150,24 @@ func asciiUpper(value string) string {
 	return string(result)
 }
 
-// tokenGrantVariable mirrors networkgit.TokenEnvVariable. It is repeated here
-// so the byte-level hook contract keeps no dependency on network code.
-const tokenGrantVariable = "ENGRAM_HTTPS_TOKEN_ENV"
+// Keep the byte-level hook contract independent of network code.
+const (
+	tokenGrantVariable = "ENGRAM_HTTPS_TOKEN_ENV"
+	proxyGrantVariable = "ENGRAM_HTTPS_PROXY_ENV"
+)
 
-// grantedTokenVariables returns every variable name an inherited HTTPS
-// credential grant designates. Every grant entry counts, so an ambiguous or
+// grantedHTTPSVariables returns every variable name an inherited HTTPS
+// grant designates. Every grant entry counts, so an ambiguous or
 // duplicated grant removes more rather than less.
-func grantedTokenVariables(inherited []string, caseInsensitiveHost bool) map[string]struct{} {
+func grantedHTTPSVariables(inherited []string, caseInsensitiveHost bool) map[string]struct{} {
 	result := make(map[string]struct{})
 	for _, item := range inherited {
 		name, value, found := strings.Cut(item, "=")
 		if !found || value == "" {
 			continue
 		}
-		if environmentKey(name, caseInsensitiveHost) != environmentKey(tokenGrantVariable, caseInsensitiveHost) {
+		key := environmentKey(name, caseInsensitiveHost)
+		if key != tokenGrantVariable && key != proxyGrantVariable {
 			continue
 		}
 		result[environmentKey(value, caseInsensitiveHost)] = struct{}{}

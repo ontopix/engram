@@ -4,10 +4,10 @@ package managedread
 // test verifies their digests. These identify the rules, never evidence of
 // the current availability of a commit or its dependencies.
 const (
-	acceptedAuditCoreRevision     = "2026-12-14"
-	acceptedAuditCoreSHA256       = "3caa20fad432d7c41ef03e3a630d31d7d501c8968e86ce3e12775a7fc749a5c0"
-	acceptedAuditGitRevision      = "2026-11-11"
-	acceptedAuditGitSHA256        = "ae33d291978acf77ce7c6e72d8b9ffe3bccd19a3abb24837b00f56d1d905ee94"
+	acceptedAuditCoreRevision     = "2026-12-15"
+	acceptedAuditCoreSHA256       = "be3fa35fcad7380dabb1df963473d6c9b830b26db830642a5c67fa58b1667f97"
+	acceptedAuditGitRevision      = "2026-12-15"
+	acceptedAuditGitSHA256        = "753fbb2a8f2c5005e38a20426dac9ce39f8cc3e9337658a68672a08718e0f7a1"
 	acceptedAuditRoutinesRevision = "2026-12-09"
 	acceptedAuditRoutinesSHA256   = "f10f166d811c7a0c5ca126963c7bef105f008e1c2d22cfaf09fa7695b674a641"
 
@@ -15,3 +15,7 @@ const (
 		";annex-git/v1@" + acceptedAuditGitRevision + "@sha256:" + acceptedAuditGitSHA256 +
 		";annex-routines/v2@" + acceptedAuditRoutinesRevision + "@sha256:" + acceptedAuditRoutinesSHA256
 )
+
+// AuditRules identifies the semantics of a checked transition. A caller
+// reusing a sealed result must independently reestablish its exact inputs.
+const AuditRules = acceptedAuditRuleSetIdentity

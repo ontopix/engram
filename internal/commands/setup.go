@@ -10,6 +10,8 @@ import (
 	"github.com/ontopix/engram/internal/cli"
 	"github.com/ontopix/engram/internal/harness"
 	"github.com/ontopix/engram/internal/projectsetup"
+	"github.com/ontopix/engram/internal/transport"
+	"github.com/ontopix/engram/internal/userconfig"
 )
 
 // RegisterSetup installs the project-scoped agent harness workflow.
@@ -44,6 +46,13 @@ func runSetup(ctx context.Context, invocation *cli.Invocation) cli.Result {
 	result, err := projectsetup.Run(ctx, projectsetup.Options{
 		Project: project, Harness: harnessName, MemoryFile: memoryFileOption,
 		DryRun: invocation.Options.Has("dry-run"), ValidationScope: validationScope,
+		DefaultHarness: func() (string, error) {
+			preferences, err := userconfig.LoadPreferences()
+			if err != nil {
+				return "", err
+			}
+			return preferences.Harness.Value, nil
+		},
 	})
 	if err != nil {
 		switch {
@@ -62,6 +71,8 @@ func runSetup(ctx context.Context, invocation *cli.Invocation) cli.Result {
 		switch {
 		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 			kind = cli.ErrorCancelled
+		case errors.Is(err, transport.ErrPlaintext):
+			kind = cli.ErrorTrust
 		case errors.Is(err, projectsetup.ErrUsage), errors.Is(err, harness.ErrUnsupported), acquire.KindOf(err) == acquire.ErrorUsage:
 			kind = cli.ErrorUsage
 		case errors.Is(err, projectsetup.ErrConfig), errors.Is(err, projectsetup.ErrConflict), errors.Is(err, harness.ErrConflict):

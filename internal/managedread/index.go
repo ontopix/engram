@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ontopix/engram/internal/checker"
+	"github.com/ontopix/engram/internal/gitenv"
 	"github.com/ontopix/engram/internal/gitraw"
 	"github.com/ontopix/engram/internal/snapshot"
 )
@@ -69,6 +70,11 @@ func prunedIndexPaths(entries map[string]IndexEntry) []string {
 				pruned = append(pruned, name)
 				break
 			}
+			// The pubkeys walker rejects any subdirectory, including one
+			// named .engram. Its descendants must stay unobserved.
+			if component == "pubkeys" && path.Base(directory) == ".engram" {
+				break
+			}
 			if directory == "." {
 				directory = component
 			} else {
@@ -88,7 +94,7 @@ func indexPrunedWithoutCoreFinding(directory, name string, mode gitraw.TreeMode)
 	}
 	if strings.HasSuffix(directory, "/.engram") || directory == ".engram" {
 		switch name {
-		case "root.yaml", "schemas":
+		case "root.yaml", "schemas", "pubkeys":
 			return false
 		case "hooks", "routines", "cache":
 			return directory == ".engram" && name == "cache" && mode == gitraw.ModeDirectory
@@ -114,15 +120,7 @@ func stderrError(value []byte) error {
 }
 
 func isolatedGitEnvironment(environment []string) []string {
-	result := make([]string, 0, len(environment)+8)
-	for _, item := range environment {
-		name, _, _ := strings.Cut(item, "=")
-		upper := strings.ToUpper(name)
-		if strings.HasPrefix(upper, "GIT_") || strings.HasPrefix(upper, "ENGRAM_") {
-			continue
-		}
-		result = append(result, item)
-	}
+	result := gitenv.Local(environment)
 	return append(result,
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL="+os.DevNull,

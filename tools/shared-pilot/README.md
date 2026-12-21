@@ -1,5 +1,9 @@
 # Shared-memory acceptance lab
 
+For the local encrypted transport experiment, use the separate
+[encrypted rehearsal and two-machine checklist](encrypted.md). The
+commands on this page operate on plaintext managed repositories.
+
 Run from the source checkout on Linux or macOS with Git, Python 3.9+ and two
 trusted CLI builds. The lab accepts executable paths only. It never uses an
 operator remote. Every run creates separate homes and clones, a disposable

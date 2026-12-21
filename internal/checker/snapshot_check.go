@@ -11,6 +11,7 @@ import (
 
 	"github.com/ontopix/engram/internal/documentprofile"
 	"github.com/ontopix/engram/internal/markdownprofile"
+	"github.com/ontopix/engram/internal/pubkeys"
 	"github.com/ontopix/engram/internal/schemaprofile"
 	"github.com/ontopix/engram/internal/snapshot"
 	"github.com/ontopix/engram/internal/typeref"
@@ -32,6 +33,15 @@ func CheckSource(source snapshot.Source) (*Snapshot, error) {
 	tree, err := snapshot.Load(source)
 	if err != nil {
 		return nil, err
+	}
+	return CheckTree(tree)
+}
+
+// CheckTree validates an already projected tree. The snapshot takes
+// ownership of the tree and its file data.
+func CheckTree(tree *snapshot.Tree) (*Snapshot, error) {
+	if tree == nil {
+		return nil, fmt.Errorf("missing projected tree")
 	}
 	analysis := &snapshotAnalysis{
 		tree:      tree,
@@ -78,7 +88,7 @@ type snapshotAnalysis struct {
 
 func (a *snapshotAnalysis) run() error {
 	for _, issue := range a.tree.Issues {
-		a.findings.add(issue.Code, issue.Path, routineLayoutDetail(a.tree, issue))
+		a.findings.add(issue.Code, issue.Path, layoutDetail(a.tree, issue))
 	}
 	a.checkMapsPresent()
 	a.checkAdvisoryNames()
@@ -86,6 +96,7 @@ func (a *snapshotAnalysis) run() error {
 	if err := a.checkManifest(); err != nil {
 		return err
 	}
+	a.checkPubkeys()
 	a.collectRoutines()
 	a.checkRetiredRoutines()
 	a.parseDocuments()
@@ -100,6 +111,24 @@ func (a *snapshotAnalysis) run() error {
 	a.checkCatalogs()
 	a.checkRoutineListings()
 	return nil
+}
+
+// Only the traversal can reject a boundary. Content findings leave the
+// byte-exact files available for changesets and preparation.
+func (a *snapshotAnalysis) checkPubkeys() {
+	files := make(map[string][]byte)
+	for name, file := range a.tree.Files {
+		if file.Role == snapshot.RolePubkey {
+			files[name] = file.Data
+		}
+	}
+	if len(files) == 0 {
+		return
+	}
+	_, diagnostics := pubkeys.BuildWithDiagnostics(files)
+	for _, diagnostic := range diagnostics {
+		a.findings.add("E111", diagnostic.Path, diagnostic.Err.Error())
+	}
 }
 
 func (a *snapshotAnalysis) checkMapsPresent() {
@@ -134,9 +163,10 @@ func (a *snapshotAnalysis) checkAdvisoryNames() {
 
 func (a *snapshotAnalysis) checkText() {
 	for name, file := range a.tree.Files {
-		// Assets, opaque routine support files, and retired declarations
-		// are never decoded.
-		if file.Role == snapshot.RoleAsset || file.Role == snapshot.RoleRoutineSupport || file.Role == snapshot.RoleRetiredRoutine {
+		// Public key declarations have their own exact byte grammar.
+		// The other excluded files are opaque.
+		switch file.Role {
+		case snapshot.RoleAsset, snapshot.RoleRoutineSupport, snapshot.RoleRetiredRoutine, snapshot.RolePubkey:
 			continue
 		}
 		if err := documentprofile.ValidateText(file.Data); err != nil {
@@ -336,9 +366,14 @@ func routineDirectoryOf(logicalPath string) (string, bool) {
 	return "", false
 }
 
-// routineLayoutDetail explains a traversal finding in a routine tree. The
-// text is diagnostic only: identity stays the issue's code and path.
-func routineLayoutDetail(tree *snapshot.Tree, issue snapshot.Issue) string {
+// layoutDetail explains a traversal finding without changing its identity.
+func layoutDetail(tree *snapshot.Tree, issue snapshot.Issue) string {
+	if issue.Code == "E111" {
+		if tree.Boundaries[issue.Path] != snapshot.KindDirectory {
+			return "pubkeys boundary is not a real directory"
+		}
+		return "pubkeys admits only direct regular files named <name>.pub with <name> matching [a-z0-9][a-z0-9_-]{0,62}"
+	}
 	if issue.Code != "E309" {
 		return ""
 	}

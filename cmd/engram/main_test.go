@@ -247,11 +247,78 @@ func TestExecutableRealCommandSurface(t *testing.T) {
 	run("config.sync.revoke", "ok", 0,
 		[]string{"--store", clone, "config", "sync", "revoke", "--format", "json"},
 		"changed", "grant")
+	run("config.encryption.set", "ok", 0,
+		[]string{"--store", clone, "config", "encryption", "set", "--private-key", filepath.Join(workspace, "me.key"), "--password-env", "MY_KEY_PASSWORD", "--format", "json"},
+		"changed", "encryption")
+	run("config.encryption.show", "ok", 0,
+		[]string{"--store", clone, "config", "encryption", "show", "--format", "json"},
+		"encryption")
+	run("config.encryption.unset", "ok", 0,
+		[]string{"--store", clone, "config", "encryption", "unset", "--format", "json"},
+		"changed", "encryption")
+	run("config.revoke", "ok", 0,
+		[]string{"--store", clone, "config", "revoke", "--format", "json"},
+		"changed", "removed")
+	run("config.prune", "ok", 0,
+		[]string{"config", "prune", "--dry-run", "--format", "json"},
+		"changed", "dry_run", "kept", "removed")
+	run("config.migrate", "ok", 0,
+		[]string{"config", "migrate", "--dry-run", "--format", "json"},
+		"checkout_created", "dropped", "dry_run", "ignored", "kept", "needed", "renamed", "sources")
 
 	// One actual handler failure complements the protocol-level 0/1/2/3
 	// outcome cases above and proves a typed command error survives the binary.
 	assertExecutableError(t, binary, root, environment, "add", "usage",
 		[]string{"--store", store, "add", "../outside", "--format", "json"})
+
+	// Resolving public keys works without a private key or stdin.
+	covered["key.list"]++
+	t.Run("key.list/no-declarations", func(t *testing.T) {
+		outer := assertExecutableResult(t, binary, root, environment, "key.list", "ok", 0,
+			[]string{"-s", store, "key", "list", "--path", ".", "--format", "json"},
+			"transport", "encryption")
+		result, _ := outer["encryption"].(map[string]any)
+		keys, ok := result["keys"].([]any)
+		_, profile := result["profile"].(string)
+		if !ok || len(keys) != 0 || !profile || result["state"] != "resolved" || result["recovery_required"] != false {
+			t.Fatalf("unexpected key resolution: %#v", result)
+		}
+	})
+
+	// Every command that needs a private key refuses a missing key file
+	// before checking the platform, opening input files or creating state.
+	const encryptedRemote = "https://example.invalid/repo.git"
+	pin := strings.Repeat("a", 64)
+	missing := []string{"--private-key", "missing.key", "--no-input"}
+	for _, test := range []struct {
+		command, kind string
+		args          []string
+	}{
+		{"key.public", "trust", []string{"key", "public", "--out", "key.pub"}},
+		{"key.password", "trust", []string{"key", "password", "--no-password"}},
+		{"key.new", "usage", []string{"key", "new", "--out", "member.key", "--no-input"}},
+		{"key.import", "trust", []string{"key", "import", "--home", "home", "--out", "member.key", "--no-password"}},
+		{"backup", "trust", []string{"-s", store, "backup", "--pending", "--out", "archive"}},
+		{"restore", "trust", []string{"-s", store, "restore", "--pending", "--in", "archive", "--expect-backup", strings.Repeat("a", 64), "--to", "review"}},
+		{"export", "trust", []string{"export", "--encrypted", encryptedRemote, "target", "--ref", "refs/heads/main", "--pin", pin}},
+	} {
+		covered[test.command]++
+		t.Run(test.command+"/missing-key", func(t *testing.T) {
+			dir := t.TempDir()
+			args := append([]string{"--format", "json"}, test.args...)
+			if test.command != "key.new" && test.command != "key.import" {
+				args = append(args, missing...)
+			}
+			envelope := assertExecutableError(t, binary, dir, environment, test.command, test.kind, args)
+			result, ok := envelope["result"].(map[string]any)
+			if !ok || len(result) != 0 {
+				t.Fatalf("key failure exposed a result: %#v", result)
+			}
+			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+				t.Fatalf("unexpected state after key failure: %v, %v", entries, err)
+			}
+		})
+	}
 
 	model := cli.DefaultModel()
 	if len(covered) != len(model.Commands) {
@@ -259,7 +326,7 @@ func TestExecutableRealCommandSurface(t *testing.T) {
 	}
 	for _, specification := range model.Commands {
 		if covered[string(specification.Name)] == 0 {
-			t.Errorf("compiled-binary success coverage is missing %s", specification.Name)
+			t.Errorf("compiled-binary coverage is missing %s", specification.Name)
 		}
 	}
 }
@@ -289,7 +356,7 @@ func assertExecutableResult(t *testing.T, binary, directory string, environment 
 	return result
 }
 
-func assertExecutableError(t *testing.T, binary, directory string, environment []string, command, kind string, arguments []string) {
+func assertExecutableError(t *testing.T, binary, directory string, environment []string, command, kind string, arguments []string) map[string]any {
 	t.Helper()
 	envelope := runExecutableEnvelope(t, binary, directory, environment, 2, arguments...)
 	if envelope["command"] != command || envelope["outcome"] != "error" {
@@ -299,6 +366,7 @@ func assertExecutableError(t *testing.T, binary, directory string, environment [
 	if !ok || protocolError["kind"] != kind {
 		t.Fatalf("protocol error = %#v, want kind %q", envelope["error"], kind)
 	}
+	return envelope
 }
 
 func runExecutableEnvelope(t *testing.T, binary, directory string, environment []string, wantStatus int, arguments ...string) map[string]any {
@@ -352,6 +420,7 @@ func executableTestEnvironment(t *testing.T) []string {
 		"USERPROFILE":     home,
 		"XDG_CONFIG_HOME": filepath.Join(configuration, "config"),
 		"XDG_DATA_HOME":   filepath.Join(configuration, "data"),
+		"XDG_STATE_HOME":  filepath.Join(configuration, "state"),
 	})
 }
 

@@ -533,3 +533,57 @@ func appendTo(t *testing.T, name, suffix string) {
 		t.Fatal(err)
 	}
 }
+
+func TestAddPubkeysByPathDirectoryAndAll(t *testing.T) {
+	root := fixture(t, false)
+	data, err := os.ReadFile(filepath.Join("..", "snapshot", "testdata", "alice.pub"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const first = ".engram/pubkeys/alice.pub"
+	const second = "topics/.engram/pubkeys/local.pub"
+	for _, name := range []string{first, second} {
+		host := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(host), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(host, data, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []changeset.Change{{Operation: changeset.Added, Path: first}, {Operation: changeset.Added, Path: second}}
+	for i, path := range []string{first, "topics/.engram/pubkeys"} {
+		result, err := Add(t.Context(), open(t, root), []string{path}, false)
+		if err != nil || !result.Changed || !reflect.DeepEqual(result.Staged, want[:i+1]) {
+			t.Fatalf("add %s = %#v, %v", path, result, err)
+		}
+		if git(t, root, "show", ":"+want[i].Path) != string(data) || !strings.HasPrefix(git(t, root, "ls-files", "--stage", want[i].Path), "100644 ") {
+			t.Fatalf("wrong staged bytes or mode for %s", want[i].Path)
+		}
+	}
+	if result, err := Add(t.Context(), open(t, root), []string{".engram/pubkeys"}, false); err != nil || result.Changed {
+		t.Fatalf("repeated directory add = %#v, %v", result, err)
+	}
+	if err := os.Remove(filepath.Join(root, filepath.FromSlash(second))); err != nil {
+		t.Fatal(err)
+	}
+	result, err := Add(t.Context(), open(t, root), nil, true)
+	if err != nil || !result.Changed || !reflect.DeepEqual(result.Staged, want[:1]) {
+		t.Fatalf("add all = %#v, %v", result, err)
+	}
+
+	index := filepath.Join(root, ".git", "index")
+	before, err := os.ReadFile(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".engram", "pubkeys", "invalid.txt"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Add(t.Context(), open(t, root), nil, true); !errors.Is(err, ErrSelection) {
+		t.Fatalf("invalid layout: %v", err)
+	}
+	if after, err := os.ReadFile(index); err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("rejected add changed the index: %v", err)
+	}
+}

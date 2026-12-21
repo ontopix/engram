@@ -1,17 +1,15 @@
 package commands
 
 import (
-	"os"
-	"path/filepath"
-
 	"github.com/ontopix/engram/internal/cli"
+	"github.com/ontopix/engram/internal/userconfig"
 )
 
 // RegisterReference installs the complete reference command surface and its
 // bounded recovery composition. All trust-aware commands use the same
 // controller-owned registry path.
 func RegisterReference(app *cli.App) {
-	root, err := os.UserConfigDir()
+	trustPath, err := userconfig.TrustPath()
 	if err != nil {
 		registerReferenceBase(app)
 		registerHookConfigurationFailure(app, err)
@@ -19,11 +17,15 @@ func RegisterReference(app *cli.App) {
 		registerAcceptanceFailure(app, err)
 		registerPullFailure(app, err)
 		registerClonesyncFailure(app, err)
+		registerUserConfigFailure(app, err)
 		RegisterDoctor(app)
+		RegisterEncryptedBlock(app)
 		RegisterOperationLease(app)
+		registerEncrypted(app, "")
+		registerKeyApproval(app)
 		return
 	}
-	RegisterReferenceAt(app, filepath.Join(root, "engram", "hook-trust-v1.json"))
+	RegisterReferenceAt(app, trustPath)
 }
 
 // RegisterReferenceAt is the deterministic embedding and test variant.
@@ -34,12 +36,19 @@ func RegisterReferenceAt(app *cli.App, registryPath string) {
 	RegisterAcceptanceAt(app, registryPath)
 	RegisterPullAt(app, registryPath)
 	RegisterClonesyncAt(app, registryPath)
+	RegisterUserConfigAt(app, registryPath)
 	recovery, err := newReferenceRecovery(registryPath)
 	if err != nil {
 		recovery = nil
 	}
 	RegisterDoctorWith(app, recovery, NewSyncGrantInspector(registryPath))
+	wrapDoctorForUserConfig(app, registryPath)
+	RegisterEncryptedBlock(app)
 	RegisterOperationLease(app)
+	// The transport router wraps the leased plaintext handlers: the
+	// encrypted controller locks the clone's private state instead.
+	registerEncrypted(app, registryPath)
+	registerKeyApproval(app)
 }
 
 func registerReferenceBase(app *cli.App) {

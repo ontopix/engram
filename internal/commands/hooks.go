@@ -5,25 +5,24 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
-	"path/filepath"
 
 	"github.com/ontopix/engram/internal/changeset"
 	"github.com/ontopix/engram/internal/checker"
 	"github.com/ontopix/engram/internal/cli"
 	"github.com/ontopix/engram/internal/hooks"
 	"github.com/ontopix/engram/internal/managedread"
+	"github.com/ontopix/engram/internal/userconfig"
 )
 
 // RegisterHooks installs complete-set hook inspection and trust operations
 // using controller-owned configuration outside the selected store.
 func RegisterHooks(app *cli.App) {
-	root, err := os.UserConfigDir()
+	trustPath, err := userconfig.TrustPath()
 	if err != nil {
 		registerHookConfigurationFailure(app, err)
 		return
 	}
-	RegisterHooksAt(app, filepath.Join(root, "engram", "hook-trust-v1.json"))
+	RegisterHooksAt(app, trustPath)
 }
 
 // RegisterHooksAt is the deterministic embedding/test variant of

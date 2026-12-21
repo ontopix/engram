@@ -684,6 +684,15 @@ func releaseAssets(ctx context.Context, root string, tracked map[string]struct{}
 		"CHANGELOG.md", "CONTRIBUTING.md", "LICENSE", "README.md", "SECURITY.md",
 		"SUPPORT.md", "THIRD_PARTY_NOTICES.md", "licenses/go/LICENSE.txt",
 		"licenses/go/PATENTS.txt", "skills/manifest-v1.json", "examples/README.md", "examples/install-package.go",
+		// Bundle the operator's offline instructions and audited helper
+		// sources. Native providers and test identities are never inputs.
+		"internal/encrypted/ageprovider/EXPERIMENT.md", "internal/encrypted/ageprovider/pins.go",
+		"internal/encrypted/controller/README.md", "internal/encrypted/bundle/data.go",
+		"internal/encrypted/githubgit/README.md", "internal/encrypted/labsign/README.md",
+		"tools/ed25519check/README.md", "tools/ed25519check/check.c", "tools/ed25519check/build-linux.sh",
+		"tools/scoped/README.md", "tools/scoped/github-pilot.md", "tools/scoped/rehearse.bash",
+		"tools/scoped/scale.py", "tools/scoped/load.py", "tools/scoped/queue_rehearsal.py", "tools/scoped/pending_rehearsal.py",
+		"tools/scoped/history_rehearsal.py",
 	}
 	for _, tree := range []struct {
 		root       string
@@ -736,7 +745,11 @@ func releaseAssets(ctx context.Context, root string, tracked map[string]struct{}
 				return nil, errors.Join(readErr, fmt.Errorf("release skill asset %s differs from the verified embedded bundle", name))
 			}
 		}
-		result = append(result, asset{name: name, data: data, mode: 0o644})
+		mode := fs.FileMode(0o644)
+		if name == "tools/scoped/rehearse.bash" || name == "tools/ed25519check/build-linux.sh" {
+			mode = 0o755
+		}
+		result = append(result, asset{name: name, data: data, mode: mode})
 	}
 	for _, extra := range []struct {
 		host, name string
@@ -807,8 +820,8 @@ func dependencyLicenseAssets(ctx context.Context, root string, targets []Target)
 		{"github.com/yuin/goldmark", "v1.8.5", "LICENSE", "goldmark.txt"},
 		{"go.yaml.in/yaml/v3", "v3.0.5", "LICENSE", "yaml-v3.txt"},
 		{"go.yaml.in/yaml/v3", "v3.0.5", "NOTICE", "yaml-v3-NOTICE.txt"},
-		{"golang.org/x/text", "v0.14.0", "LICENSE", "golang-x-text.txt"},
-		{"golang.org/x/text", "v0.14.0", "PATENTS", "golang-x-text-PATENTS.txt"},
+		{"golang.org/x/text", "v0.41.0", "LICENSE", "golang-x-text.txt"},
+		{"golang.org/x/text", "v0.41.0", "PATENTS", "golang-x-text-PATENTS.txt"},
 	}
 	expectedClosure := make(map[string]struct{})
 	for _, module := range modules {

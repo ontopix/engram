@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"io/fs"
 	"strconv"
 	"strings"
 	"time"
@@ -23,6 +24,13 @@ type GlobalOptions struct {
 	Quiet        bool
 	Help         bool
 	VersionAlias bool
+	// Debug keeps the operation workspace for diagnosis (--debug or
+	// ENGRAM_DEBUG=1). TmpDir is the explicit temporary root (--tmp-dir or
+	// ENGRAM_TMPDIR); empty selects the platform default. The environment is
+	// applied by App.Run, never by Parse.
+	Debug     bool
+	TmpDir    string
+	TmpDirSet bool
 }
 
 type OptionValues map[string][]string
@@ -226,6 +234,14 @@ func consumeGlobal(invocation *Invocation, seen map[string]bool, option OptionSp
 		invocation.Globals.Help = true
 	case "version":
 		invocation.Globals.VersionAlias = true
+	case "debug":
+		invocation.Globals.Debug = true
+	case "tmp-dir":
+		if strings.TrimSpace(valueText) == "" || strings.HasPrefix(valueText, "-") || strings.ContainsRune(valueText, 0) {
+			return index, usageError("option --tmp-dir requires DIR")
+		}
+		invocation.Globals.TmpDir = valueText
+		invocation.Globals.TmpDirSet = true
 	}
 	if option.TakesValue() {
 		return index + 2, nil
@@ -276,10 +292,108 @@ func validateInvocation(invocation *Invocation) *ProtocolError {
 	if invocation.Globals.StoreSet && invocation.Command.Store == StoreForbidden {
 		return usageError("--store is not accepted by %s", invocation.Command.Name)
 	}
+	if invocation.Command.Store == StoreRequired && !invocation.Globals.StoreSet {
+		return usageError("%s requires --store PATH", invocation.Command.Name)
+	}
+	for _, option := range invocation.Command.Options {
+		if option.Required && !invocation.Options.Has(option.Name) {
+			return usageError("%s requires --%s %s", invocation.Command.Name, option.Name, option.ValueName)
+		}
+	}
 	if invocation.Command.Validate != nil {
 		return invocation.Command.Validate(invocation)
 	}
 	return nil
+}
+
+// EncryptedOnly lists the options that exist only on the encrypted
+// transport. The handler rejects them in plain mode.
+var EncryptedOnly = []string{"pin", "root-key", "new-empty", "drain", "watch", "queue", "ref", "remote", "name", "email", "revision", "path"}
+
+// validateKeyed checks the value shape of the encryption options and of
+// the encrypted-only options of a command, then runs next.
+func validateKeyed(next func(*Invocation) *ProtocolError) func(*Invocation) *ProtocolError {
+	return func(invocation *Invocation) *ProtocolError {
+		if err := validateEncryptionValues(invocation); err != nil {
+			return err
+		}
+		if next != nil {
+			return next(invocation)
+		}
+		return nil
+	}
+}
+
+func validateEncryptionValues(invocation *Invocation) *ProtocolError {
+	if v, ok := invocation.Options.One("watch"); ok {
+		if invocation.Options.Has("drain") {
+			return usageError("--drain and --watch are mutually exclusive")
+		}
+		window, err := ParseDurationOption("--watch", v, 5*time.Minute)
+		if err != nil || window < time.Second {
+			return usageError("--watch requires a duration between 1s and 5m")
+		}
+	}
+	// A missing value must not silently consume a following option.
+	validValue := func(text string) bool {
+		return strings.TrimSpace(text) != "" && !strings.HasPrefix(text, "-")
+	}
+	for _, option := range invocation.Command.Options {
+		text, supplied := invocation.Options.One(option.Name)
+		if !supplied || !option.TakesValue() {
+			continue
+		}
+		if !validValue(text) && !(text == "-" && option.Name == "private-key-password-file") {
+			return usageError("option --%s requires %s", option.Name, option.ValueName)
+		}
+		switch option.Name {
+		case "expect-backup":
+			if len(text) != 64 || strings.Trim(text, "0123456789abcdef") != "" {
+				return usageError("--expect-backup requires a lowercase SHA-256 digest")
+			}
+		case "pin", "revision":
+			if (len(text) != 40 && len(text) != 64) || strings.Trim(text, "0123456789abcdef") != "" {
+				return usageError("--%s requires a full lowercase hexadecimal outer commit ID", option.Name)
+			}
+		case "path":
+			if !fs.ValidPath(text) || strings.ContainsAny(text, "\\\x00") {
+				return usageError("--path requires a relative directory or .")
+			}
+		case "private-key-password-env", "password-env":
+			if !validVariable(text) {
+				return usageError("--%s requires an environment variable NAME matching [A-Z_][A-Z0-9_]{0,127}, not ENGRAM_*, GIT_* or LC_ALL", option.Name)
+			}
+		}
+	}
+	password := 0
+	for _, name := range []string{"password-env", "password-file", "no-password"} {
+		if invocation.Options.Has(name) {
+			password++
+		}
+	}
+	if password > 1 {
+		return usageError("--password-env, --password-file and --no-password are mutually exclusive")
+	}
+	if invocation.Options.Has("private-key-password-env") && invocation.Options.Has("private-key-password-file") {
+		return usageError("--private-key-password-env and --private-key-password-file are mutually exclusive")
+	}
+	if invocation.Options.Has("name") != invocation.Options.Has("email") {
+		return usageError("--name and --email must be provided together")
+	}
+	return nil
+}
+
+func validVariable(name string) bool {
+	if len(name) == 0 || len(name) > 128 || name == "LC_ALL" || strings.HasPrefix(name, "ENGRAM_") || strings.HasPrefix(name, "GIT_") {
+		return false
+	}
+	for i, r := range name {
+		if r == '_' || r >= 'A' && r <= 'Z' || i > 0 && r >= '0' && r <= '9' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func positionalDescription(specification PositionalSpec) string {
@@ -371,6 +485,9 @@ func validateNew(invocation *Invocation) *ProtocolError {
 }
 
 func validateCommit(invocation *Invocation) *ProtocolError {
+	if invocation.Options.Has("private-key") && invocation.Options.Has("dry-run") {
+		return usageError("--private-key cannot be combined with --dry-run")
+	}
 	message, hasMessage := invocation.Options.One("message")
 	if !hasMessage && !invocation.Options.Has("dry-run") {
 		return usageError("commit requires -m MESSAGE unless --dry-run is used")
@@ -403,6 +520,10 @@ func validateMessage(message string) *ProtocolError {
 }
 
 func validateDoctor(invocation *Invocation) *ProtocolError {
+	if invocation.Options.Has("clean-debug") && (invocation.Globals.StoreSet || len(invocation.Arguments) != 0 ||
+		invocation.Options.Has("recover") || invocation.Options.Has("check-history")) {
+		return usageError("--clean-debug cannot be combined with PATH, --store, --recover or --check-history")
+	}
 	if invocation.Globals.StoreSet && len(invocation.Arguments) != 0 {
 		return usageError("--store cannot be combined with positional doctor PATH")
 	}
@@ -508,4 +629,11 @@ func (i Invocation) String() string {
 		return ""
 	}
 	return fmt.Sprintf("%s %s", i.Command.Name, strings.Join(i.Arguments, " "))
+}
+
+func validateConfigShow(invocation *Invocation) *ProtocolError {
+	if invocation.Options.Has("user") && invocation.Options.Has("project") {
+		return usageError("config show --user shows user preferences and cannot be combined with --project")
+	}
+	return nil
 }

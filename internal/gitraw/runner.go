@@ -4,12 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/ontopix/engram/internal/gitenv"
 	"github.com/ontopix/engram/internal/gitpath"
 )
 
@@ -101,34 +102,47 @@ func DiscoverTopology(ctx context.Context, selectedPath string) (*Topology, erro
 	return topology, err
 }
 
+type pinnedGitKey struct{}
+
+// WithSystemGit selects the host's independently trusted Git executable
+// for this operation. It never consults repository configuration.
+func WithSystemGit(ctx context.Context, executable string) context.Context {
+	return context.WithValue(ctx, pinnedGitKey{}, executable)
+}
+
+// Executable is the same Git that established this handle's topology.
+func (r *Repository) Executable() string { return r.runner.executable }
+
 func discoverTopology(ctx context.Context, selectedPath string) (*Topology, gitRunner, error) {
 	git, err := exec.LookPath("git")
 	if err != nil {
 		return nil, gitRunner{}, &Error{Kind: FailureCapability, Op: "locate-git", Err: err}
 	}
+	if pin, ok := ctx.Value(pinnedGitKey{}).(string); ok {
+		if !filepath.IsAbs(pin) || (git != pin && git != "/usr/bin/git") {
+			return nil, gitRunner{}, &Error{Kind: FailureCapability, Op: "locate-git"}
+		}
+		git = pin
+	}
 	runner := gitRunner{executable: git, directory: selectedPath}
 
-	inside, err := runner.output(ctx, nil, "rev-parse", "--is-inside-work-tree")
-	if err != nil || stringLine(inside) != "true" {
+	// Observe the topology in one process. Reject ambiguous framing rather
+	// than shifting fields between the three paths.
+	raw, err := runner.output(ctx, nil, "rev-parse", "--path-format=absolute", "--is-inside-work-tree",
+		"--show-toplevel", "--git-dir", "--git-common-dir", "--show-object-format=storage")
+	lines := strings.Split(stringLine(raw), "\n")
+	if err != nil || len(lines) != 5 || lines[0] != "true" || !bytes.HasSuffix(raw, []byte("\n")) {
 		return nil, gitRunner{}, &Error{Kind: FailureRepository, Op: "discover", Detail: "target is not a non-bare worktree", Err: err}
 	}
-	root, err := runner.pathOutput(ctx, "--show-toplevel")
-	if err != nil {
-		return nil, gitRunner{}, err
+	var paths [3]string
+	for i, v := range lines[1:4] {
+		paths[i], err = gitpath.Absolute(v)
+		if err != nil {
+			return nil, gitRunner{}, &Error{Kind: FailureRepository, Op: "discover-path", Err: err}
+		}
 	}
-	gitDir, err := runner.pathOutput(ctx, "--git-dir")
-	if err != nil {
-		return nil, gitRunner{}, err
-	}
-	commonDir, err := runner.pathOutput(ctx, "--git-common-dir")
-	if err != nil {
-		return nil, gitRunner{}, err
-	}
-	formatBytes, err := runner.output(ctx, nil, "rev-parse", "--show-object-format=storage")
-	if err != nil {
-		return nil, gitRunner{}, &Error{Kind: FailureCapability, Op: "discover-object-format", Err: err}
-	}
-	format, err := ParseObjectFormat(stringLine(formatBytes))
+	root, gitDir, commonDir := paths[0], paths[1], paths[2]
+	format, err := ParseObjectFormat(lines[4])
 	if err != nil {
 		return nil, gitRunner{}, err
 	}
@@ -141,7 +155,7 @@ func (r *Repository) ReadObject(ctx context.Context, oid OID) (Object, error) {
 		return Object{}, &Error{Kind: FailureMalformed, Op: "read-object", OID: oid, Detail: "object ID does not match repository format"}
 	}
 	var object Object
-	err := r.withBatch(ctx, func(reader Reader) error {
+	err := r.WithBatch(ctx, func(reader Reader) error {
 		var err error
 		object, err = reader.ReadObject(ctx, oid)
 		return err
@@ -161,19 +175,6 @@ type commandOutput struct {
 type gitRunner struct {
 	executable string
 	directory  string
-}
-
-func (r gitRunner) pathOutput(ctx context.Context, selector string) (string, error) {
-	output, err := r.output(ctx, nil, "rev-parse", "--path-format=absolute", selector)
-	if err != nil {
-		return "", &Error{Kind: FailureRepository, Op: "discover-path", Err: err}
-	}
-	value := stringLine(output)
-	path, pathErr := gitpath.Absolute(value)
-	if pathErr != nil {
-		return "", &Error{Kind: FailureRepository, Op: "discover-path", Detail: fmt.Sprintf("Git returned invalid absolute path %q", value)}
-	}
-	return path, nil
 }
 
 func (r gitRunner) output(ctx context.Context, input []byte, arguments ...string) ([]byte, error) {
@@ -223,15 +224,7 @@ func (r gitRunner) outputStatus(ctx context.Context, input []byte, arguments ...
 }
 
 func isolatedGitEnvironment(environment []string) []string {
-	result := make([]string, 0, len(environment)+8)
-	for _, item := range environment {
-		name, _, _ := strings.Cut(item, "=")
-		upper := strings.ToUpper(name)
-		if strings.HasPrefix(upper, "GIT_") || strings.HasPrefix(upper, "ENGRAM_") {
-			continue
-		}
-		result = append(result, item)
-	}
+	result := gitenv.Local(environment)
 	return append(result,
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL="+os.DevNull,

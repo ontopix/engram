@@ -87,7 +87,8 @@ func TestEnvironmentIsClosed(t *testing.T) {
 
 func TestEnvironmentRemovesGrantedTokenVariable(t *testing.T) {
 	t.Parallel()
-	inherited := []string{"PATH=/bin", "ENGRAM_HTTPS_TOKEN_ENV=MEMORY_TOKEN", "MEMORY_TOKEN=secret-value", "OTHER_TOKEN=kept"}
+	inherited := []string{"PATH=/bin", "ENGRAM_HTTPS_TOKEN_ENV=MEMORY_TOKEN", "MEMORY_TOKEN=secret-value", "OTHER_TOKEN=kept",
+		"ENGRAM_HTTPS_PROXY_ENV=https_proxy", "https_proxy=http://example.invalid"}
 	got, err := Environment(inherited, "/base", "/candidate", false)
 	if err != nil {
 		t.Fatal(err)

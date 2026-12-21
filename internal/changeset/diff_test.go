@@ -52,6 +52,9 @@ func TestPreflight(t *testing.T) {
 	if PreflightOK(&snapshot.Tree{Issues: []snapshot.Issue{{Code: "E107", Path: "."}}}) {
 		t.Fatal("boundary issue should fail preflight")
 	}
+	if PreflightOK(&snapshot.Tree{Issues: []snapshot.Issue{{Code: "E111", Path: ".engram/pubkeys"}}}) {
+		t.Fatal("pubkey layout issue should fail preflight")
+	}
 	for _, routinePath := range []string{".engram/routines", ".engram/routines/daily", ".engram/routines/daily/scripts"} {
 		if PreflightOK(&snapshot.Tree{Issues: []snapshot.Issue{{Code: "E309", Path: routinePath}}}) {
 			t.Fatalf("routine-tree layout issue at %s should fail preflight", routinePath)

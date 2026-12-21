@@ -145,7 +145,7 @@ func prunedWithoutCoreFinding(directory, name string, mode TreeMode) bool {
 	}
 	if strings.HasSuffix(directory, "/.engram") || directory == ".engram" {
 		switch name {
-		case "root.yaml", "schemas":
+		case "root.yaml", "schemas", "pubkeys":
 			return false
 		case "hooks", "routines", "cache":
 			return directory == ".engram" && name == "cache" && mode == ModeDirectory
