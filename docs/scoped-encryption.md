@@ -71,13 +71,16 @@ For the byte layout, see the [wire notes](../internal/encrypted/controller/READM
 
 ## Before running a trial
 
-Use one environment per identity. Keep the environment home, provider
-directory, exchange files and clone parent outside Git in directories
-owned by the caller with mode `0700`. Use physical absolute paths with no
-symlink components. On macOS resolve `/tmp` to `/private/tmp`. Keep the
-unlock key outside the environment home, shell arguments and Git. The
-private state and backup are authenticated ciphertext. Local checkouts,
-exports and temporary reconstruction files contain plaintext.
+Use one private key file per identity. Keep it, the provider directory,
+exchange files and clone parent outside Git, in directories owned by the
+caller with mode `0700`; the key file itself has mode `0600` or `0400`
+and Engram refuses it inside a Git worktree or repository. Seal the key
+with a password (`--password-env NAME` or `--password-file FILE` when it
+is created) unless the filesystem alone protects it, and keep the password
+apart from the key. Each clone keeps a private state directory under
+`$ENGRAM_STATE_DIR`, `$XDG_STATE_HOME/engram` or `~/.local/state/engram`;
+it is sealed under a key derived from the private key. Local checkouts,
+exports and the per-operation temporary workspace contain plaintext.
 
 Use the system Git in `/usr/bin` and a trusted private temporary directory.
 Linux requires a recent Git with `--no-lazy-fetch`, local filesystem birth
@@ -107,13 +110,14 @@ authorized, empty remote and two independently provisioned environments.
 
 The CLI reports `capability` with exit status 2 when a required operation
 is unavailable. Use the message to identify the failing stage. It omits
-paths, key material and subprocess output. A successful identity creation
-checks the age tools and private home. The first publication also exercises
+paths, key material and subprocess output. A successful `engram key new`
+checks the age tools. The first publication also exercises the private
+state directory,
 the Ed25519 helper, Git history export, encryption and the transport.
 
 | Reported stage | Check |
 |---|---|
-| Encrypted home or working storage | An owned private directory outside Git, exclusive locking and space for temporary files |
+| Private state of the clone, or temporary storage | An owned private state directory outside Git with exclusive locking, and a private temporary root (`--tmp-dir`, `ENGRAM_TMPDIR`) with enough space |
 | Ed25519 initialization or verification | The approved digest, helper mode `0500` and its owned `0700` parent. Validation writes and executes a private copy there |
 | Git history or local Git transport | System Git, private scratch space, directory locks and filesystem support for physical identities |
 | age or keyring encryption | Both verified age executables, private file descriptors and disabled core dumps |
@@ -137,18 +141,25 @@ budget, with the original 768 MiB allowance for small workspaces. Unpaired
 files, links, promisor packs, auxiliary files and multi-pack indexes
 block integration. Keep a verified offline copy before maintenance.
 
-Choose separate absolute paths for `exchange`, `home_a`, `home_b`, `home_c`
-and `clone_parent`. Create the homes and exchange directory with mode
-`0700`. Each environment supplies its own independent 32 random byte
-unlock key. In these examples `unlock_a`, `unlock_b` and `unlock_c` are
-paths to disposable test inputs. Each command reads exactly 32 raw bytes
-followed by EOF. Use a protected secret source for unattended use.
+Choose separate absolute paths for `exchange`, `keys` and `clone_parent`.
+Create them with mode `0700`. Each environment creates its own private key
+file. In these examples `key_a`, `key_b` and `key_c` are paths to those
+files and each is sealed with a password that the host supplies in the
+variable `MEMORY_KEY_PASSWORD` (for example through `opx` or `op run`).
+Without a password source and without a terminal, every command fails at
+once instead of waiting for input.
 
 ```sh
-engram encrypted identity --home "$home_a" --out "$exchange/a.pub" <"$unlock_a"
-engram encrypted identity --home "$home_b" --out "$exchange/b.pub" <"$unlock_b"
-engram encrypted identity --home "$home_c" --out "$exchange/c.pub" <"$unlock_c"
+engram key new --out "$key_a" --pub "$exchange/a.pub" --password-env MEMORY_KEY_PASSWORD
+engram key new --out "$key_b" --pub "$exchange/b.pub" --password-env MEMORY_KEY_PASSWORD
+engram key new --out "$key_c" --pub "$exchange/c.pub" --password-env MEMORY_KEY_PASSWORD
+export ENGRAM_PRIVATE_KEY_PASSWORD_ENV=MEMORY_KEY_PASSWORD
 ```
+
+`ENGRAM_PRIVATE_KEY_PASSWORD_ENV` names the password variable for every
+later command; `--private-key-password-env NAME` does the same for one
+command. Engram removes the variable from its own environment once read,
+so no child process inherits it.
 
 Exchange only the public files over a channel where you can confirm
 their fingerprints. An existing root member places the reviewed files in
@@ -160,11 +171,11 @@ already present and with its own map.
 mkdir -p "$store/.engram/pubkeys" "$store/notes/.engram/pubkeys"
 cp "$exchange/a.pub" "$exchange/b.pub" "$store/.engram/pubkeys/"
 cp "$exchange/c.pub" "$store/notes/.engram/pubkeys/"
-engram -s "$store" encrypted keys --path notes
+engram -s "$store" key list --path notes
 engram -s "$store" add .engram/pubkeys/a.pub .engram/pubkeys/b.pub notes/.engram/pubkeys/c.pub
 engram -s "$store" status
-engram -s "$store" commit --key-home "$home_a" --no-sync \
-  -m 'Share notes with environment C' <"$unlock_a"
+engram -s "$store" commit --private-key "$key_a" --no-sync \
+  -m 'Share notes with environment C'
 ```
 
 For a local test set `remote` to an existing empty physical `0700`
@@ -193,8 +204,8 @@ vault entry unchanged. The selector `ENGRAM_HTTPS_TOKEN_ENV` contains only
 the name `MEMORY_TOKEN`.
 
 Keep the token out of the URL, shell history, memory and agent messages.
-Limit it to that repository and the required access. Keep the 32-byte
-Engram unlock input separate. GitHub authenticates access to encrypted
+Limit it to that repository and the required access. Keep the private
+key and its password separate from it. GitHub authenticates access to encrypted
 objects. The local identity determines which bytes can be decrypted.
 HTTPS needs no SSH agent. It refuses redirects and never falls back to
 SSH. See the
@@ -216,7 +227,7 @@ The proxy receives a CONNECT request for `github.com:443` and handles
 GitHub name resolution. The client must be able to reach the proxy.
 An explicit proxy selection disables direct fallback. A missing selection
 uses the original direct route. Neither the proxy nor its selection
-is stored in the repository or the encrypted home.
+is stored in the repository or the clone's private state.
 
 Engram verifies TLS inside the tunnel. A platform that intercepts TLS
 using a locally trusted certificate could see the GitHub credential.
@@ -224,52 +235,59 @@ Review the host's trust policy before providing a token. Public discovery
 alone does not demonstrate private repository access or permission to write.
 
 Use the same owner, repository spelling, case, suffix and branch on both
-transports. Existing SSH publications need no conversion. Each home keeps
-its selected URL. To use a different transport, provision a separate
-identity and home with an authenticated root and pin.
+transports. Existing SSH publications need no conversion. Each clone keeps
+its selected URL. To use a different transport, clone again with an
+authenticated root and pin.
 
 The first writer explicitly attests to the new destination with
 `--new-empty`. Never select an existing plaintext repository. Keep the
 source under exclusive custody until initialization completes.
 
 ```sh
-engram -s "$store" encrypted push --home "$home_a" \
-  --remote "$remote" --ref refs/heads/main --new-empty <"$unlock_a"
+engram -s "$store" push --encrypted --new-empty --private-key "$key_a" \
+  --remote "$remote" --ref refs/heads/main
 ```
 
 Send B and C the exact outer commit ID printed as `pin` and A's **original**
 public file independently of the remote. Supply the authenticated copy
 as `--root-key` in a private exchange directory. When omitted on first use
-the local identity itself is the expected first signer. Each home binds
+the local identity itself is the expected first signer. Each clone binds
 one remote and branch. Use a fresh destination below a private parent.
 
 ```sh
-engram encrypted clone --home "$home_b" --remote "$remote" --ref refs/heads/main \
-  --pin "$pin" --root-key "$exchange/a.pub" --to "$clone_parent/b" \
-  --name "Test B" --email "b@example.test" <"$unlock_b"
-engram encrypted export --home "$home_c" --remote "$remote" --ref refs/heads/main \
-  --pin "$pin" --root-key "$exchange/a.pub" --path notes \
-  --to "$clone_parent/notes-copy" <"$unlock_c"
+engram clone --encrypted "$remote" "$clone_parent/b" --ref refs/heads/main \
+  --pin "$pin" --root-key "$exchange/a.pub" --private-key "$key_b" \
+  --name "Test B" --email "b@example.test"
+engram export --encrypted "$remote" "$clone_parent/notes-copy" --ref refs/heads/main \
+  --pin "$pin" --root-key "$exchange/a.pub" --path notes --private-key "$key_c"
 ```
 
 Omitting both author flags installs a checkout for reading. A root member
-with a provisioned writer makes ordinary managed local commits. Every
-encrypted operation is explicit.
+with a provisioned writer makes ordinary managed local commits. An
+encrypted clone is always synchronized over the encrypted transport: the
+ordinary commands need only the key, and without one they fail with
+`trust` instead of falling back to plaintext.
 
 ```sh
-engram encrypted pull --home "$home_a" <"$unlock_a"
-engram encrypted sync --home "$home_b" <"$unlock_b"
-engram encrypted status --home "$home_b" <"$unlock_b"
+engram -s "$store" pull --private-key "$key_a"
+engram -s "$clone_parent/b" sync --private-key "$key_b"
+engram -s "$clone_parent/b" status --private-key "$key_b"
 ```
 
+`engram config encryption set --private-key FILE [--password-env NAME]`
+records a default key for one clone, so that plain `engram sync` and
+`engram commit --sync` work there. `ENGRAM_PRIVATE_KEY` sets one for the
+process.
+
 To add or remove a pair, edit the corresponding `.pub` declaration and
-commit the edit with `--key-home` as shown above. The operator unlocks
-the initial root independently. Later changes require an identity in the
-accepted root. An authorized hook cannot change the approved declaration
-bytes. Ordinary edits use the usual local commit without any unlock key.
+commit the edit with `--private-key` as shown above. The operator
+authorizes the initial root independently. Later changes require an
+identity in the accepted root. An authorized hook cannot change the
+approved declaration bytes. Ordinary edits use the usual local commit
+without any key.
 Review the effective set at the directory and its
 ancestors. A child cannot remove an inherited key. Publish with
-`engram encrypted push --home "$home_a" <"$unlock_a"`. A fresh publication
+`engram -s "$store" push --private-key "$key_a"`. A fresh publication
 uses new data keys. A removed key retains access to any earlier publication
 for which it received material. An old agent may have an in-flight packet
 for the earlier set. Coordinate writers before removing a key.
@@ -324,7 +342,7 @@ On an established branch the writer checks the advertised parent
 before it records the handoff or releases the encrypted pack.
 The server must enforce the same condition when applying the update.
 
-Only `encrypted sync` can restart automatically. The basic budget is five
+Only an encrypted `sync` can restart automatically. The basic budget is five
 additional passes with randomized delays outside the checkout lock.
 All passes require the same clean local head and fresh remote evidence.
 
@@ -340,8 +358,9 @@ All passes require the same clean local head and fresh remote evidence.
   a fresh update. A changed set of public declarations stops this retry.
   The losing pack may have reached the service.
 - A missing response alone, an unchanged parent or inconclusive evidence
-  cannot authorize a resend. Keep the same home and use `encrypted recover`
-  for a pending transfer left after the command exits. Creation, key
+  cannot authorize a resend. Keep the same clone and use
+  `engram doctor --recover --private-key KEY` for a pending transfer left
+  after the command exits. Creation, key
   changes, retained replay and incomplete installation require separate
   attention.
 
@@ -349,13 +368,13 @@ All passes require the same clean local head and fresh remote evidence.
 
 Use one writer per checkout and keep ordinary background synchronization
 disabled. Each accepted local commit stays in Git, including when a worker
-stops or the remote is offline. Keep the identity home with its sealed
-checkpoint. For a service that can wake after a commit, check and drain
-the accepted suffix in one explicitly authorized invocation.
+stops or the remote is offline. Keep the clone and its private state.
+For a service that can wake after a commit, check and drain the accepted
+suffix in one explicitly authorized invocation.
 
 ```sh
-engram encrypted status --home "$home_a" --queue <"$unlock_a"
-engram encrypted sync --home "$home_a" --drain <"$unlock_a"
+engram -s "$store" status --queue --private-key "$key_a"
+engram -s "$store" sync --drain --private-key "$key_a"
 ```
 
 If three commits accumulated while the first request was being handled,
@@ -364,11 +383,11 @@ drain against the same empty checkout leaves the remote alone. To watch
 for more work temporarily, use a foreground worker with a bounded window.
 
 ```sh
-engram encrypted sync --home "$home_a" --watch 2m <"$unlock_a"
+engram -s "$store" sync --watch 2m --private-key "$key_a"
 ```
 
 The foreground worker admits batches for up to five minutes. It closes the
-home and releases checkout locks between scans. Ref metadata can wake it
+clone's private state and releases checkout locks between scans. Ref metadata can wake it
 early. Every dispatch still needs a fresh authenticated inspection. The
 worker may finish an admitted batch after its window and reports any
 remaining work. It never schedules a future invocation. Use the normal
@@ -404,13 +423,13 @@ pending for explicit recovery.
 
 Each batch has at most sixteen publication attempts within the command's
 ten-minute deadline. A final read can still settle the last handoff.
-After a conflict, inspect `encrypted status --queue`. If it shows a
+After a conflict, inspect `engram status --queue`. If it shows a
 ready suffix, drain the existing commits without recreating the notes.
 After resolving a replay offline, a `checkpoint` block calls for an
 explicit encrypted pull before draining the queue.
 
 A key change at any depth, even if later undone, needs manual review.
-A different authenticated home image, a replay or an unresolved transfer
+A different authenticated state image, a replay or an unresolved transfer
 stops the worker. If a local edit races an operation, preserve the
 checkout and inspect the queue again. A request still waiting to be
 written belongs to the calling agent until it creates a local commit.
@@ -424,43 +443,31 @@ to group point checks within each command.
 
 ## Protecting an environment after the first verified exchange
 
-Use an identity backup with `--checkpoint` for a bound environment.
-Refresh it after a confirmed exchange and before retiring the machine.
-A checkpoint holds the exact original signer, endpoint and branch and
-the most recent authenticated observation. Check for pending operations
-first. Record the returned fingerprint, pin and `backup_sha256` through
-a separate trusted channel. Keep the unlock key separate from the backup.
-An older identity-only backup works for a new identity installation, but
-has no minimum history requirement of its own.
-
-On restoration Engram writes the private checkpoint before installing a
-freshly bound identity. Only that installation can consume the restored
-journal. An interrupted restore may leave state in the target directory.
-Preserve that directory for diagnosis and retry in a fresh empty home.
-Do not reuse a standalone identity backup or an older digest to work
-around a rejection. A home restored with a checkpoint requires this
-mode for any future identity backup.
+Back up the private key file: a sealed file can be copied anywhere, and is
+useless without its password. rc.14 has no identity or checkpoint backups.
+After each confirmed exchange record the `pin` that `engram status
+--private-key KEY` reports through a separate trusted channel. To replace
+a lost machine, clone again with that pin and the original root public
+file: Engram refuses a remote whose chain does not extend the pin. The
+clone's private state is disposable: losing it costs a new clone.
 
 ## Recovering a writer with unpublished work
 
-Keep three items separately under your control. Preserve the unlock
-key, an identity backup, and the most recent encrypted archive of the
-accepted work you still need. Both backups belong to the same writer.
+Keep two items separately under your control: the private key file and
+the most recent encrypted archive of the accepted work you still need.
 Use absolute physical paths outside Git. Prepare a private directory
-(mode `0700`) for the exchange files outside the writer's home. Use a
-fresh filename for each backup. Keep an independent record of the
-writer fingerprint, destination, initial root key and recent trusted pin.
+(mode `0700`) for the exchange files. Use a fresh filename for each
+backup. Keep an independent record of the writer fingerprint,
+destination, initial root key and recent trusted pin.
 
 ```sh
-engram encrypted backup --home "$home_a" --out "$safe/identity.enc" --checkpoint <"$unlock_a"
-engram encrypted status --home "$home_a" --queue <"$unlock_a"
-engram encrypted backup --home "$home_a" --out "$safe/work-1.enc" --pending <"$unlock_a"
+engram -s "$store" status --queue --private-key "$key_a"
+engram -s "$store" backup --pending --out "$safe/work-1.enc" --private-key "$key_a"
 ```
 
-The last command needs a ready queue. Keep the two returned
-`backup_sha256` values separately identified as `identity_digest` and
-`work_digest`. Keep them and the pending commit count through a trusted
-channel independent of the archives. Transfer the encrypted files to independent storage.
+The backup needs a ready queue. Keep the returned `backup_sha256` as
+`work_digest`, with the pending commit count, through a trusted channel
+independent of the archive. Transfer the encrypted files to independent storage.
 The archive covers this invocation's accepted data suffix. Later commits,
 drafts, staged work and requests waiting in a host inbox require separate
 care. Key edits, an incomplete installation, a conflict in progress or an
@@ -470,23 +477,21 @@ archive. Their combined ciphertext must fit 64 MiB. The same identity
 can restore an older, single-bundle archive. Use an updated reader for
 multi-bundle archives. A failed backup leaves no usable partial archive.
 
-After losing a test writer, restore the identity in a new private home.
-Verify its fingerprint. Clone the original destination with an
-independently confirmed root and pin. The remote can have advanced.
+After losing a test writer, restore its key file and check its
+fingerprint with `engram key public`. Clone the original destination with
+an independently confirmed root and pin. The remote can have advanced.
 
 ```sh
-engram encrypted restore --home "$new_home" --in "$safe/identity.enc" \
-  --checkpoint --expect-backup "$identity_digest" <"$unlock_a"
-engram encrypted clone --home "$new_home" --remote "$remote" --ref "$ref" \
-  --pin "$trusted_pin" --root-key "$root_pub" --to "$new_checkout" \
-  --name "$writer_name" --email "$writer_email" <"$unlock_a"
-engram encrypted restore --home "$new_home" --in "$safe/work-1.enc" \
-  --pending --expect-backup "$work_digest" --to "$review" <"$unlock_a"
+engram key public --private-key "$key_a"
+engram clone --encrypted "$remote" "$new_checkout" --ref "$ref" \
+  --pin "$trusted_pin" --root-key "$root_pub" --private-key "$key_a" \
+  --name "$writer_name" --email "$writer_email"
+engram restore --pending --in "$safe/work-1.enc" --expect-backup "$work_digest" \
+  --to "$review" --private-key "$key_a"
 ```
 
 Keep the active clone clean and at its verified base until the review
-copy is ready. Both backup commands and both restore commands run
-offline. Only the clone above needs the destination. An identity that
+copy is ready. The backup and restore commands run offline. Only the clone above needs the destination. An identity that
 cannot acquire the full memory cannot use this procedure. The archived
 base must still be verifiable under the current audit rules.
 
@@ -515,36 +520,32 @@ one authenticated line. One writer may simply be behind. The
 [offline comparison](../tools/scoped/README.md#comparing-independent-observations)
 in the source checkout can check a private transport capture without
 either writer's decryption key. Keep the report private. If the pins
-cannot be reconciled, pause both writers and preserve their homes,
-checkouts and evidence. Do not retry with an earlier pin to get past a
+cannot be reconciled, pause both writers and preserve their clones,
+private state and evidence. Do not retry with an earlier pin to get past a
 rejection.
 
-After total loss of a controller, restore its identity separately.
+After total loss of a controller, restore its key file separately.
 Use the original trusted public file and the latest independently
 confirmed pin on the agreed line for the replacement clone. Two
 different signed histories can share the same first publication.
 The initial pin alone cannot distinguish which later history the lost
-writer already accepted. A checkpoint backup for that writer requires
-the replacement history to include the archived publication with its
-exact signed digest, even if the supplied pin is older. Later observations
-still require independent evidence.
+writer already accepted, so record recent pins independently.
 
 ## Recovery and limits
 
-- `encrypted public` writes the same public bytes again. Plain `encrypted backup`
-  exports the authenticated private identity from an original home. `encrypted restore` requires
-  that backup, its original unlock key and a new private home. Verify
-  the returned fingerprint independently. Use `--checkpoint` for the
-  protected observation and `--pending` for accepted work awaiting
-  publication. Neither installs the active checkout.
-- After an uncertain transfer, keep the same home. `encrypted status`
-  reports the outstanding operation. `encrypted recover` checks inclusion
+- `engram key public` writes the same public bytes again. Copying the
+  key file is the identity backup. `backup --pending` and
+  `restore --pending` cover accepted work awaiting publication; neither
+  installs the active checkout. `engram key import --home DIR --out FILE`
+  converts an rc.13 home, read with its unlock key on standard input.
+- After an uncertain transfer, keep the same clone. `engram status`
+  reports the outstanding operation. `engram doctor --recover` checks inclusion
   of the original signed commit or a competing child on the same conditional
   branch. An unchanged parent leaves the attempt pending. Never blindly
   repeat the transfer. Reconciliation assumes a single service view.
   A `superseded` result means another writer won. It does not integrate
   their version. Keep the existing commit, review the winning history
-  with an explicit encrypted pull and check `encrypted status --queue`
+  with an explicit `pull` and check `status --queue`
   again. Check for any new access declarations before publishing.
   A `checkpoint` block can also follow a confirmed transfer when the
   verified local base still trails the observed publication.
@@ -553,9 +554,9 @@ still require independent evidence.
   identity, prepared configuration and physical marker phase by phase.
   Keep private staging and any existing destination intact for review.
   The command never overwrites an existing destination.
-- In a retained conflict `encrypted status` reports `replay`. Review
-  and stage the exact resolution. Then use `encrypted pull --continue`
-  or `encrypted pull --abort` with the same home and unlock input.
+- In a retained conflict `engram status` reports `replay`. Review
+  and stage the exact resolution. Then use `engram pull --continue`
+  or `engram pull --abort` with the same key.
   Both actions are local. A divergent local commit that changes keys
   stops before replay. Preserve that checkout and reapply the reviewed
   change against the updated base with fresh authorization.
