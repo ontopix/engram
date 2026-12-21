@@ -150,7 +150,7 @@ func TestReleaseAssetsBindSkillsAndUnicodeProvenance(t *testing.T) {
 		"tools/ed25519check/build-linux.sh":                                   false,
 		"tools/scoped/README.md":                                              false,
 		"tools/scoped/github-pilot.md":                                        false,
-		"tools/scoped/rehearse.bash":                                            false,
+		"tools/scoped/rehearse.bash":                                          false,
 		"tools/scoped/load.py":                                                false,
 		"tools/scoped/pending_rehearsal.py":                                   false,
 		"tools/scoped/history_rehearsal.py":                                   false,
