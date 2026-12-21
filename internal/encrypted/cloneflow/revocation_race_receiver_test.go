@@ -105,7 +105,7 @@ func (q *revocationReceiver) ciphertext(t *testing.T) []byte {
 	t.Helper()
 	dir := private(t)
 	git(t, dir, "init", "-q", "--bare", "--template=", "--object-format="+string(q.want.Format))
-	cmd := exec.CommandContext(t.Context(), "/usr/bin/git", "--no-lazy-fetch", "--no-replace-objects", "-c", "core.hooksPath=/dev/null", "unpack-objects", "-q")
+	cmd := exec.CommandContext(t.Context(), "/usr/bin/git", "--no-lazy-fetch", "--no-replace-objects", "-c", "core.hooksPath=/dev/null", "-c", "maintenance.auto=false", "-c", "gc.auto=0", "unpack-objects", "-q")
 	cmd.Dir, cmd.Stdin = dir, bytes.NewReader(q.pack)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ALLOW_PROTOCOL=", "GIT_ATTR_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0"}
 	must(t, cmd.Run())

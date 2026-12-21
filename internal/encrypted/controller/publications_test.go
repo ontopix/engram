@@ -113,7 +113,7 @@ func TestNativeLongPublications(t *testing.T) {
 	m, err := materialize(ctx, v)
 	replayOK(t, err)
 	run := func(dir string, in io.Reader, args ...string) []byte {
-		cmd := exec.CommandContext(ctx, "/usr/bin/git", append([]string{"-c", "protocol.allow=never", "-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0"}, args...)...)
+		cmd := exec.CommandContext(ctx, "/usr/bin/git", append([]string{"-c", "protocol.allow=never", "-c", "core.hooksPath=/dev/null", "-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "gc.auto=0"}, args...)...)
 		cmd.Dir = dir
 		cmd.Stdin = in
 		cmd.Env = []string{"PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ATTR_NOSYSTEM=1"}

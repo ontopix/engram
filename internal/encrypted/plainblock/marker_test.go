@@ -17,7 +17,7 @@ const testID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 
 func runGit(t *testing.T, root string, args ...string) {
 	t.Helper()
-	cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", root, "-c", "user.name=Test", "-c", "user.email=t@example.invalid"}, args...)...)
+	cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", root, "-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "user.name=Test", "-c", "user.email=t@example.invalid"}, args...)...)
 	cmd.Env = []string{"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "GIT_ALLOW_PROTOCOL="}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("git %v: %v: %s", args, err, out)

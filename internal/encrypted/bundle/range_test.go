@@ -52,7 +52,7 @@ type fixture struct {
 
 func (f fixture) git(t *testing.T, in []byte, args ...string) []byte {
 	t.Helper()
-	cmd := exec.CommandContext(t.Context(), "git", append([]string{"-c", "core.hooksPath=" + os.DevNull}, args...)...)
+	cmd := exec.CommandContext(t.Context(), "git", append([]string{"-c", "core.hooksPath=" + os.DevNull, "-c", "maintenance.auto=false", "-c", "gc.auto=0"}, args...)...)
 	cmd.Dir = f.root
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + f.root,
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_ALLOW_PROTOCOL=",

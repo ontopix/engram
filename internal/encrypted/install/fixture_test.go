@@ -48,7 +48,7 @@ func missing(t *testing.T, name string) {
 func git(t *testing.T, dir string, args ...string) []byte {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "git", append([]string{"--no-lazy-fetch", "--no-replace-objects",
-		"--no-optional-locks", "-c", "core.hooksPath=" + os.DevNull}, args...)...)
+		"--no-optional-locks", "-c", "core.hooksPath=" + os.DevNull, "-c", "maintenance.auto=false", "-c", "gc.auto=0"}, args...)...)
 	cmd.Dir = dir
 	cmd.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_ALLOW_PROTOCOL=",
 		"GIT_ATTR_NOSYSTEM=1", "GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.invalid",

@@ -105,7 +105,7 @@ func (m *budgetMeter) plain(f *fixture, head evidence.Checkpoint) (string, time.
 	elapsed := m.phase("plain_clone_audit", func() {
 		ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, "git", "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-c", "protocol.file.allow=always",
+		cmd := exec.CommandContext(ctx, "git", "-c", "core.hooksPath=/dev/null", "-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "protocol.allow=never", "-c", "protocol.file.allow=always",
 			"clone", "--quiet", "--template=", "--no-local", "--no-tags", "--single-branch", "--branch=local", "--", f.origin, dest)
 		cmd.Dir = filepath.Dir(dest)
 		cmd.Env = []string{"PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ATTR_NOSYSTEM=1",

@@ -31,7 +31,7 @@ import (
 // belong to a disposable single-machine test. No existing store is opened.
 func git(t *testing.T, dir string, args ...string) []byte {
 	t.Helper()
-	cmd := exec.CommandContext(t.Context(), "/usr/bin/git", append([]string{"--no-lazy-fetch", "--no-replace-objects", "-c", "core.hooksPath=/dev/null"}, args...)...)
+	cmd := exec.CommandContext(t.Context(), "/usr/bin/git", append([]string{"--no-lazy-fetch", "--no-replace-objects", "-c", "core.hooksPath=/dev/null", "-c", "maintenance.auto=false", "-c", "gc.auto=0"}, args...)...)
 	cmd.Dir = dir
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ATTR_NOSYSTEM=1", "GIT_ALLOW_PROTOCOL=", "GIT_TERMINAL_PROMPT=0", "GIT_AUTHOR_NAME=E4 Synthetic", "GIT_COMMITTER_NAME=E4 Synthetic", "GIT_AUTHOR_EMAIL=author@example.invalid", "GIT_COMMITTER_EMAIL=author@example.invalid"}
 	out, err := cmd.Output()

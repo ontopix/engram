@@ -44,7 +44,7 @@ func privateDir(t *testing.T) string {
 
 func localGit(t *testing.T, root string, args ...string) string {
 	t.Helper()
-	cmd := exec.CommandContext(t.Context(), systemGit, append([]string{"--no-replace-objects", "--no-lazy-fetch", "--no-optional-locks", "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never"}, args...)...)
+	cmd := exec.CommandContext(t.Context(), systemGit, append([]string{"--no-replace-objects", "--no-lazy-fetch", "--no-optional-locks", "-c", "core.hooksPath=/dev/null", "-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "protocol.allow=never"}, args...)...)
 	cmd.Dir = root
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ALLOW_PROTOCOL=", "GIT_ATTR_NOSYSTEM=1",
 		"GIT_AUTHOR_NAME=Synthetic", "GIT_COMMITTER_NAME=Synthetic", "GIT_AUTHOR_EMAIL=test@example.invalid", "GIT_COMMITTER_EMAIL=test@example.invalid",

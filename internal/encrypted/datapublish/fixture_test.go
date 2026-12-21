@@ -37,7 +37,7 @@ func must(t *testing.T, err error) {
 // credentials, transport, signing agent or hooks.
 func git(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	args = append([]string{"--no-lazy-fetch", "--no-replace-objects", "-c", "core.hooksPath=/dev/null"}, args...)
+	args = append([]string{"--no-lazy-fetch", "--no-replace-objects", "-c", "core.hooksPath=/dev/null", "-c", "maintenance.auto=false", "-c", "gc.auto=0"}, args...)
 	cmd := exec.CommandContext(t.Context(), "/usr/bin/git", args...)
 	cmd.Dir = dir
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
