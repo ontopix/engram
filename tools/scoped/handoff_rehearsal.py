@@ -212,7 +212,7 @@ def exercise(tr, remote, controls, note, exhaust):
                 key.unlink()
             tr.cli(1, "add", "-s", b, "add", "--all")
             tr.cli(1, "commit", "-s", b, "commit", "--no-sync", "-m", "change declarations",
-                   "--key-home", tr.homes[1], private=True)
+                   "--private-key", tr.keys[1])
         assert tr.enc(1, "push")["state"] == "published"
 
     accept(0, "review")
@@ -224,7 +224,7 @@ def exercise(tr, remote, controls, note, exhaust):
     publish(0)
     print("Transient key edits stopped the worker before a new handoff", flush=True)
 
-    tr.enc(2, "clone", *tr.access, "--to", audit)
+    tr.enc(2, "clone", audit, *tr.access)
     tr.cli(2, "check", "-s", audit, "check", "--history")
     git(audit, "fsck", "--strict")
     for marker in markers:

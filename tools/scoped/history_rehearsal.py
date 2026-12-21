@@ -101,10 +101,9 @@ def exercise(tr, rounds, size, journal, offline=False, transient=False):
         # A fourth identity sees published notes/ snapshots only. The first
         # day changes this subtree and the second restores its original bytes.
         tr.homes.append(tr.root / "extra")
-        tr.keys.append(os.urandom(32))
-        tr.homes[3].mkdir()
+        tr.keys.append(tr.root / "keys" / "extra.key")
         pub = tr.root / "extra.pub"
-        tr.enc(3, "identity", "--out", pub)
+        tr.identity(3, pub)
         d = a / "notes"
         (d / ".engram/pubkeys").mkdir(parents=True)
         (d / ".engram/pubkeys/extra.pub").write_bytes(pub.read_bytes())
@@ -112,7 +111,7 @@ def exercise(tr, rounds, size, journal, offline=False, transient=False):
         (d / "content.txt").write_bytes(b"original\n")
         tr.cli(0, "add", "-s", a, "add", "--all")
         tr.cli(0, "commit", "-s", a, "commit", "--no-sync", "-m", "Share subset",
-               "--key-home", tr.homes[0], private=True)
+               "--private-key", tr.keys[0])
         assert enc(0, "push")["state"] == "published"
     if offline:
         outer.rename(away)
@@ -128,6 +127,7 @@ def exercise(tr, rounds, size, journal, offline=False, transient=False):
     if offline:
         head = git(a, "rev-parse", "HEAD")
         try:
+            # Without a key a marked checkout refuses; it never falls back.
             tr.cli(0, "plain", "-s", a, "push")
         except RuntimeError as err:
             assert str(err) == "plain/trust", err
@@ -162,7 +162,7 @@ def exercise(tr, rounds, size, journal, offline=False, transient=False):
             assert git(a, "rev-parse", "HEAD") == head
             assert enc(0, "status", "--queue")["queue"] == q
             export = tr.root / "reader"
-            enc(3, "export", *tr.access, "--path", "notes", "--to", export)
+            enc(3, "export", export, *tr.access, "--path", "notes")
             assert (export / "content.txt").read_bytes() == b"original\n"
             print("transient subtree withheld, queue preserved", flush=True)
             return
@@ -192,7 +192,7 @@ def exercise(tr, rounds, size, journal, offline=False, transient=False):
     assert enc(1, "sync", "--drain")["state"] == "drained"
     assert enc(1, "sync")["state"] == "up-to-date"
     assert enc(0, "pull")["state"] == "integrated"
-    assert enc(2, "clone", *tr.access, "--to", fresh)["state"] == "cloned"
+    assert enc(2, "clone", fresh, *tr.access)["state"] == "cloned"
     review = tr.root / "review"
     enc(1, "restore", "--in", archive, "--pending", "--to", review,
         "--expect-backup", saved["backup_sha256"])
@@ -210,7 +210,8 @@ def exercise(tr, rounds, size, journal, offline=False, transient=False):
             assert path.read_bytes() == (repo / path.name).read_bytes()
     print("fresh clone and isolated review agree", inventory(fresh), flush=True)
     payload = git(tr.root / "outer/outer.git", "cat-file", "--batch-all-objects", "--batch")
-    for marker in (b"day-0001.md", b"- source 000000000001 ", b"churn-0559", b"fixture-00000000", b"after-growth", *tr.keys):
+    for marker in (b"day-0001.md", b"- source 000000000001 ", b"churn-0559", b"fixture-00000000", b"after-growth",
+                   *tr.secrets()):
         assert marker not in payload
     print("max process RSS (platform units)", resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss, flush=True)
 

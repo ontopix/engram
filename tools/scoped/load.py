@@ -67,18 +67,25 @@ class Trial:
         (root / ".gitconfig").write_text("[user]\n name = Agent0\n email = agent0@example.invalid\n"
                                          "[commit]\n gpgsign = false\n")
         self.ids = range(args.agents + 1)  # The last identity audits the remote from scratch.
-        self.keys = [os.urandom(32) for i in self.ids]
+        # Each writer is one private key file (plaintext, outside any
+        # repository) and one user environment. The encrypted state of a
+        # clone lives under that environment's XDG_STATE_HOME, keyed by the
+        # clone's physical path.
+        (root / "keys").mkdir(0o700)
+        self.keys = [root / "keys" / f"{i}.key" for i in self.ids]
         self.homes = [root / f"home{i}" for i in self.ids]
         self.stores = [root / f"store{i}" for i in self.ids]
+        self.remote = None
 
-    def cli(self, i, op, *args, calls=None, private=False):
+    def cli(self, i, op, *args, calls=None, encrypted=False):
         start = time.monotonic()
         home = self.homes[i]
-        env = dict(self.env, XDG_CONFIG_HOME=str(home / "config"), XDG_DATA_HOME=str(home / "data"))
+        env = dict(self.env, XDG_CONFIG_HOME=str(home / "config"), XDG_DATA_HOME=str(home / "data"),
+                   XDG_STATE_HOME=str(home / "state"))
         cmd = [self.args.binary, "--format", "json", *args]
         outcome = "invalid-output"
         try:
-            p = subprocess.run(cmd, input=self.keys[i] if private else b"", cwd=self.root,
+            p = subprocess.run(cmd, stdin=subprocess.DEVNULL, cwd=self.root,
                                env=env, capture_output=True, timeout=300)
             try:
                 obj = json.loads(p.stdout)
@@ -88,6 +95,13 @@ class Trial:
             if p.returncode or obj.get("error"):
                 outcome = (obj.get("error") or {}).get("kind", "exit-" + str(p.returncode))
                 raise RuntimeError(op + "/" + outcome)
+            if encrypted:
+                # A marked checkout never falls back to plaintext. The
+                # controller result is nested under "encryption".
+                if result.get("transport") != "encrypted" or "encryption" not in result:
+                    outcome = "transport"
+                    raise RuntimeError(op + "/transport")
+                result = result["encryption"]
             outcome = result.get("state", "ok")
             if result.get("recovery_required") and (op != "status" or outcome not in ("pending", "replay")):
                 raise RuntimeError(op + "/pending")
@@ -100,16 +114,41 @@ class Trial:
                 calls.append(dict(op=op, result=outcome, seconds=round(time.monotonic() - start, 4)))
 
     def enc(self, i, op, *args, calls=None):
-        return self.cli(i, op, "encrypted", op, "--home", self.homes[i], *args,
-                        private=True, calls=calls)
+        """Run one encrypted operation as writer i with its private key file.
+
+        clone and export take the destination as their first argument and
+        use the trial's remote; restore names its own destination; every
+        other operation runs on writer i's checkout.
+        """
+        if op in ("clone", "export"):
+            cmd = [op, "--encrypted", str(self.remote), *args]
+        elif op == "restore":
+            cmd = [op, *args]
+        else:
+            verb = ["doctor", "--recover"] if op == "recover" else [op]
+            cmd = ["-s", self.stores[i], *verb, *args]
+        return self.cli(i, op, *cmd, "--private-key", self.keys[i], calls=calls, encrypted=True)
+
+    def identity(self, i, pub):
+        self.homes[i].mkdir()
+        self.cli(i, "key.new", "key", "new", "--out", self.keys[i], "--pub", pub, "--no-password")
+
+    def secrets(self, *ids):
+        """The secret tokens of the writers' private key files, for plaintext probes."""
+        return [t for i in (ids or range(len(self.keys))) for t in self.keys[i].read_bytes().split()
+                if not t.startswith(b"engram-privkey")]
+
+    def state(self, i, path):
+        """The private encrypted state directory of the clone at path."""
+        name = hashlib.sha256(os.fsencode(Path(path).resolve())).hexdigest()
+        return self.homes[i] / "state/engram/encrypted" / name
 
     def setup(self):
         def identity(i):
-            self.homes[i].mkdir()
-            self.enc(i, "identity", "--out", self.root / f"{i}.pub")
+            self.identity(i, self.root / f"{i}.pub")
 
         def clone(i):
-            self.enc(i, "clone", *self.access, "--to", self.stores[i],
+            self.enc(i, "clone", self.stores[i], *self.access,
                      "--name", f"Agent{i}", "--email", f"agent{i}@example.invalid")
 
         version = self.cli(0, "version", "version")
@@ -129,22 +168,23 @@ class Trial:
                 (a / "shared.md").write_text(note("initial"))
             self.cli(0, "add", "-s", a, "add", "--all")
             self.cli(0, "seed", "-s", a, "commit", "--no-sync", "-m", "Synthetic seed",
-                     "--key-home", self.homes[0], private=True)
+                     "--private-key", self.keys[0])
             remote = self.root / "outer"
             if self.args.github:
                 remote = create_private(self.args.github)
             else:
                 remote.mkdir()
-            target = ["--remote", remote, "--ref", "refs/heads/main"]
+            self.remote = remote
+            ref = ["--ref", "refs/heads/main"]
             try:
-                seed = self.enc(0, "push", "--store", a, *target, "--new-empty")
+                seed = self.enc(0, "push", "--encrypted", "--new-empty", "--remote", remote, *ref)
             except RuntimeError as err:
                 if str(err) != "push/conflict" or self.enc(0, "status")["state"] != "pending":
                     raise
                 seed = self.enc(0, "recover")
                 require(seed["state"] == "confirmed", "unconfirmed seed")
             pin = seed["pin"]
-            self.access = [*target, "--pin", pin, "--root-key", self.root / "0.pub"]
+            self.access = [*ref, "--pin", pin, "--root-key", self.root / "0.pub"]
             print("Seed published. Cloning writers", flush=True)
             list(pool.map(clone, range(1, self.args.agents)))
         return dict(version=version["cli_version"], build=version["build"], git=version["git"]["version"],
@@ -219,7 +259,7 @@ class Trial:
     def audit(self, rows):
         i = self.args.agents
         repo = self.stores[i]
-        self.enc(i, "clone", *self.access, "--to", repo)
+        self.enc(i, "clone", repo, *self.access)
         self.cli(i, "check", "-s", repo, "check", "--history")
 
         def git(*args):

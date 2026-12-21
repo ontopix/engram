@@ -33,7 +33,7 @@ def exercise(tr, cp):
     location = tr.root / "outer"
     bare = location / "outer.git"
     assert tr.args.github is None and bare.resolve(strict=True) == bare
-    assert tr.access[:4] == ["--remote", location, "--ref", ref]
+    assert tr.remote == location and tr.access[:2] == ["--ref", ref]
     first = tr.enc(0, "status")["pin"]
     assert tr.enc(1, "status")["pin"] == first
 
@@ -66,18 +66,16 @@ def exercise(tr, cp):
             raise AssertionError("inconsistent observation accepted")
 
     def snapshot():
-        return ((tr.homes[0] / "scoped-v1.state").read_bytes(),
+        return ((tr.state(0, tr.stores[0]) / "scoped-v1.state").read_bytes(),
                 git(tr.stores[0], "rev-parse", "HEAD"), git(tr.stores[0], "ls-files", "-s"),
                 git(tr.stores[0], "status", "--porcelain"), git(bare, "rev-parse", ref))
 
-    identity = tr.root / "identity.enc"
-    tr.enc(0, "backup", "--out", identity)
+    # The identity backup is a copy of the private key file.
+    identity = tr.root / "identity.key"
+    shutil.copyfile(tr.keys[0], identity)
     tr.accept(dict(agent=0, marker="left", calls=[]))
     left = tr.enc(0, "sync", "--drain")["pin"]
     copy_a, a = capture("left.git", left)
-    guarded = tr.root / "left.enc"
-    saved = tr.enc(0, "backup", "--checkpoint", "--out", guarded)
-    assert saved["state"] == "backed-up-checkpoint" and saved["pin"] == left
     # Model a server showing the same signed ancestor again. Only the
     # temporary, locally created service is changed. No client state is reset.
     git(bare, "update-ref", "--no-deref", ref, first, left)
@@ -107,29 +105,20 @@ def exercise(tr, cp):
     assert tr.enc(0, "status", "--queue")["queue"] == {"state": "ready", "commits": 1}
     print("Incompatible history blocked integration and publication, waiting change intact", flush=True)
 
-    # Retain A's actual checkout separately. Simulate losing the original
-    # controller by starting from its identity backup in a new empty home.
-    shutil.rmtree(tr.homes[0])
-    tr.homes[0].mkdir()
-    recovered = tr.enc(0, "restore", "--in", guarded, "--checkpoint", "--expect-backup", saved["backup_sha256"])
-    assert recovered["state"] == "restored-checkpoint" and recovered["pin"] == left
-    target = tr.root / "replacement"
-    request = [*tr.access[:4], "--root-key", tr.root / "0.pub", "--to", target]
-    # Even though the ancestor is present on both views, the restored
-    # state requires the missing child and its digest as well.
-    denied("clone", *request, "--pin", first)
-    denied("export", *request, "--pin", first, "--path", ".")
-    assert not os.path.lexists(target) and tr.enc(0, "status")["pin"] == left
-    print("Checkpoint backup rejected clone and export with a stale common pin", flush=True)
-
-    # A standalone identity backup has no such minimum. Exercise it in a
-    # different empty home as a control, never as an automatic fallback.
+    # 1.0.0-rc.14 removed checkpoint backups (backup/restore --checkpoint).
+    # The steps that restored A's protected observation into an empty home
+    # and required it to refuse clone and export at the stale common pin
+    # are therefore gone. The control below remains: a copied key file in a
+    # different, empty user environment carries no minimum observation.
     tr.homes[0] = tr.root / "unbound"
     tr.homes[0].mkdir()
-    assert tr.enc(0, "restore", "--in", identity)["state"] == "restored"
+    tr.keys[0] = tr.root / "keys" / "restored.key"
+    shutil.copyfile(identity, tr.keys[0])
+    target = tr.root / "replacement"
+    request = [target, "--ref", ref, "--root-key", tr.root / "0.pub"]
     # A cold observation classifies a missing required ancestor as a conflict.
     denied("clone", *request, "--pin", left, kind="conflict")
-    assert not os.path.lexists(target) and tr.enc(0, "status")["state"] == "unbound"
+    assert not os.path.lexists(target) and not os.path.lexists(tr.state(0, target))
     # Negative control for the guarantee: a common genesis pin alone
     # cannot identify the missing child. This is a separate lab decision.
     assert tr.enc(0, "clone", *request, "--pin", first)["pin"] == right

@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import resource
+import shutil
 import subprocess
 import tempfile
 import time
@@ -20,13 +21,16 @@ def require(condition, message):
 def exercise(root, binary, count, writers, extra_files, churn_files=0):
     env = dict(PATH="/usr/bin:/bin", HOME=str(root), TMPDIR=str(root),
                XDG_CONFIG_HOME=str(root / "config"), XDG_DATA_HOME=str(root / "data"),
+               XDG_STATE_HOME=str(root / "state"),
                GIT_CONFIG_NOSYSTEM="1", GIT_ALLOW_PROTOCOL="file", GIT_TERMINAL_PROMPT="0", LC_ALL="C")
     for name in ("ENGRAM_AGE_DIR", "ENGRAM_ED25519_HELPER", "ENGRAM_ED25519_SHA256"):
         env[name] = os.environ[name]
     helper = Path(env["ENGRAM_ED25519_HELPER"])
     require(hashlib.sha256(helper.read_bytes()).hexdigest() == env["ENGRAM_ED25519_SHA256"], "helper digest")
     (root / ".gitconfig").write_text("[user]\n name = A\n email = a@example.invalid\n[commit]\n gpgsign = false\n")
-    keys = {actor: os.urandom(32) for actor in "abcd"}
+    # Each actor is one plaintext private key file outside any repository.
+    (root / "keys").mkdir(0o700)
+    keys = {actor: root / "keys" / (actor + ".key") for actor in "abcd"}
 
     def process(cmd, data=b"", cwd=root):
         return subprocess.run(cmd, input=data, cwd=cwd, env=env, stdout=subprocess.PIPE,
@@ -40,27 +44,42 @@ def exercise(root, binary, count, writers, extra_files, churn_files=0):
 
     def cli(*args, actor=None, error=None):
         start = time.monotonic()
-        p = process([binary, "--format", "json", *args], keys[actor] if actor else b"")
+        p = process([binary, "--format", "json", *args])
         obj = json.loads(p.stdout)
         kind = (obj.get("error") or {}).get("kind")
-        state = obj["result"].get("state")
+        result = obj.get("result") or {}
+        if actor and not kind:
+            # An encrypted operation nests the controller result.
+            require(result.get("transport") == "encrypted", "plaintext transport")
+            result = result["encryption"]
+        state = result.get("state")
         print(obj["command"], actor or "-", state or kind or obj["outcome"],
               "%.2fs" % (time.monotonic() - start), flush=True)
         if error == "race":
             require((p.returncode, kind) in [(0, None), (2, "conflict")], "writer race failed")
             return state
         require(p.returncode == (2 if error else 0) and kind == error, "unexpected CLI outcome")
-        require(not obj["result"].get("recovery_required"), "pending obligation")
-        return obj["result"]
-
-    def enc(actor, action, *args, **kw):
-        return cli("encrypted", action, "--home", root / actor, *args, actor=actor, **kw)
+        require(not result.get("recovery_required"), "pending obligation")
+        return result
 
     a, b, d, remote = [root / n for n in ("alpha", "beta", "delta", "outer")]
     ref = "refs/heads/main"
-    for actor in keys:
-        (root / actor).mkdir(0o700)
-        enc(actor, "identity", "--out", root / (actor + ".pub"))
+    stores = dict(a=a, b=b, d=d)
+
+    def enc(actor, action, *args, **kw):
+        # clone and export take the destination first; restore names its
+        # own; other operations run on the actor's checkout.
+        if action in ("clone", "export"):
+            cmd = [action, "--encrypted", str(remote), *args]
+        elif action == "restore":
+            cmd = [action, *args]
+        else:
+            verb = ["doctor", "--recover"] if action == "recover" else [action]
+            cmd = ["-s", stores[actor], *verb, *args]
+        return cli(*cmd, "--private-key", keys[actor], actor=actor, **kw)
+
+    for actor in "abcd":
+        cli("key", "new", "--out", keys[actor], "--pub", root / (actor + ".pub"), "--no-password")
     a.mkdir(0o700)
     remote.mkdir(0o700)
     cli("init", a)
@@ -76,7 +95,7 @@ def exercise(root, binary, count, writers, extra_files, churn_files=0):
     (a / "notes/static.bin").write_bytes(attachment)
     cli("-s", a, "fmt")
     cli("-s", a, "add", "--all")
-    cli("-s", a, "commit", "--no-sync", "-m", "Synthetic scope", "--key-home", root / "a", actor="a")
+    cli("-s", a, "commit", "--no-sync", "-m", "Synthetic scope", "--private-key", keys["a"])
 
     def extend(repo, target):
         # Generate the fixture in a separate bare Git database. Only the
@@ -118,10 +137,10 @@ def exercise(root, binary, count, writers, extra_files, churn_files=0):
     extend(a, count)
     objects = git(a, "rev-list", "--objects", "--no-object-names", "HEAD").splitlines()
     print("verified source object count", len(objects), flush=True)
-    pin = enc("a", "push", "--store", a, "--remote", remote, "--ref", ref, "--new-empty")["pin"]
+    pin = enc("a", "push", "--encrypted", "--new-empty", "--remote", remote, "--ref", ref)["pin"]
     initial = inventory()
-    access = ["--remote", remote, "--ref", ref, "--pin", pin, "--root-key", root / "a.pub"]
-    enc("b", "clone", *access, "--to", b, "--name", "B", "--email", "b@example.invalid")
+    access = ["--ref", ref, "--pin", pin, "--root-key", root / "a.pub"]
+    enc("b", "clone", b, *access, "--name", "B", "--email", "b@example.invalid")
     require(git(b, "rev-parse", "HEAD") == git(a, "rev-parse", "HEAD"), "clone history")
     if churn_files:
         require(git(b, "rev-list", "--objects", "--no-object-names", "HEAD").splitlines() == objects,
@@ -132,7 +151,8 @@ def exercise(root, binary, count, writers, extra_files, churn_files=0):
         require(packs and not list((b / ".git/objects").glob("??/*")), "expected compact checkout")
     extend(b, count + 1)
     if churn_files:
-        enc("b", "backup", "--out", root / "writer.enc")
+        # The identity backup is a copy of the private key file.
+        shutil.copyfile(keys["b"], root / "writer.key")
         saved = enc("b", "backup", "--pending", "--out", root / "unpublished.enc")
         require(saved["pending_commits"] == 1, "unexpected pending count")
     final = enc("b", "push")["pin"]
@@ -142,9 +162,9 @@ def exercise(root, binary, count, writers, extra_files, churn_files=0):
     require(0 < growth < 65536, "unchanged scope retransmitted")
     enc("a", "pull")
     enc("a", "sync")
-    enc("c", "export", *access, "--path", "notes", "--to", root / "limited")
+    enc("c", "export", root / "limited", *access, "--path", "notes")
     require((root / "limited/static.bin").read_bytes() == attachment, "scope mismatch")
-    enc("d", "clone", *access, "--to", d, error="trust")
+    enc("d", "clone", d, *access, error="trust")
     require(not d.exists(), "unauthorized output")
     for repo in [a, b]:
         git(repo, "fsck", "--strict", "--full", "--no-reflogs")
@@ -154,11 +174,10 @@ def exercise(root, binary, count, writers, extra_files, churn_files=0):
     if churn_files:
         # A backup can contain work that reached the destination later.
         # Neither restoration nor a review of that work should republish it.
-        keys["fresh"] = keys["b"]
-        (root / "fresh").mkdir(0o700)
+        keys["fresh"] = root / "keys/fresh.key"
+        shutil.copyfile(root / "writer.key", keys["fresh"])
         fresh, review = root / "recovered", root / "review"
-        enc("fresh", "restore", "--in", root / "writer.enc")
-        result = enc("fresh", "clone", *access, "--to", fresh)
+        result = enc("fresh", "clone", fresh, *access)
         require(result["pin"] == final, "incomplete recovery")
         enc("fresh", "restore", "--pending", "--in", root / "unpublished.enc",
             "--expect-backup", saved["backup_sha256"], "--to", review)
@@ -171,9 +190,8 @@ def exercise(root, binary, count, writers, extra_files, churn_files=0):
     if writers:
         def accept(who, repo, message, membership=False):
             cli("-s", repo, "add", "--all")
-            args = ["--key-home", root / who] if membership else []
-            cli("-s", repo, "commit", "--no-sync", "-m", message, *args,
-                actor=who if membership else None)
+            args = ["--private-key", keys[who]] if membership else []
+            cli("-s", repo, "commit", "--no-sync", "-m", message, *args)
 
         # Both writers have independently accepted a change to the same parent.
         (a / "writer-a.txt").write_bytes(b"first\n")
@@ -204,15 +222,15 @@ def exercise(root, binary, count, writers, extra_files, churn_files=0):
         enc("a", "push")
         enc("b", "pull", error="trust")
         require(before == git(b, "rev-parse", "HEAD").strip(), "revoked writer advanced")
-        enc("d", "clone", *access, "--to", d)
+        enc("d", "clone", d, *access)
         require(not (d / "notes/static.bin").exists(), "unexpected latest attachment")
         require(git(d, "cat-file", "blob", before.decode() + ":notes/static.bin") == attachment,
                 "historical attachment")
         require(git(a, "rev-parse", "HEAD") == git(d, "rev-parse", "HEAD"), "cold restore")
         for repo in [a, d]:
             git(repo, "fsck", "--full", "--strict", "--no-reflogs")
-        enc("c", "export", *access, "--path", "notes", "--to", root / "latest")
-        enc("c", "export", *access, "--path", "notes", "--revision", pin, "--to", root / "history")
+        enc("c", "export", root / "latest", *access, "--path", "notes")
+        enc("c", "export", root / "history", *access, "--path", "notes", "--revision", pin)
         require(not (root / "latest/static.bin").exists() and
                 (root / "history/static.bin").read_bytes() == attachment, "scope history")
         inventory()

@@ -29,21 +29,35 @@ Do not give this process an SSH agent socket or a GitHub credential.
    remotes, no other worktrees and no prior key declarations. Check every
    source file and the reachable object inventory. The checkout needs
    to stay at its final physical location through recovery.
-3. Create a fresh, unbound owner identity. Back it up and verify restoration
-   using a separate private directory. Protect the unlock input separately.
-   Confirm the public file SHA-256 independently, including its final LF.
+3. Create a fresh owner private key file outside any repository with
+   `engram key new --out "$key" --pub "$owner_pub"`, sealed with a
+   password (`--password-env NAME` or `--password-file FILE`) or with
+   `--no-password`. Back it up by copying the file to separate private
+   storage and verify the copy with `engram key public --private-key`.
+   Protect the password separately. Confirm the public file SHA-256
+   independently, including its final LF.
 4. In a single authorized local commit, add only that public file at
-   `.engram/pubkeys/owner.pub`. Use `commit --no-sync --key-home` and
-   check the index, history and parent. Record the full new SHA-1 ID as
+   `.engram/pubkeys/owner.pub`. Use `commit --no-sync --private-key "$key"`
+   and check the index, history and parent. Record the full new SHA-1 ID as
    `accepted`. Add other environments only after cutover and recovery.
 5. Reserve a new empty directory owned by the operator with mode 0700,
-   outside the home and checkout. Run once with 32 raw unlock bytes on
-   standard input from the protected source.
+   outside the state directory and checkout. Pass the checkout's own
+   private state directory with `--state`, so that later `engram -s
+   "$store"` commands find the staged operation: it is
+   `encrypted/<SHA-256 of the checkout's physical path>` under
+   `$ENGRAM_STATE_DIR`, else `$XDG_STATE_HOME/engram`, else
+   `~/.local/state/engram`. Run once. For a sealed key file, name the
+   variable holding its password with `--private-key-password-env`; the
+   tool otherwise prompts for it on the terminal.
 
 ```sh
-"$private/stage-github-root" --store "$store" --home "$home" \
-  --remote "$github_url" --plaintext "$plain" --accepted "$accepted" \
-  --owner "$owner_sha256" --stage "$reservation" <"$unlock"
+state="${ENGRAM_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/engram}"
+state="$state/encrypted/$(printf %s "$(cd -P "$store" && pwd)" | shasum -a 256 | cut -d' ' -f1)"
+mkdir -p -m 700 "$state"
+"$private/stage-github-root" --private-key "$key" \
+  --private-key-password-env OWNER_KEY_PASSWORD --state "$state" \
+  --store "$store" --remote "$github_url" --plaintext "$plain" \
+  --accepted "$accepted" --owner "$owner_sha256" --stage "$reservation"
 ```
 
 Staging seals a pending intent and marks the checkout before the first
@@ -56,7 +70,8 @@ clearing state, removing the marker or signing another root.
 
 ## Separate operator checks
 
-- Confirm `encrypted status` is pending with no remote pin. Verify the
+- Confirm `engram -s "$store" status --private-key "$key"` reports an
+  encryption state of pending with no remote pin. Verify the
   reservation with the [independent verifier](../checkpoint.py) using
   the reviewed URL, ref and `candidate:digest`. Check the signer against
   the approved owner and require exactly one root member, one outer
@@ -75,11 +90,13 @@ clearing state, removing the marker or signing another root.
 - After an authorized replacement, obtain a fresh private capture by
   transport. Verify the exact candidate and digest, authorized root,
   ciphertext inventory and history independently. Only then run
-  `encrypted recover` from the original marked checkout and home.
-  Recheck with `encrypted pull`, `check --history` and
-  `encrypted status --queue`. Test a fresh restore and compare the
+  `engram -s "$store" doctor --recover --private-key "$key"` from the
+  original marked checkout and its state directory. Recheck with
+  `engram -s "$store" pull --private-key "$key"`, `check --history` and
+  `engram -s "$store" status --queue --private-key "$key"`. Test a fresh
+  `clone --encrypted` with a copy of the key file and compare the
   decrypted commits, tree and bytes before resuming writers. Retain
-  a new checkpoint backup and independent record of its digest.
+  the new pin independently.
 
 Run the native controller test with the providers configured using
 `go test -race -v -run '^TestNativeOfflineRootStage$' ./internal/encrypted/controller`.
