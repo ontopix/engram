@@ -19,7 +19,9 @@ func NewKey(context.Context) (*keyfile.Material, pubkeys.Key, error) {
 	return nil, pubkeys.Key{}, ErrCapability
 }
 
-func PublicKey(context.Context, *keyfile.Material) (pubkeys.Key, error) { return pubkeys.Key{}, ErrCapability }
+func PublicKey(context.Context, *keyfile.Material) (pubkeys.Key, error) {
+	return pubkeys.Key{}, ErrCapability
+}
 
 type Imported struct {
 	Key         pubkeys.Key
