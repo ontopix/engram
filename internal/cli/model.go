@@ -41,18 +41,14 @@ const (
 	CommandPush                   CommandName = "push"
 	CommandSync                   CommandName = "sync"
 	CommandShared                 CommandName = "shared"
-	CommandEncryptedIdentity      CommandName = "encrypted.identity"
-	CommandEncryptedPublic        CommandName = "encrypted.public"
-	CommandEncryptedBackup        CommandName = "encrypted.backup"
-	CommandEncryptedRestore       CommandName = "encrypted.restore"
-	CommandEncryptedKeys          CommandName = "encrypted.keys"
-	CommandEncryptedPush          CommandName = "encrypted.push"
-	CommandEncryptedClone         CommandName = "encrypted.clone"
-	CommandEncryptedExport        CommandName = "encrypted.export"
-	CommandEncryptedPull          CommandName = "encrypted.pull"
-	CommandEncryptedSync          CommandName = "encrypted.sync"
-	CommandEncryptedStatus        CommandName = "encrypted.status"
-	CommandEncryptedRecover       CommandName = "encrypted.recover"
+	CommandExport                 CommandName = "export"
+	CommandBackup                 CommandName = "backup"
+	CommandRestore                CommandName = "restore"
+	CommandKeyNew                 CommandName = "key.new"
+	CommandKeyPublic              CommandName = "key.public"
+	CommandKeyPassword            CommandName = "key.password"
+	CommandKeyList                CommandName = "key.list"
+	CommandKeyImport              CommandName = "key.import"
 	CommandVersion                CommandName = "version"
 )
 
@@ -146,28 +142,26 @@ func positionals(minimum, maximum int, names ...string) PositionalSpec {
 	return PositionalSpec{Names: names, Min: minimum, Max: maximum}
 }
 
-func encryptedCommand(name CommandName, summary, optionsUsage string, options ...OptionSpec) CommandSpec {
-	action := strings.TrimPrefix(string(name), "encrypted.")
-	usage := "engram encrypted " + action
-	store := StoreForbidden
-	if name == CommandEncryptedKeys {
-		store = StoreRequired
-		usage += " --store PATH"
-	} else {
-		usage += " --home DIR"
-		options = append([]OptionSpec{requiredValue("home", "DIR")}, options...)
-		if name == CommandEncryptedPush {
-			store = StoreConditional
-		}
+// EncryptionOptions are accepted by every command that can run over the
+// encrypted transport. The checkout decides the mode: these options only
+// supply the identity or assert the expectation.
+func encryptionOptions(assertion bool) []OptionSpec {
+	options := []OptionSpec{
+		value("private-key", "FILE", "--private-key"),
+		value("private-key-password-env", "NAME", "--private-key-password-env"),
+		value("private-key-password-file", "FILE", "--private-key-password-file"),
+		flag("no-input", "--no-input"),
 	}
-	if optionsUsage != "" {
-		usage += " " + optionsUsage
+	if assertion {
+		options = append([]OptionSpec{flag("encrypted", "--encrypted")}, options...)
 	}
-	return CommandSpec{
-		Name: name, Path: []string{"encrypted", action}, Usage: usage, Summary: summary,
-		Positionals: positionals(0, 0), Store: store, Validate: validateEncrypted,
-		Options: options,
-	}
+	return options
+}
+
+const encryptionUsage = "[--private-key FILE] [--private-key-password-env NAME|--private-key-password-file FILE] [--no-input]"
+
+func with(options []OptionSpec, more ...OptionSpec) []OptionSpec {
+	return append(append([]OptionSpec(nil), options...), more...)
 }
 
 // DefaultModel is the single source of truth for the v1 command grammar.
@@ -176,19 +170,18 @@ func DefaultModel() *Model {
 	message := value("message", "MESSAGE", "-m")
 	state := enumValue("state", "STATE", []string{"accepted", "working", "staged"}, "--state")
 	maxAttempts := value("max-attempts", "N", "--max-attempts")
-	out := requiredValue("out", "FILE")
-	remote := requiredValue("remote", "REMOTE")
-	ref := requiredValue("ref", "REF")
-	pin := requiredValue("pin", "PIN")
-	to := requiredValue("to", "PATH")
 	directory := value("path", "DIRECTORY", "--path")
+	encrypted := encryptionOptions(true)
+	keyOnly := encryptionOptions(false)
+	passwordChoice := []OptionSpec{value("password-env", "NAME", "--password-env"), value("password-file", "FILE", "--password-file"), flag("no-password", "--no-password"), flag("no-input", "--no-input")}
+	clonePin := []OptionSpec{value("ref", "REF", "--ref"), value("pin", "PIN", "--pin"), value("root-key", "FILE", "--root-key")}
 
 	return &Model{
 		CommandGroups: []CommandGroupSpec{
 			{Name: "config", Summary: "Inspect and edit project setup and synchronization grants"},
 			{Name: "schema", Summary: "Inspect and copy schemas"},
 			{Name: "hooks", Summary: "Inspect and manage preparation-hook trust"},
-			{Name: "encrypted", Summary: "Manage experimental encrypted transport"},
+			{Name: "key", Summary: "Create and manage private key files for encrypted transport"},
 		},
 		HelpCategories: []HelpCategorySpec{
 			{Title: "Create, obtain, and connect stores", Commands: []string{"init", "clone", "attach", "detach", "setup", "config"}},
@@ -196,7 +189,7 @@ func DefaultModel() *Model {
 			{Title: "Work on the current draft", Commands: []string{"add", "fmt", "new", "mv", "schema"}},
 			{Title: "Accept and undo changes", Commands: []string{"commit", "revert"}},
 			{Title: "Manage hooks and trust", Commands: []string{"hooks"}},
-			{Title: "Synchronize repositories", Commands: []string{"pull", "push", "sync", "encrypted"}},
+			{Title: "Synchronize repositories", Commands: []string{"pull", "push", "sync", "export", "backup", "restore", "key"}},
 			{Title: "Diagnose and inspect runtime", Commands: []string{"doctor", "version"}},
 		},
 		Globals: []OptionSpec{
@@ -208,8 +201,8 @@ func DefaultModel() *Model {
 			flag("version", "-V", "--version"),
 		},
 		Commands: []CommandSpec{
-			{Name: CommandInit, Path: []string{"init"}, Usage: "engram init [PATH] [--schema TYPE_REF]... [--key-home DIR] [--dry-run]", Summary: "Create or initialize a managed store", Positionals: positionals(0, 1, "PATH"), Options: []OptionSpec{repeatedValue("schema", "TYPE_REF", "--schema"), value("key-home", "DIR", "--key-home"), dryRun}, Store: StoreForbidden},
-			{Name: CommandClone, Path: []string{"clone"}, Usage: "engram clone URL [PATH]", Summary: "Clone a managed store into a new directory", Positionals: positionals(1, 2, "URL", "PATH"), Store: StoreForbidden},
+			{Name: CommandInit, Path: []string{"init"}, Usage: "engram init [PATH] [--schema TYPE_REF]... [--private-key FILE] [--dry-run]", Summary: "Create or initialize a managed store", Positionals: positionals(0, 1, "PATH"), Options: with(keyOnly, repeatedValue("schema", "TYPE_REF", "--schema"), dryRun), Store: StoreForbidden, Validate: validateKeyed(nil)},
+			{Name: CommandClone, Path: []string{"clone"}, Usage: "engram clone URL [PATH]\nengram clone --encrypted URL PATH --ref REF --pin PIN [--root-key FILE] [--name NAME --email EMAIL] " + encryptionUsage, Summary: "Clone a managed store into a new directory", Positionals: positionals(1, 2, "URL", "PATH"), Options: with(encrypted, with(clonePin, value("name", "NAME", "--name"), value("email", "EMAIL", "--email"))...), Store: StoreForbidden, Validate: validateKeyed(nil)},
 			{Name: CommandAttach, Path: []string{"attach"}, Usage: "engram attach STORE [--project PATH] [--memory-file FILE]", Summary: "Attach a store through a project memory manifest", Positionals: positionals(1, 1, "STORE"), Options: []OptionSpec{value("project", "PATH", "--project"), value("memory-file", "FILE", "--memory-file")}, Store: StoreForbidden},
 			{Name: CommandDetach, Path: []string{"detach"}, Usage: "engram detach STORE [--project PATH] [--memory-file FILE]", Summary: "Detach a store from a project memory manifest", Positionals: positionals(1, 1, "STORE"), Options: []OptionSpec{value("project", "PATH", "--project"), value("memory-file", "FILE", "--memory-file")}, Store: StoreForbidden},
 			{Name: CommandSetup, Path: []string{"setup"}, Usage: "engram setup [--harness HARNESS] [--project PATH] [--memory-file FILE] [--check-history] [--dry-run]", Summary: "Converge project memories and agent-harness integration", Positionals: positionals(0, 0), Options: []OptionSpec{enumValue("harness", "HARNESS", []string{"claude-code", "codex"}, "--harness"), value("project", "PATH", "--project"), value("memory-file", "FILE", "--memory-file"), flag("check-history", "--check-history"), dryRun}, Store: StoreForbidden},
@@ -220,7 +213,7 @@ func DefaultModel() *Model {
 			{Name: CommandConfigSyncGrant, Path: []string{"config", "sync", "grant"}, Usage: "engram config sync grant [REMOTE [BRANCH]] [--max-attempts N]", Summary: "Authorize synchronization after every commit of this clone", Positionals: positionals(0, 2, "REMOTE", "BRANCH"), Options: []OptionSpec{maxAttempts}, Store: StoreAllowed, Validate: validateSyncAttempts},
 			{Name: CommandConfigSyncRevoke, Path: []string{"config", "sync", "revoke"}, Usage: "engram config sync revoke", Summary: "Remove this clone's synchronization grant", Positionals: positionals(0, 0), Store: StoreAllowed},
 			{Name: CommandConfigSyncShow, Path: []string{"config", "sync", "show"}, Usage: "engram config sync show", Summary: "Show this clone's synchronization grant", Positionals: positionals(0, 0), Store: StoreAllowed},
-			{Name: CommandStatus, Path: []string{"status"}, Usage: "engram status", Summary: "Show working draft and initial candidate status", Positionals: positionals(0, 0), Store: StoreAllowed},
+			{Name: CommandStatus, Path: []string{"status"}, Usage: "engram status [--encrypted] [--queue] " + encryptionUsage, Summary: "Show working draft and initial candidate status", Positionals: positionals(0, 0), Options: with(encrypted, flag("queue", "--queue")), Store: StoreAllowed, Validate: validateKeyed(nil)},
 			{Name: CommandShared, Path: []string{"shared"}, Usage: "engram shared [REMOTE [BRANCH]] [--refresh] [--export PATH]", Summary: "Verify the last observed shared revision", Positionals: positionals(0, 2, "REMOTE", "BRANCH"), Options: []OptionSpec{flag("refresh", "--refresh"), value("export", "PATH", "--export")}, Store: StoreAllowed},
 			{Name: CommandDiff, Path: []string{"diff"}, Usage: "engram diff [REV-A [REV-B]] [--staged|--cached] [--stat|--name-only]\nengram diff --since REV [--stat|--name-only]", Summary: "Show changes between store states", Positionals: positionals(0, 2, "REV-A", "REV-B"), Options: []OptionSpec{flag("staged", "--staged", "--cached"), value("since", "REV", "--since"), flag("stat", "--stat"), flag("name-only", "--name-only")}, Store: StoreAllowed, Validate: validateDiff},
 			{Name: CommandLog, Path: []string{"log"}, Usage: "engram log [-n COUNT] [--oneline]", Summary: "Show accepted store history", Positionals: positionals(0, 0), Options: []OptionSpec{value("count", "COUNT", "-n"), flag("oneline", "--oneline")}, Store: StoreAllowed, Validate: validateLog},
@@ -234,34 +227,23 @@ func DefaultModel() *Model {
 			{Name: CommandSchemaList, Path: []string{"schema", "list"}, Usage: "engram schema list [--at PATH]", Summary: "List schemas visible at a content path", Positionals: positionals(0, 0), Options: []OptionSpec{value("at", "PATH", "--at")}, Store: StoreAllowed},
 			{Name: CommandSchemaShow, Path: []string{"schema", "show"}, Usage: "engram schema show TYPE_REF [--at PATH]", Summary: "Show one resolved local schema", Positionals: positionals(1, 1, "TYPE_REF"), Options: []OptionSpec{value("at", "PATH", "--at")}, Store: StoreAllowed},
 			{Name: CommandSchemaCopy, Path: []string{"schema", "copy"}, Usage: "engram schema copy TYPE_REF [--to SCOPE] [--dry-run]", Summary: "Copy one bundled schema into a store", Positionals: positionals(1, 1, "TYPE_REF"), Options: []OptionSpec{value("to", "SCOPE", "--to"), dryRun}, Store: StoreAllowed},
-			{Name: CommandCommit, Path: []string{"commit"}, Usage: "engram commit -m MESSAGE [--key-home DIR] [--sync|--no-sync]\nengram commit --dry-run [-m MESSAGE]", Summary: "Prepare, validate, and accept the initial candidate", Positionals: positionals(0, 0), Options: []OptionSpec{message, dryRun, value("key-home", "DIR", "--key-home"), flag("sync", "--sync"), flag("no-sync", "--no-sync")}, Store: StoreAllowed, Validate: validateCommit},
+			{Name: CommandCommit, Path: []string{"commit"}, Usage: "engram commit -m MESSAGE [--sync|--no-sync] " + encryptionUsage + "\nengram commit --dry-run [-m MESSAGE]", Summary: "Prepare, validate, and accept the initial candidate", Positionals: positionals(0, 0), Options: with(keyOnly, message, dryRun, flag("sync", "--sync"), flag("no-sync", "--no-sync")), Store: StoreAllowed, Validate: validateKeyed(validateCommit)},
 			{Name: CommandRevert, Path: []string{"revert"}, Usage: "engram revert COMMIT [-m MESSAGE] [--dry-run]", Summary: "Revert an accepted commit through a new transaction", Positionals: positionals(1, 1, "COMMIT"), Options: []OptionSpec{message, dryRun}, Store: StoreAllowed, Validate: validateOptionalMessage},
 			{Name: CommandHooksList, Path: []string{"hooks", "list"}, Usage: "engram hooks list [--state accepted|working|staged]", Summary: "List hooks and their local trust state", Positionals: positionals(0, 0), Options: []OptionSpec{state}, Store: StoreAllowed},
 			{Name: CommandHooksTrust, Path: []string{"hooks", "trust"}, Usage: "engram hooks trust [--state accepted|working|staged]", Summary: "Trust one complete selected hook set", Positionals: positionals(0, 0), Options: []OptionSpec{state}, Store: StoreAllowed},
 			{Name: CommandHooksRevoke, Path: []string{"hooks", "revoke"}, Usage: "engram hooks revoke [HOOK...]", Summary: "Revoke hook trust grants", Positionals: positionals(0, -1, "HOOK"), Store: StoreAllowed},
-			{Name: CommandDoctor, Path: []string{"doctor"}, Usage: "engram doctor [PATH] [--check-history] [--recover] [--format text|json]", Summary: "Diagnose integration and recovery state", Positionals: positionals(0, 1, "PATH"), Options: []OptionSpec{flag("check-history", "--check-history"), flag("recover", "--recover")}, Store: StoreConditional, Validate: validateDoctor},
-			{Name: CommandPull, Path: []string{"pull"}, Usage: "engram pull [REMOTE [BRANCH]] [--if-stale DURATION]\nengram pull --continue\nengram pull --abort", Summary: "Synchronize accepted history from a remote", Positionals: positionals(0, 2, "REMOTE", "BRANCH"), Options: []OptionSpec{flag("continue", "--continue"), flag("abort", "--abort"), value("if-stale", "DURATION", "--if-stale")}, Store: StoreAllowed, Validate: validatePull},
-			{Name: CommandPush, Path: []string{"push"}, Usage: "engram push [REMOTE [BRANCH]]", Summary: "Publish accepted history to a remote", Positionals: positionals(0, 2, "REMOTE", "BRANCH"), Store: StoreAllowed},
-			{Name: CommandSync, Path: []string{"sync"}, Usage: "engram sync [REMOTE [BRANCH]] [--max-attempts N] [--keep-replay] [--expect-remote BASE] [--lock-timeout DURATION]", Summary: "Integrate remote history and publish local history", Positionals: positionals(0, 2, "REMOTE", "BRANCH"), Options: []OptionSpec{maxAttempts, flag("keep-replay", "--keep-replay"), value("expect-remote", "BASE", "--expect-remote"), value("lock-timeout", "DURATION", "--lock-timeout")}, Store: StoreAllowed, Validate: validateSync},
-			encryptedCommand(CommandEncryptedIdentity, "Create a local identity and write its public key", "--out FILE", out),
-			encryptedCommand(CommandEncryptedPublic, "Export the public key", "--out FILE", out),
-			encryptedCommand(CommandEncryptedBackup, "Back up an identity, its checkpoint or pending commits", "--out FILE [--checkpoint|--pending]", out, flag("checkpoint", "--checkpoint"), flag("pending", "--pending")),
-			encryptedCommand(CommandEncryptedRestore, "Restore an identity or recover pending commits for review", "--in FILE [--checkpoint --expect-backup SHA256|--pending --expect-backup SHA256 --to PATH]",
-				requiredValue("in", "FILE"), flag("checkpoint", "--checkpoint"), flag("pending", "--pending"), value("expect-backup", "SHA256", "--expect-backup"), value("to", "PATH", "--to")),
-			encryptedCommand(CommandEncryptedKeys, "List effective public key fingerprints for a directory", "[--path DIRECTORY]", directory),
-			encryptedCommand(CommandEncryptedPush, "Publish encrypted history",
-				"[--store PATH --remote REMOTE --ref REF --new-empty]",
-				value("remote", "REMOTE", "--remote"), value("ref", "REF", "--ref"), flag("new-empty", "--new-empty")),
-			encryptedCommand(CommandEncryptedClone, "Clone a store with a verified outer commit pin",
-				"--remote REMOTE --ref REF --pin PIN --to PATH [--root-key FILE] [--name NAME --email EMAIL]",
-				remote, ref, pin, to, value("root-key", "FILE", "--root-key"), value("name", "NAME", "--name"), value("email", "EMAIL", "--email")),
-			encryptedCommand(CommandEncryptedExport, "Export a directory at a published outer commit",
-				"--remote REMOTE --ref REF --pin PIN --to PATH [--root-key FILE] [--path DIRECTORY] [--revision OID]",
-				remote, ref, pin, to, value("root-key", "FILE", "--root-key"), directory, value("revision", "OID", "--revision")),
-			encryptedCommand(CommandEncryptedPull, "Integrate encrypted history", "[--continue|--abort]", flag("continue", "--continue"), flag("abort", "--abort")),
-			encryptedCommand(CommandEncryptedSync, "Synchronize encrypted history", "[--drain|--watch DURATION]", flag("drain", "--drain"), value("watch", "DURATION", "--watch")),
-			encryptedCommand(CommandEncryptedStatus, "Inspect local encrypted transport state", "[--queue]", flag("queue", "--queue")),
-			encryptedCommand(CommandEncryptedRecover, "Recover an interrupted operation", ""),
+			{Name: CommandDoctor, Path: []string{"doctor"}, Usage: "engram doctor [PATH] [--check-history] [--recover] [--format text|json]\nengram doctor --recover --encrypted " + encryptionUsage, Summary: "Diagnose integration and recovery state", Positionals: positionals(0, 1, "PATH"), Options: with(encrypted, flag("check-history", "--check-history"), flag("recover", "--recover")), Store: StoreConditional, Validate: validateKeyed(validateDoctor)},
+			{Name: CommandPull, Path: []string{"pull"}, Usage: "engram pull [REMOTE [BRANCH]] [--if-stale DURATION] [--encrypted] " + encryptionUsage + "\nengram pull --continue\nengram pull --abort", Summary: "Synchronize accepted history from a remote", Positionals: positionals(0, 2, "REMOTE", "BRANCH"), Options: with(encrypted, flag("continue", "--continue"), flag("abort", "--abort"), value("if-stale", "DURATION", "--if-stale")), Store: StoreAllowed, Validate: validateKeyed(validatePull)},
+			{Name: CommandPush, Path: []string{"push"}, Usage: "engram push [REMOTE [BRANCH]] [--encrypted] " + encryptionUsage + "\nengram push --encrypted --new-empty --remote URL --ref REF " + encryptionUsage, Summary: "Publish accepted history to a remote", Positionals: positionals(0, 2, "REMOTE", "BRANCH"), Options: with(encrypted, value("remote", "URL", "--remote"), value("ref", "REF", "--ref"), flag("new-empty", "--new-empty")), Store: StoreAllowed, Validate: validateKeyed(nil)},
+			{Name: CommandSync, Path: []string{"sync"}, Usage: "engram sync [REMOTE [BRANCH]] [--max-attempts N] [--keep-replay] [--expect-remote BASE] [--lock-timeout DURATION]\nengram sync [--encrypted] [--drain|--watch DURATION] " + encryptionUsage, Summary: "Integrate remote history and publish local history", Positionals: positionals(0, 2, "REMOTE", "BRANCH"), Options: with(encrypted, maxAttempts, flag("keep-replay", "--keep-replay"), value("expect-remote", "BASE", "--expect-remote"), value("lock-timeout", "DURATION", "--lock-timeout"), flag("drain", "--drain"), value("watch", "DURATION", "--watch")), Store: StoreAllowed, Validate: validateKeyed(validateSync)},
+			{Name: CommandExport, Path: []string{"export"}, Usage: "engram export --encrypted URL PATH --ref REF --pin PIN [--root-key FILE] [--path DIRECTORY] [--revision OID] " + encryptionUsage, Summary: "Export a directory at a published encrypted revision", Positionals: positionals(2, 2, "URL", "PATH"), Options: with(encrypted, with(clonePin, directory, value("revision", "OID", "--revision"))...), Store: StoreForbidden, Validate: validateKeyed(nil)},
+			{Name: CommandBackup, Path: []string{"backup"}, Usage: "engram backup --pending --out FILE " + encryptionUsage, Summary: "Save encrypted commits that are not yet published", Positionals: positionals(0, 0), Options: with(keyOnly, flag("pending", "--pending"), value("out", "FILE", "--out")), Store: StoreAllowed, Validate: validateKeyed(nil)},
+			{Name: CommandRestore, Path: []string{"restore"}, Usage: "engram restore --pending --in FILE --expect-backup SHA256 --to PATH " + encryptionUsage, Summary: "Recover saved unpublished commits into a new checkout for review", Positionals: positionals(0, 0), Options: with(keyOnly, flag("pending", "--pending"), value("in", "FILE", "--in"), value("expect-backup", "SHA256", "--expect-backup"), value("to", "PATH", "--to")), Store: StoreForbidden, Validate: validateKeyed(nil)},
+			{Name: CommandKeyNew, Path: []string{"key", "new"}, Usage: "engram key new --out FILE [--pub FILE] [--password-env NAME|--password-file FILE|--no-password] [--no-input]", Summary: "Create a private key file and its public key", Positionals: positionals(0, 0), Options: with(passwordChoice, value("out", "FILE", "--out"), value("pub", "FILE", "--pub")), Store: StoreForbidden, Validate: validateKeyed(nil)},
+			{Name: CommandKeyPublic, Path: []string{"key", "public"}, Usage: "engram key public --private-key FILE [--out FILE] [--private-key-password-env NAME|--private-key-password-file FILE] [--no-input]", Summary: "Write or print the public key of a private key file", Positionals: positionals(0, 0), Options: with(keyOnly, value("out", "FILE", "--out")), Store: StoreForbidden, Validate: validateKeyed(nil)},
+			{Name: CommandKeyPassword, Path: []string{"key", "password"}, Usage: "engram key password --private-key FILE [--private-key-password-env NAME|--private-key-password-file FILE] [--password-env NAME|--password-file FILE|--no-password] [--no-input]", Summary: "Add, change or remove the password of a private key file", Positionals: positionals(0, 0), Options: with(keyOnly, passwordChoice[:3]...), Store: StoreForbidden, Validate: validateKeyed(nil)},
+			{Name: CommandKeyList, Path: []string{"key", "list"}, Usage: "engram key list [--path DIRECTORY]", Summary: "List effective public key fingerprints for a directory", Positionals: positionals(0, 0), Options: []OptionSpec{directory}, Store: StoreAllowed, Validate: validateKeyed(nil)},
+			{Name: CommandKeyImport, Path: []string{"key", "import"}, Usage: "engram key import --home DIR --out FILE [--password-env NAME|--password-file FILE|--no-password] [--no-input]", Summary: "Convert a 1.0.0-rc.13 encrypted home into a private key file (unlock key on stdin)", Positionals: positionals(0, 0), Options: with(passwordChoice, value("home", "DIR", "--home"), value("out", "FILE", "--out")), Store: StoreForbidden, Validate: validateKeyed(nil)},
 			{Name: CommandVersion, Path: []string{"version"}, Usage: "engram version [--format text|json]", Summary: "Show CLI and specification compatibility", Positionals: positionals(0, 0), Store: StoreForbidden},
 		},
 	}

@@ -20,9 +20,9 @@ func RegisterReference(app *cli.App) {
 		registerPullFailure(app, err)
 		registerClonesyncFailure(app, err)
 		RegisterDoctor(app)
-		registerEncrypted(app, "")
 		RegisterEncryptedBlock(app)
 		RegisterOperationLease(app)
+		registerEncrypted(app, "")
 		registerKeyApproval(app)
 		return
 	}
@@ -42,9 +42,11 @@ func RegisterReferenceAt(app *cli.App, registryPath string) {
 		recovery = nil
 	}
 	RegisterDoctorWith(app, recovery, NewSyncGrantInspector(registryPath))
-	registerEncrypted(app, registryPath)
 	RegisterEncryptedBlock(app)
 	RegisterOperationLease(app)
+	// The transport router wraps the leased plaintext handlers: the
+	// encrypted controller locks the clone's private state instead.
+	registerEncrypted(app, registryPath)
 	registerKeyApproval(app)
 }
 

@@ -80,16 +80,12 @@ func TestNativeLongPublications(t *testing.T) {
 	}
 	t.Setenv("PATH", "/usr/bin:/bin")
 	ctx := t.Context()
-	master := make([]byte, 32)
-	rand.Read(master)
-	defer clear(master)
 	home, root, remote := replayDir(t), replayDir(t), replayDir(t)
 	pub := filepath.Join(replayDir(t), "key.pub")
-	_, err = Run(ctx, Request{Action: "encrypted.identity", Home: home, Out: pub}, master)
-	replayOK(t, err)
+	master, _ := testKey(t, pub)
 	age, err := ageprovider.Open(ctx, os.Getenv("ENGRAM_AGE_DIR"))
 	replayOK(t, err)
-	keys, err := keyvault.Open(ctx, filepath.Join(home, "identity"), master, age)
+	keys, err := keyvault.Member(ctx, age, master.Identity, master.WriterSeed)
 	replayOK(t, err)
 	defer keys.Destroy()
 	pin, err := hex.DecodeString(os.Getenv("ENGRAM_ED25519_SHA256"))
@@ -226,14 +222,10 @@ func TestNativeLongPublications(t *testing.T) {
 	if result.State != "up-to-date" {
 		t.Fatal("second sync")
 	}
-	// No observation cache or checkout from the old home may be used
+	// No observation cache or checkout from the old state may be used
 	// to acquire the successor, including a new window at a boundary.
-	backup := filepath.Join(replayDir(t), "offline")
-	_, err = Run(ctx, Request{Action: "encrypted.backup", Home: home, Out: backup}, master)
-	replayOK(t, err)
+	// The same key file on a fresh state directory is a new machine.
 	fresh := replayDir(t)
-	_, err = Run(ctx, Request{Action: "encrypted.restore", Home: fresh, In: backup}, master)
-	replayOK(t, err)
 	after := filepath.Join(replayDir(t), "independent")
 	start = time.Now()
 	final, err := Run(ctx, Request{Action: "encrypted.clone", Home: fresh, To: after, RootKey: pub,

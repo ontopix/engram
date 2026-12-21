@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ontopix/engram/internal/encrypted/bundle"
+	"github.com/ontopix/engram/internal/encrypted/keyfile"
 	"github.com/ontopix/engram/internal/encrypted/localbare"
 	"github.com/ontopix/engram/internal/encrypted/outergit"
 	"github.com/ontopix/engram/internal/gitraw"
@@ -39,18 +40,23 @@ type rootStage struct {
 // its final location acquires a pending flight, never a confirmed pin.
 // Publishing the exact reviewed candidate under a lease is a separate
 // operator decision. Only authenticated remote recovery can settle it.
-func StageGitHubRoot(ctx context.Context, plan GitHubRootPlan, master []byte) (StagedRoot, error) {
-	if len(master) != 32 || !githubRemote(plan.Remote) ||
+func StageGitHubRoot(ctx context.Context, plan GitHubRootPlan, key *keyfile.Material) (StagedRoot, error) {
+	if key == nil || !githubRemote(plan.Remote) ||
 		!identifier(plan.Plaintext, 40) || !identifier(plan.Accepted, 40) || plan.Accepted == plan.Plaintext ||
 		!identifier(plan.Owner, 64) || !filepath.IsAbs(plan.Store) || filepath.Clean(plan.Store) != plan.Store ||
 		!filepath.IsAbs(plan.Home) || plan.Home == plan.Directory || !outsideHome(plan.Home, plan.Directory) {
 		return StagedRoot{}, ErrConflict
 	}
+	master, err := keyfile.StateKey(*key)
+	if err != nil {
+		return StagedRoot{}, ErrTrust
+	}
+	defer clear(master)
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	stage := &rootStage{GitHubRootPlan: plan}
 	req := Request{Action: "stage-offline", Home: plan.Home, Store: plan.Store, Remote: plan.Remote, Ref: "refs/heads/main"}
-	state, err := runCycle(ctx, req, master, nil, stage)
+	state, err := runCycle(ctx, req, credential{master: master, key: key}, nil, stage)
 	if err != nil {
 		return StagedRoot{}, err
 	}

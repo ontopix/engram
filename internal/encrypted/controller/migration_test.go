@@ -5,7 +5,6 @@ package controller
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"os"
@@ -15,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ontopix/engram/internal/encrypted/ageprovider"
+	"github.com/ontopix/engram/internal/encrypted/keyfile"
 	"github.com/ontopix/engram/internal/encrypted/keyvault"
 	"github.com/ontopix/engram/internal/encrypted/labsign"
 	"github.com/ontopix/engram/internal/encrypted/localbare"
@@ -41,7 +41,7 @@ func TestRootStageRejectsUnboundPlan(t *testing.T) {
 	} {
 		p := valid
 		edit(&p)
-		if _, err := StageGitHubRoot(t.Context(), p, make([]byte, 32)); !errors.Is(err, ErrConflict) {
+		if _, err := StageGitHubRoot(t.Context(), p, &keyfile.Material{}); !errors.Is(err, ErrConflict) {
 			t.Fatal("invalid staging plan", err)
 		}
 	}
@@ -57,19 +57,15 @@ func TestNativeOfflineRootStage(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", replayDir(t))
 	t.Setenv("SSH_AUTH_SOCK", "")
 	t.Setenv("ENGRAM_HTTPS_TOKEN_ENV", "")
-	master := make([]byte, 32)
-	rand.Read(master)
-	defer clear(master)
 	home, dir := replayDir(t), replayDir(t)
 	pub := filepath.Join(replayDir(t), "owner.pub")
-	created, err := Run(ctx, Request{Action: "encrypted.identity", Home: home, Out: pub}, master)
-	replayOK(t, err)
+	master, created := testKey(t, pub)
 	file, err := os.ReadFile(pub)
 	replayOK(t, err)
-	if hash(file) != created.Fingerprint {
+	if hash(file) != created.Fingerprint() {
 		t.Fatal("bad owner proof")
 	}
-	p := GitHubRootPlan{Home: home, Store: dir, Directory: replayDir(t), Remote: "https://github.com/example/pilot.git", Owner: created.Fingerprint}
+	p := GitHubRootPlan{Home: home, Store: dir, Directory: replayDir(t), Remote: "https://github.com/example/pilot.git", Owner: created.Fingerprint()}
 	git := func(args ...string) string { return replayGit(t, dir, args...) }
 	git("init", "-q", "--template=", "--object-format=sha1", "-b", "main")
 	git("config", "--local", "user.name", "Synthetic")
@@ -157,7 +153,9 @@ func TestNativeOfflineRootStage(t *testing.T) {
 
 // Inspect the sealed intent without contacting GitHub. An observed
 // different child cannot settle the migration, even under the same key.
-func confirmTestFlight(t *testing.T, ctx context.Context, p GitHubRootPlan, r StagedRoot, master []byte) {
+func confirmTestFlight(t *testing.T, ctx context.Context, p GitHubRootPlan, r StagedRoot, key *keyfile.Material) {
+	master, err := keyfile.StateKey(*key)
+	replayOK(t, err)
 	st, err := securestate.Open(ctx, p.Home)
 	replayOK(t, err)
 	defer st.Close()
@@ -173,7 +171,7 @@ func confirmTestFlight(t *testing.T, ctx context.Context, p GitHubRootPlan, r St
 	}
 	age, err := ageprovider.Open(ctx, os.Getenv("ENGRAM_AGE_DIR"))
 	replayOK(t, err)
-	keys, err := keyvault.Open(ctx, filepath.Join(p.Home, "identity"), master, age)
+	keys, err := keyvault.Member(ctx, age, key.Identity, key.WriterSeed)
 	replayOK(t, err)
 	defer keys.Destroy()
 	pin, err := hex.DecodeString(os.Getenv("ENGRAM_ED25519_SHA256"))

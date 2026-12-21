@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ontopix/engram/internal/encrypted/keyfile"
 	"github.com/ontopix/engram/internal/encrypted/outergit"
 	"github.com/ontopix/engram/internal/pubkeys"
 	"github.com/ontopix/engram/internal/snapshot"
@@ -26,14 +27,19 @@ var (
 	ErrLimit      = errors.New("encrypted history exceeds the supported resource limit")
 )
 
+// Request names one encrypted operation. Home is the private local state
+// directory of the clone the operation acts on, as StateDirectory derives it;
+// it holds a recovery record and a disposable cache, never key material.
+// Scratch, when set, is the per-operation workspace for quarantine files.
 type Request struct {
 	Action, Home, Store, Path, In, Out      string
+	Scratch                                 string
 	Remote, Ref, Pin, RootKey, To, Revision string
 	Name, Email, Registry                   string
 	NewEmpty, Continue, Abort               bool
 	Queue, Drain                            bool
 	Watch                                   time.Duration
-	Pending, Checkpoint                     bool
+	Pending                                 bool
 	ExpectBackup                            string
 }
 
@@ -121,19 +127,21 @@ func resolve(req Request) (Result, error) {
 	return out, nil
 }
 
-// Run borrows master for the duration of the request. Public inspection is
-// available even where private cryptographic providers are unavailable.
-func Run(ctx context.Context, req Request, master []byte) (Result, error) {
-	if req.Pending || req.Checkpoint {
+// Run borrows the private key for the duration of the request. Public
+// inspection is available even where private cryptographic providers are
+// unavailable. Local state is sealed under a key derived from the private
+// key, so whoever holds the key file can open the state of their clones.
+func Run(ctx context.Context, req Request, key *keyfile.Material) (Result, error) {
+	if req.Pending {
 		backup, restore := req.Action == "encrypted.backup", req.Action == "encrypted.restore"
-		if req.Pending && req.Checkpoint || !backup && !restore || req.Home == "" || req.Path != "" || req.Ref != "" || req.Pin != "" || req.RootKey != "" ||
+		if !backup && !restore || req.Home == "" || req.Path != "" || req.Ref != "" || req.Pin != "" || req.RootKey != "" ||
 			req.Revision != "" || req.Name != "" || req.Email != "" || req.NewEmpty || req.Abort || req.Continue || req.Remote != "" || req.Store != "" ||
 			backup && (req.Out == "" || req.In != "" || req.To != "" || req.ExpectBackup != "") ||
-			restore && (req.In == "" || (req.To != "") != req.Pending || req.Out != "" || len(req.ExpectBackup) != 64 ||
+			restore && (req.In == "" || req.To == "" || req.Out != "" || len(req.ExpectBackup) != 64 ||
 				strings.Trim(req.ExpectBackup, "0123456789abcdef") != "") {
 			return Result{}, ErrConflict
 		}
-	} else if req.ExpectBackup != "" || req.Action == "encrypted.restore" && req.To != "" {
+	} else if req.ExpectBackup != "" || req.Action == "encrypted.restore" || req.Action == "encrypted.backup" {
 		return Result{}, ErrConflict
 	}
 	if req.Queue && req.Action != "encrypted.status" ||
@@ -144,10 +152,22 @@ func Run(ctx context.Context, req Request, master []byte) (Result, error) {
 	if req.Action == "encrypted.keys" {
 		return resolve(req)
 	}
-	if len(master) != 32 || ctx.Err() != nil {
+	if key == nil || len(key.Identity) == 0 || len(key.WriterSeed) == 0 || ctx.Err() != nil {
 		return Result{}, ErrTrust
 	}
-	return private(ctx, req, master)
+	master, err := keyfile.StateKey(*key)
+	if err != nil {
+		return Result{}, ErrTrust
+	}
+	defer clear(master)
+	return private(ctx, req, credential{master: master, key: key})
+}
+
+// credential carries the private key and the local state key derived from
+// it through one request. Neither is ever written anywhere.
+type credential struct {
+	master []byte
+	key    *keyfile.Material
 }
 
 // KeyApproval can authorize a single captured transition. A key-home

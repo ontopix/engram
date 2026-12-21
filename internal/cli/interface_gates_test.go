@@ -21,12 +21,6 @@ type commandGolden struct {
 // storeVariant returns the arguments to test with an explicit store before
 // or after the command. The first push also needs the destination options.
 func (g commandGolden) storeVariant() []string {
-	switch g.name {
-	case CommandEncryptedKeys:
-		return []string{"encrypted", "keys"}
-	case CommandEncryptedPush:
-		return []string{"encrypted", "push", "--home", "local", "--remote", "example", "--ref", "refs/heads/main", "--new-empty"}
-	}
 	return g.valid
 }
 
@@ -34,8 +28,8 @@ func (g commandGolden) storeVariant() []string {
 // the interface gate which makes a command addition, removal, rename, usage
 // change, or store-policy change an explicit protocol review.
 var protocolCommandGoldens = []commandGolden{
-	{CommandInit, []string{"init"}, "engram init [PATH] [--schema TYPE_REF]... [--key-home DIR] [--dry-run]", []string{"init", "--dry-run"}, StoreForbidden},
-	{CommandClone, []string{"clone"}, "engram clone URL [PATH]", []string{"clone", "https://example.test/memory.git", "memory"}, StoreForbidden},
+	{CommandInit, []string{"init"}, "engram init [PATH] [--schema TYPE_REF]... [--private-key FILE] [--dry-run]", []string{"init", "--dry-run"}, StoreForbidden},
+	{CommandClone, []string{"clone"}, "engram clone URL [PATH]\nengram clone --encrypted URL PATH --ref REF --pin PIN [--root-key FILE] [--name NAME --email EMAIL] [--private-key FILE] [--private-key-password-env NAME|--private-key-password-file FILE] [--no-input]", []string{"clone", "https://example.test/memory.git", "memory"}, StoreForbidden},
 	{CommandAttach, []string{"attach"}, "engram attach STORE [--project PATH] [--memory-file FILE]", []string{"attach", "memory"}, StoreForbidden},
 	{CommandDetach, []string{"detach"}, "engram detach STORE [--project PATH] [--memory-file FILE]", []string{"detach", "memory"}, StoreForbidden},
 	{CommandSetup, []string{"setup"}, "engram setup [--harness HARNESS] [--project PATH] [--memory-file FILE] [--check-history] [--dry-run]", []string{"setup", "--dry-run"}, StoreForbidden},
@@ -46,7 +40,7 @@ var protocolCommandGoldens = []commandGolden{
 	{CommandConfigSyncGrant, []string{"config", "sync", "grant"}, "engram config sync grant [REMOTE [BRANCH]] [--max-attempts N]", []string{"config", "sync", "grant", "origin", "main", "--max-attempts", "3"}, StoreAllowed},
 	{CommandConfigSyncRevoke, []string{"config", "sync", "revoke"}, "engram config sync revoke", []string{"config", "sync", "revoke"}, StoreAllowed},
 	{CommandConfigSyncShow, []string{"config", "sync", "show"}, "engram config sync show", []string{"config", "sync", "show"}, StoreAllowed},
-	{CommandStatus, []string{"status"}, "engram status", []string{"status"}, StoreAllowed},
+	{CommandStatus, []string{"status"}, "engram status [--encrypted] [--queue] [--private-key FILE] [--private-key-password-env NAME|--private-key-password-file FILE] [--no-input]", []string{"status"}, StoreAllowed},
 	{CommandShared, []string{"shared"}, "engram shared [REMOTE [BRANCH]] [--refresh] [--export PATH]", []string{"shared", "origin", "main", "--export", "snapshot"}, StoreAllowed},
 	{CommandDiff, []string{"diff"}, "engram diff [REV-A [REV-B]] [--staged|--cached] [--stat|--name-only]\nengram diff --since REV [--stat|--name-only]", []string{"diff", "--since", "HEAD", "--name-only"}, StoreAllowed},
 	{CommandLog, []string{"log"}, "engram log [-n COUNT] [--oneline]", []string{"log", "-n", "1"}, StoreAllowed},
@@ -60,27 +54,23 @@ var protocolCommandGoldens = []commandGolden{
 	{CommandSchemaList, []string{"schema", "list"}, "engram schema list [--at PATH]", []string{"schema", "list"}, StoreAllowed},
 	{CommandSchemaShow, []string{"schema", "show"}, "engram schema show TYPE_REF [--at PATH]", []string{"schema", "show", "note@v1"}, StoreAllowed},
 	{CommandSchemaCopy, []string{"schema", "copy"}, "engram schema copy TYPE_REF [--to SCOPE] [--dry-run]", []string{"schema", "copy", "note@v1", "--dry-run"}, StoreAllowed},
-	{CommandCommit, []string{"commit"}, "engram commit -m MESSAGE [--key-home DIR] [--sync|--no-sync]\nengram commit --dry-run [-m MESSAGE]", []string{"commit", "--dry-run"}, StoreAllowed},
+	{CommandCommit, []string{"commit"}, "engram commit -m MESSAGE [--sync|--no-sync] [--private-key FILE] [--private-key-password-env NAME|--private-key-password-file FILE] [--no-input]\nengram commit --dry-run [-m MESSAGE]", []string{"commit", "--dry-run"}, StoreAllowed},
 	{CommandRevert, []string{"revert"}, "engram revert COMMIT [-m MESSAGE] [--dry-run]", []string{"revert", "HEAD", "--dry-run"}, StoreAllowed},
 	{CommandHooksList, []string{"hooks", "list"}, "engram hooks list [--state accepted|working|staged]", []string{"hooks", "list"}, StoreAllowed},
 	{CommandHooksTrust, []string{"hooks", "trust"}, "engram hooks trust [--state accepted|working|staged]", []string{"hooks", "trust"}, StoreAllowed},
 	{CommandHooksRevoke, []string{"hooks", "revoke"}, "engram hooks revoke [HOOK...]", []string{"hooks", "revoke"}, StoreAllowed},
-	{CommandDoctor, []string{"doctor"}, "engram doctor [PATH] [--check-history] [--recover] [--format text|json]", []string{"doctor", "--check-history"}, StoreConditional},
-	{CommandPull, []string{"pull"}, "engram pull [REMOTE [BRANCH]] [--if-stale DURATION]\nengram pull --continue\nengram pull --abort", []string{"pull", "--abort"}, StoreAllowed},
-	{CommandPush, []string{"push"}, "engram push [REMOTE [BRANCH]]", []string{"push"}, StoreAllowed},
-	{CommandSync, []string{"sync"}, "engram sync [REMOTE [BRANCH]] [--max-attempts N] [--keep-replay] [--expect-remote BASE] [--lock-timeout DURATION]", []string{"sync", "origin", "main", "--max-attempts", "2", "--lock-timeout", "5s"}, StoreAllowed},
-	{CommandEncryptedIdentity, []string{"encrypted", "identity"}, "engram encrypted identity --home DIR --out FILE", []string{"encrypted", "identity", "--home", "local", "--out", "key.pub"}, StoreForbidden},
-	{CommandEncryptedPublic, []string{"encrypted", "public"}, "engram encrypted public --home DIR --out FILE", []string{"encrypted", "public", "--home", "local", "--out", "key.pub"}, StoreForbidden},
-	{CommandEncryptedBackup, []string{"encrypted", "backup"}, "engram encrypted backup --home DIR --out FILE [--checkpoint|--pending]", []string{"encrypted", "backup", "--home", "local", "--out", "backup"}, StoreForbidden},
-	{CommandEncryptedRestore, []string{"encrypted", "restore"}, "engram encrypted restore --home DIR --in FILE [--checkpoint --expect-backup SHA256|--pending --expect-backup SHA256 --to PATH]", []string{"encrypted", "restore", "--home", "local", "--in", "backup"}, StoreForbidden},
-	{CommandEncryptedKeys, []string{"encrypted", "keys"}, "engram encrypted keys --store PATH [--path DIRECTORY]", []string{"encrypted", "keys", "--store", "memory"}, StoreRequired},
-	{CommandEncryptedPush, []string{"encrypted", "push"}, "engram encrypted push --home DIR [--store PATH --remote REMOTE --ref REF --new-empty]", []string{"encrypted", "push", "--home", "local"}, StoreConditional},
-	{CommandEncryptedClone, []string{"encrypted", "clone"}, "engram encrypted clone --home DIR --remote REMOTE --ref REF --pin PIN --to PATH [--root-key FILE] [--name NAME --email EMAIL]", []string{"encrypted", "clone", "--home", "local", "--remote", "example", "--ref", "refs/heads/main", "--pin", strings.Repeat("b", 40), "--to", "target"}, StoreForbidden},
-	{CommandEncryptedExport, []string{"encrypted", "export"}, "engram encrypted export --home DIR --remote REMOTE --ref REF --pin PIN --to PATH [--root-key FILE] [--path DIRECTORY] [--revision OID]", []string{"encrypted", "export", "--home", "local", "--remote", "example", "--ref", "refs/heads/main", "--pin", strings.Repeat("a", 64), "--to", "target"}, StoreForbidden},
-	{CommandEncryptedPull, []string{"encrypted", "pull"}, "engram encrypted pull --home DIR [--continue|--abort]", []string{"encrypted", "pull", "--home", "local"}, StoreForbidden},
-	{CommandEncryptedSync, []string{"encrypted", "sync"}, "engram encrypted sync --home DIR [--drain|--watch DURATION]", []string{"encrypted", "sync", "--home", "local"}, StoreForbidden},
-	{CommandEncryptedStatus, []string{"encrypted", "status"}, "engram encrypted status --home DIR [--queue]", []string{"encrypted", "status", "--home", "local"}, StoreForbidden},
-	{CommandEncryptedRecover, []string{"encrypted", "recover"}, "engram encrypted recover --home DIR", []string{"encrypted", "recover", "--home", "local"}, StoreForbidden},
+	{CommandDoctor, []string{"doctor"}, "engram doctor [PATH] [--check-history] [--recover] [--format text|json]\nengram doctor --recover --encrypted [--private-key FILE] [--private-key-password-env NAME|--private-key-password-file FILE] [--no-input]", []string{"doctor", "--check-history"}, StoreConditional},
+	{CommandPull, []string{"pull"}, "engram pull [REMOTE [BRANCH]] [--if-stale DURATION] [--encrypted] [--private-key FILE] [--private-key-password-env NAME|--private-key-password-file FILE] [--no-input]\nengram pull --continue\nengram pull --abort", []string{"pull", "--abort"}, StoreAllowed},
+	{CommandPush, []string{"push"}, "engram push [REMOTE [BRANCH]] [--encrypted] [--private-key FILE] [--private-key-password-env NAME|--private-key-password-file FILE] [--no-input]\nengram push --encrypted --new-empty --remote URL --ref REF [--private-key FILE] [--private-key-password-env NAME|--private-key-password-file FILE] [--no-input]", []string{"push"}, StoreAllowed},
+	{CommandSync, []string{"sync"}, "engram sync [REMOTE [BRANCH]] [--max-attempts N] [--keep-replay] [--expect-remote BASE] [--lock-timeout DURATION]\nengram sync [--encrypted] [--drain|--watch DURATION] [--private-key FILE] [--private-key-password-env NAME|--private-key-password-file FILE] [--no-input]", []string{"sync", "origin", "main", "--max-attempts", "2", "--lock-timeout", "5s"}, StoreAllowed},
+	{CommandExport, []string{"export"}, "engram export --encrypted URL PATH --ref REF --pin PIN [--root-key FILE] [--path DIRECTORY] [--revision OID] [--private-key FILE] [--private-key-password-env NAME|--private-key-password-file FILE] [--no-input]", []string{"export", "--encrypted", "https://example.test/memory.git", "target", "--ref", "refs/heads/main", "--pin", strings.Repeat("a", 64)}, StoreForbidden},
+	{CommandBackup, []string{"backup"}, "engram backup --pending --out FILE [--private-key FILE] [--private-key-password-env NAME|--private-key-password-file FILE] [--no-input]", []string{"backup", "--pending", "--out", "backup"}, StoreAllowed},
+	{CommandRestore, []string{"restore"}, "engram restore --pending --in FILE --expect-backup SHA256 --to PATH [--private-key FILE] [--private-key-password-env NAME|--private-key-password-file FILE] [--no-input]", []string{"restore", "--pending", "--in", "backup", "--expect-backup", strings.Repeat("c", 64), "--to", "target"}, StoreForbidden},
+	{CommandKeyNew, []string{"key", "new"}, "engram key new --out FILE [--pub FILE] [--password-env NAME|--password-file FILE|--no-password] [--no-input]", []string{"key", "new", "--out", "member.key", "--no-password"}, StoreForbidden},
+	{CommandKeyPublic, []string{"key", "public"}, "engram key public --private-key FILE [--out FILE] [--private-key-password-env NAME|--private-key-password-file FILE] [--no-input]", []string{"key", "public", "--private-key", "member.key"}, StoreForbidden},
+	{CommandKeyPassword, []string{"key", "password"}, "engram key password --private-key FILE [--private-key-password-env NAME|--private-key-password-file FILE] [--password-env NAME|--password-file FILE|--no-password] [--no-input]", []string{"key", "password", "--private-key", "member.key", "--no-password"}, StoreForbidden},
+	{CommandKeyList, []string{"key", "list"}, "engram key list [--path DIRECTORY]", []string{"key", "list", "--path", "."}, StoreAllowed},
+	{CommandKeyImport, []string{"key", "import"}, "engram key import --home DIR --out FILE [--password-env NAME|--password-file FILE|--no-password] [--no-input]", []string{"key", "import", "--home", "local", "--out", "member.key", "--no-password"}, StoreForbidden},
 	{CommandVersion, []string{"version"}, "engram version [--format text|json]", []string{"version"}, StoreForbidden},
 }
 
@@ -143,8 +133,8 @@ func TestInterfaceGateRootAndGroupHelpExact(t *testing.T) {
 		{"config before", []string{"--help", "config"}, configHelpGolden},
 		{"config after", []string{"config", "--help"}, configHelpGolden},
 		{"config attachment", []string{"config", "attachment", "--help"}, configAttachmentHelpGolden},
-		{"encrypted before", []string{"--help", "encrypted"}, encryptedHelpGolden},
-		{"encrypted after", []string{"encrypted", "--help"}, encryptedHelpGolden},
+		{"key before", []string{"--help", "key"}, keyHelpGolden},
+		{"key after", []string{"key", "--help"}, keyHelpGolden},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -158,38 +148,41 @@ const rootHelpGolden = "Usage:\n" +
 	"  engram [GLOBAL-OPTIONS] COMMAND [ARGS]\n\n" +
 	"These are the engram commands grouped by workflow:\n\n" +
 	"Create, obtain, and connect stores:\n" +
-	"  init       Create or initialize a managed store\n" +
-	"  clone      Clone a managed store into a new directory\n" +
-	"  attach     Attach a store through a project memory manifest\n" +
-	"  detach     Detach a store from a project memory manifest\n" +
-	"  setup      Converge project memories and agent-harness integration\n" +
-	"  config     Inspect and edit project setup and synchronization grants\n\n" +
+	"  init      Create or initialize a managed store\n" +
+	"  clone     Clone a managed store into a new directory\n" +
+	"  attach    Attach a store through a project memory manifest\n" +
+	"  detach    Detach a store from a project memory manifest\n" +
+	"  setup     Converge project memories and agent-harness integration\n" +
+	"  config    Inspect and edit project setup and synchronization grants\n\n" +
 	"Inspect state:\n" +
-	"  status     Show working draft and initial candidate status\n" +
-	"  shared     Verify the last observed shared revision\n" +
-	"  diff       Show changes between store states\n" +
-	"  log        Show accepted store history\n" +
-	"  check      Validate a snapshot, candidate, or transition\n" +
-	"  routines   List the routines a store declares\n\n" +
+	"  status    Show working draft and initial candidate status\n" +
+	"  shared    Verify the last observed shared revision\n" +
+	"  diff      Show changes between store states\n" +
+	"  log       Show accepted store history\n" +
+	"  check     Validate a snapshot, candidate, or transition\n" +
+	"  routines  List the routines a store declares\n\n" +
 	"Work on the current draft:\n" +
-	"  add        Add working draft changes to the initial candidate\n" +
-	"  fmt        Regenerate catalog and routine listing regions\n" +
-	"  new        Create one typed record and update its catalog\n" +
-	"  mv         Move one record and preserve link meaning\n" +
-	"  schema     Inspect and copy schemas\n\n" +
+	"  add       Add working draft changes to the initial candidate\n" +
+	"  fmt       Regenerate catalog and routine listing regions\n" +
+	"  new       Create one typed record and update its catalog\n" +
+	"  mv        Move one record and preserve link meaning\n" +
+	"  schema    Inspect and copy schemas\n\n" +
 	"Accept and undo changes:\n" +
-	"  commit     Prepare, validate, and accept the initial candidate\n" +
-	"  revert     Revert an accepted commit through a new transaction\n\n" +
+	"  commit    Prepare, validate, and accept the initial candidate\n" +
+	"  revert    Revert an accepted commit through a new transaction\n\n" +
 	"Manage hooks and trust:\n" +
-	"  hooks      Inspect and manage preparation-hook trust\n\n" +
+	"  hooks     Inspect and manage preparation-hook trust\n\n" +
 	"Synchronize repositories:\n" +
-	"  pull       Synchronize accepted history from a remote\n" +
-	"  push       Publish accepted history to a remote\n" +
-	"  sync       Integrate remote history and publish local history\n" +
-	"  encrypted  Manage experimental encrypted transport\n\n" +
+	"  pull      Synchronize accepted history from a remote\n" +
+	"  push      Publish accepted history to a remote\n" +
+	"  sync      Integrate remote history and publish local history\n" +
+	"  export    Export a directory at a published encrypted revision\n" +
+	"  backup    Save encrypted commits that are not yet published\n" +
+	"  restore   Recover saved unpublished commits into a new checkout for review\n" +
+	"  key       Create and manage private key files for encrypted transport\n\n" +
 	"Diagnose and inspect runtime:\n" +
-	"  doctor     Diagnose integration and recovery state\n" +
-	"  version    Show CLI and specification compatibility\n\n" +
+	"  doctor    Diagnose integration and recovery state\n" +
+	"  version   Show CLI and specification compatibility\n\n" +
 	"Global options:\n" +
 	"  -s, --store PATH       Select a store root\n" +
 	"      --format FORMAT    Set output format: text or json\n" +
@@ -199,24 +192,17 @@ const rootHelpGolden = "Usage:\n" +
 	"  -V, --version          Show CLI version\n\n" +
 	"Run 'engram COMMAND --help' for more information on a command.\n"
 
-const encryptedHelpGolden = "Usage:\n  engram encrypted COMMAND [OPTIONS]\n\n" +
-	"Use --store PATH for keys. It reads only public declarations.\n" +
-	"All other actions require --home DIR and a 32-byte binary unlock key on stdin.\n" +
+const keyHelpGolden = "Usage:\n  engram key COMMAND [OPTIONS]\n\n" +
+	"A private key file holds one member identity, in plaintext or sealed with a password.\n" +
+	"pull, push, sync, clone, export, status and commit take it with --private-key FILE.\n" +
 	"For clone and export, confirm the outer commit ID independently before using --pin.\n\n" +
 	"Commands:\n" +
-	"  identity  Create a local identity and write its public key\n" +
-	"  public    Export the public key\n" +
-	"  backup    Back up an identity, its checkpoint or pending commits\n" +
-	"  restore   Restore an identity or recover pending commits for review\n" +
-	"  keys      List effective public key fingerprints for a directory\n" +
-	"  push      Publish encrypted history\n" +
-	"  clone     Clone a store with a verified outer commit pin\n" +
-	"  export    Export a directory at a published outer commit\n" +
-	"  pull      Integrate encrypted history\n" +
-	"  sync      Synchronize encrypted history\n" +
-	"  status    Inspect local encrypted transport state\n" +
-	"  recover   Recover an interrupted operation\n" +
-	"\nRun 'engram encrypted COMMAND --help' for more information on a command.\n"
+	"  new       Create a private key file and its public key\n" +
+	"  public    Write or print the public key of a private key file\n" +
+	"  password  Add, change or remove the password of a private key file\n" +
+	"  list      List effective public key fingerprints for a directory\n" +
+	"  import    Convert a 1.0.0-rc.13 encrypted home into a private key file (unlock key on stdin)\n" +
+	"\nRun 'engram key COMMAND --help' for more information on a command.\n"
 
 const schemaHelpGolden = "Usage:\n  engram schema COMMAND [ARGS]\n\n" +
 	"Commands:\n" +
@@ -425,9 +411,9 @@ func TestInterfaceGateRepresentativeErrorsHaveExactBytes(t *testing.T) {
 	}{
 		{"missing command text", nil, "", rootHelpGolden},
 		{"missing group subcommand text", []string{"schema"}, "", "engram: schema requires a subcommand\n\n" + schemaHelpGolden},
-		{"missing encrypted action", []string{"encrypted"}, "", "engram: encrypted requires a subcommand\n\n" + encryptedHelpGolden},
-		{"missing encrypted home JSON", []string{"encrypted", "push", "--format", "json"}, `{"version":1,"command":"encrypted.push","outcome":"error","exit_status":2,"result":{},"error":{"kind":"usage","message":"encrypted.push requires --home DIR"}}` + "\n", ""},
-		{"missing command arguments text", []string{"clone"}, "", "engram: clone requires URL\n\nUsage:\n  engram clone URL [PATH]\n"},
+		{"missing key action", []string{"key"}, "", "engram: key requires a subcommand\n\n" + keyHelpGolden},
+		{"retired encrypted group", []string{"encrypted", "push"}, "", "engram: unknown command \"encrypted\"\n"},
+		{"missing command arguments text", []string{"clone"}, "", "engram: clone requires URL\n\nUsage:\n  engram clone URL [PATH]\n  engram clone --encrypted URL PATH --ref REF --pin PIN [--root-key FILE] [--name NAME --email EMAIL] [--private-key FILE] [--private-key-password-env NAME|--private-key-password-file FILE] [--no-input]\n"},
 		{"missing command arguments JSON", []string{"clone", "--format", "json"}, "{\"version\":1,\"command\":\"clone\",\"outcome\":\"error\",\"exit_status\":2,\"result\":{},\"error\":{\"kind\":\"usage\",\"message\":\"clone requires URL\"}}\n", ""},
 		{"unknown command text suggestion", []string{"statsu"}, "", "engram: unknown command \"statsu\"\n\nDid you mean 'status'?\n"},
 		{"unknown command text without suggestion", []string{"wat"}, "", "engram: unknown command \"wat\"\n"},
@@ -437,8 +423,8 @@ func TestInterfaceGateRepresentativeErrorsHaveExactBytes(t *testing.T) {
 		{"known command JSON", []string{"status", "extra", "--format", "json"}, "{\"version\":1,\"command\":\"status\",\"outcome\":\"error\",\"exit_status\":2,\"result\":{},\"error\":{\"kind\":\"usage\",\"message\":\"too many arguments for status\"}}\n", ""},
 		{"JSON help", []string{"status", "--help", "--format", "json"}, "{\"version\":1,\"command\":\"status\",\"outcome\":\"error\",\"exit_status\":2,\"result\":{},\"error\":{\"kind\":\"usage\",\"message\":\"JSON help is not part of protocol v1\"}}\n", ""},
 		{"forbidden store JSON", []string{"version", "--store", "memory", "--format", "json"}, "{\"version\":1,\"command\":\"version\",\"outcome\":\"error\",\"exit_status\":2,\"result\":{},\"error\":{\"kind\":\"usage\",\"message\":\"--store is not accepted by version\"}}\n", ""},
-		{"duplicate global text", []string{"--quiet", "status", "--quiet"}, "", "engram: global option --quiet cannot be repeated\n\nUsage:\n  engram status\n"},
-		{"unknown option text", []string{"status", "--wat"}, "", "engram: unknown option \"--wat\" for status\n\nUsage:\n  engram status\n"},
+		{"duplicate global text", []string{"--quiet", "status", "--quiet"}, "", "engram: global option --quiet cannot be repeated\n\nUsage:\n  engram status [--encrypted] [--queue] [--private-key FILE] [--private-key-password-env NAME|--private-key-password-file FILE] [--no-input]\n"},
+		{"unknown option text", []string{"status", "--wat"}, "", "engram: unknown option \"--wat\" for status\n\nUsage:\n  engram status [--encrypted] [--queue] [--private-key FILE] [--private-key-password-env NAME|--private-key-password-file FILE] [--no-input]\n"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

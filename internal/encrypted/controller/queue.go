@@ -170,14 +170,14 @@ func (w *worker) hintBefore(s *session) {
 	}
 }
 
-func workQueue(ctx context.Context, req Request, master []byte) (Result, error) {
+func workQueue(ctx context.Context, req Request, c credential) (Result, error) {
 	var w worker
 	if req.Watch > 0 {
 		w.until = time.Now().Add(req.Watch)
 	}
 	batches := 0
 	for {
-		r, err := cycle(ctx, req, master, &w)
+		r, err := cycle(ctx, req, c, &w)
 		if err != nil {
 			return Result{}, err
 		}

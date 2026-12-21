@@ -7,7 +7,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -15,6 +14,7 @@ import (
 	"os/signal"
 
 	"github.com/ontopix/engram/internal/encrypted/controller"
+	"github.com/ontopix/engram/internal/encrypted/keyfile"
 )
 
 func main() {
@@ -26,32 +26,51 @@ func main() {
 
 func run(ctx context.Context, args []string, input io.Reader, out, diagnostic io.Writer) int {
 	var p controller.GitHubRootPlan
+	var keyPath, passwordEnv string
 	flags := flag.NewFlagSet("stage-github-root", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	flags.StringVar(&p.Home, "home", "", "")
+	flags.StringVar(&p.Home, "state", "", "")
+	flags.StringVar(&keyPath, "private-key", "", "")
+	flags.StringVar(&passwordEnv, "private-key-password-env", "", "")
 	flags.StringVar(&p.Store, "store", "", "")
 	flags.StringVar(&p.Directory, "stage", "", "")
 	flags.StringVar(&p.Remote, "remote", "", "")
 	flags.StringVar(&p.Plaintext, "plaintext", "", "")
 	flags.StringVar(&p.Accepted, "accepted", "", "")
 	flags.StringVar(&p.Owner, "owner", "", "")
-	if len(args) != 14 || flags.Parse(args) != nil || flags.NFlag() != 7 || flags.NArg() != 0 {
-		fmt.Fprintln(diagnostic, "usage: stage-github-root --home DIR --store DIR --stage DIR --remote GITHUB_URL --plaintext OLD_SHA --accepted NEW_SHA --owner PUBLIC_FILE_SHA256")
+	if flags.Parse(args) != nil || flags.NArg() != 0 || p.Home == "" || keyPath == "" || p.Store == "" || p.Directory == "" ||
+		p.Remote == "" || p.Plaintext == "" || p.Accepted == "" || p.Owner == "" {
+		fmt.Fprintln(diagnostic, "usage: stage-github-root --private-key FILE [--private-key-password-env NAME] --state DIR --store DIR --stage DIR --remote GITHUB_URL --plaintext OLD_SHA --accepted NEW_SHA --owner PUBLIC_FILE_SHA256")
 		return 2
 	}
-	var key [33]byte
-	defer clear(key[:])
-	if n, err := io.ReadFull(input, key[:]); n != 32 || !errors.Is(err, io.ErrUnexpectedEOF) {
-		fmt.Fprintln(diagnostic, "expected exactly 32 unlock bytes on stdin")
-		return 2
-	}
-	receipt, err := controller.StageGitHubRoot(ctx, p, key[:32])
+	data, err := keyfile.Read(keyPath)
 	if err != nil {
-		fmt.Fprintln(diagnostic, "staging stopped. Preserve the private home and directory. Inspect encrypted status before proceeding.")
+		fmt.Fprintln(diagnostic, "cannot read the private key file:", err)
+		return 2
+	}
+	defer clear(data)
+	var password []byte
+	if keyfile.Sealed(data) {
+		password, err = keyfile.Source{Env: passwordEnv, Stdin: input}.Password("Password for the private key: ", false)
+		if err != nil {
+			fmt.Fprintln(diagnostic, err)
+			return 2
+		}
+		defer clear(password)
+	}
+	key, err := keyfile.Decode(data, password)
+	if err != nil {
+		fmt.Fprintln(diagnostic, "cannot open the private key file")
+		return 2
+	}
+	defer key.Destroy()
+	receipt, err := controller.StageGitHubRoot(ctx, p, &key)
+	if err != nil {
+		fmt.Fprintln(diagnostic, "staging stopped. Preserve the private state and directory. Inspect engram status before proceeding.")
 		return 2
 	}
 	if json.NewEncoder(out).Encode(receipt) != nil {
-		fmt.Fprintln(diagnostic, "receipt unavailable. Preserve the candidate and pending home.")
+		fmt.Fprintln(diagnostic, "receipt unavailable. Preserve the candidate and pending state.")
 		return 2
 	}
 	return 0

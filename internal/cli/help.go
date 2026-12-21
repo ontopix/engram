@@ -14,9 +14,9 @@ func WriteHelp(writer io.Writer, model *Model, invocation *Invocation) error {
 	if invocation != nil && invocation.Group != "" {
 		prefix := strings.Fields(invocation.Group)
 		arguments := "[ARGS]"
-		if invocation.Group == "encrypted" {
-			arguments = "[OPTIONS]\n\nUse --store PATH for keys. It reads only public declarations.\n" +
-				"All other actions require --home DIR and a 32-byte binary unlock key on stdin.\n" +
+		if invocation.Group == "key" {
+			arguments = "[OPTIONS]\n\nA private key file holds one member identity, in plaintext or sealed with a password.\n" +
+				"pull, push, sync, clone, export, status and commit take it with --private-key FILE.\n" +
 				"For clone and export, confirm the outer commit ID independently before using --pin."
 		}
 		if _, err := fmt.Fprintf(writer, "Usage:\n  engram %s COMMAND %s\n\nCommands:\n", invocation.Group, arguments); err != nil {

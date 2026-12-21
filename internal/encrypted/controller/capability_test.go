@@ -3,7 +3,6 @@
 package controller
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -97,10 +96,7 @@ func TestNativeFirstPushDiagnostics(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
-	master := bytes.Repeat([]byte{7}, 32)
-	if _, err = Run(ctx, Request{Action: "encrypted.identity", Home: home, Out: home + ".pub"}, master); err != nil {
-		t.Fatal(err)
-	}
+	master, _ := testKey(t, home+".pub")
 	req := Request{Action: "encrypted.push", Home: home, Store: home + ".unopened", Remote: home + ".unused", Ref: "refs/heads/main", NewEmpty: true}
 	t.Setenv("ENGRAM_ED25519_HELPER", home+".missing")
 	t.Setenv("ENGRAM_ED25519_SHA256", "")

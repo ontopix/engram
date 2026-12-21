@@ -240,3 +240,22 @@ func (k *Keys) WriterSeed() []byte {
 	}
 	return bytes.Clone(k.Writer.Seed())
 }
+
+// NewMember generates the independent keys of a new member without sealing
+// them anywhere. The caller serializes them into a private key file.
+func NewMember(ctx context.Context, age *ageprovider.Provider) (*Keys, error) {
+	if ctx == nil || ctx.Err() != nil || age == nil {
+		return nil, unavailable
+	}
+	record := make([]byte, recordSize)
+	defer clear(record)
+	record[0] = memberRole
+	rand.Read(record[writerAt:adminAt])
+	identity, recipient, err := age.Generate(ctx)
+	defer clear(identity)
+	if err != nil || len(identity) != identitySize || ctx.Err() != nil {
+		return nil, unavailable
+	}
+	copy(record[1:writerAt], identity)
+	return material(record, recipient)
+}

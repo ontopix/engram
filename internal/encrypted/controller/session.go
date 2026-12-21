@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/ontopix/engram/internal/encrypted/ageprovider"
@@ -157,22 +156,40 @@ func (s *session) anchor() (signer, error) {
 	return signing(key), nil
 }
 
-func private(ctx context.Context, req Request, master []byte) (Result, error) {
+func private(ctx context.Context, req Request, c credential) (Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	if req.Drain || req.Watch != 0 {
-		return workQueue(ctx, req, master)
+		return workQueue(ctx, req, c)
 	}
-	return cycle(ctx, req, master, nil)
+	return cycle(ctx, req, c, nil)
 }
 
-// Each pass borrows the home lock and the identity only for the lifetime
-// of that pass. Never sleep between batches with a checkout or home locked.
-func cycle(ctx context.Context, req Request, master []byte, w *worker) (Result, error) {
-	return runCycle(ctx, req, master, w, nil)
+// Each pass borrows the state lock and the identity only for the lifetime
+// of that pass. Never sleep between batches with a checkout or state locked.
+func cycle(ctx context.Context, req Request, c credential, w *worker) (Result, error) {
+	return runCycle(ctx, req, c, w, nil)
 }
 
-func runCycle(ctx context.Context, req Request, master []byte, w *worker, stage *rootStage) (Result, error) {
+// open builds the member keys from the private key file. The age recipient
+// is derived by the native provider, as it was from a sealed vault.
+func (c credential) open(ctx context.Context, age *ageprovider.Provider) (*keyvault.Keys, error) {
+	if c.key == nil {
+		return nil, ErrTrust
+	}
+	keys, err := keyvault.Member(ctx, age, c.key.Identity, c.key.WriterSeed)
+	if err != nil {
+		return nil, ErrTrust
+	}
+	if keys.Public.Role != "member" {
+		keys.Destroy()
+		return nil, ErrTrust
+	}
+	return keys, nil
+}
+
+func runCycle(ctx context.Context, req Request, c credential, w *worker, stage *rootStage) (Result, error) {
+	master := c.master
 	state, err := securestate.Open(ctx, req.Home)
 	if err != nil {
 		return Result{}, capHome
@@ -182,68 +199,14 @@ func runCycle(ctx context.Context, req Request, master []byte, w *worker, stage 
 	if err != nil {
 		return Result{}, capAge
 	}
-	vault := filepath.Join(req.Home, "identity")
-	if !req.Pending && (req.Action == "encrypted.identity" || req.Action == "encrypted.restore") {
-		if b, e := state.Read(stateName); e != nil || b != nil {
-			return Result{}, ErrConflict
-		}
-		if req.Checkpoint {
-			return restoreCheckpoint(ctx, state, age, master, req)
-		}
-		var p keyvault.Public
-		if req.Action == "encrypted.identity" {
-			p, err = keyvault.Create(ctx, vault, master, age, "member")
-		} else {
-			var backup []byte
-			backup, err = securestate.ReadPrivate(req.In)
-			if err == nil {
-				p, err = keyvault.Restore(ctx, vault, master, age, backup)
-			}
-		}
-		if err != nil || p.Role != "member" {
-			return Result{}, ErrTrust
-		}
-		k := public(p)
-		out := result("restored")
-		if req.Action == "encrypted.identity" {
-			if securestate.WritePrivate(req.Out, k.Bytes()) != nil {
-				return Result{}, ErrConflict
-			}
-			out.State = "created"
-		}
-		out.Fingerprint = k.Fingerprint()
-		return out, nil
-	}
-	keys, err := keyvault.Open(ctx, vault, master, age)
+	keys, err := c.open(ctx, age)
 	if err != nil {
-		return Result{}, ErrTrust
+		return Result{}, err
 	}
 	defer keys.Destroy()
-	if keys.Public.Role != "member" {
-		return Result{}, ErrTrust
-	}
 	s := &session{req: req, master: master, store: state, age: age, keys: keys}
-	switch req.Action {
-	case "encrypted.public":
-		if securestate.WritePrivate(req.Out, public(keys.Public).Bytes()) != nil {
-			return Result{}, ErrConflict
-		}
-		return s.status("public"), nil
-	case "encrypted.backup":
-		if req.Pending {
-			break
-		}
-		if req.Checkpoint {
-			return s.backupCheckpoint(ctx)
-		}
-		if keys.StateBinding != ([32]byte{}) {
-			return Result{}, ErrConflict
-		}
-		data, err := keyvault.Backup(ctx, vault, master, age)
-		if err != nil || securestate.WritePrivate(req.Out, data) != nil {
-			return Result{}, ErrConflict
-		}
-		return s.status("backed-up"), nil
+	if req.Action == "encrypted.backup" && !req.Pending {
+		return Result{}, ErrConflict
 	}
 	if err = s.load(); err != nil {
 		return Result{}, err
@@ -253,7 +216,11 @@ func runCycle(ctx context.Context, req Request, master []byte, w *worker, stage 
 			return Result{}, capSystemGit
 		}
 		ctx = gitraw.WithSystemGit(ctx, host.Git)
-		scratch, err := os.MkdirTemp(req.Home, "quarantine-")
+		parent := req.Scratch
+		if parent == "" {
+			parent = req.Home
+		}
+		scratch, err := os.MkdirTemp(parent, "quarantine-")
 		if err != nil {
 			return Result{}, capScratch
 		}

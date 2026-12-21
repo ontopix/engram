@@ -14,7 +14,7 @@ import (
 
 	"github.com/ontopix/engram/internal/encrypted/ageprovider"
 	"github.com/ontopix/engram/internal/encrypted/checkout/host"
-	"github.com/ontopix/engram/internal/encrypted/keyvault"
+	"github.com/ontopix/engram/internal/encrypted/keyfile"
 	"github.com/ontopix/engram/internal/encrypted/securestate"
 	"github.com/ontopix/engram/internal/managedread"
 	"github.com/ontopix/engram/internal/pubkeys"
@@ -35,7 +35,7 @@ func declarations(tree *snapshot.Tree) map[string][]byte {
 // paths and bytes already selected, never to the generic permission to run
 // hooks. It deliberately returns no private material. Capture precedes the
 // operation lease, so rechecking the base, branch and contents is mandatory.
-func ApproveKeys(ctx context.Context, home, root string, master []byte, init bool) (KeyApproval, error) {
+func ApproveKeys(ctx context.Context, home, root string, key *keyfile.Material, init bool) (KeyApproval, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if !host.TrustedGit() {
@@ -54,14 +54,19 @@ func ApproveKeys(ctx context.Context, home, root string, master []byte, init boo
 	if err != nil {
 		return nil, ErrCapability
 	}
-	keys, err := keyvault.Open(ctx, filepath.Join(home, "identity"), master, age)
+	if key == nil {
+		return nil, ErrTrust
+	}
+	master, err := keyfile.StateKey(*key)
 	if err != nil {
 		return nil, ErrTrust
 	}
-	defer keys.Destroy()
-	if keys.Public.Role != "member" {
-		return nil, ErrTrust
+	defer clear(master)
+	keys, err := credential{master: master, key: key}.open(ctx, age)
+	if err != nil {
+		return nil, err
 	}
+	defer keys.Destroy()
 	s := session{keys: keys, master: master, store: state}
 	if err = s.load(); err != nil || s.state.Pending != nil || s.state.Install != nil || s.state.Replay != nil {
 		return nil, ErrTrust

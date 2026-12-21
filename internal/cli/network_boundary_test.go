@@ -27,7 +27,8 @@ const modulePath = "github.com/ontopix/engram"
 //     adapters. Clone synchronization composes pull and push and enters the
 //     command layer only through its own adapter, which serves sync and the
 //     opt-in synchronization after commit. Doctor may inspect/reconcile exact
-//     recovery state, but does not get an unreviewed network entry point.
+//     recovery state; its only network entry point is the encrypted
+//     controller's recovery, reached through doctor --recover on a marked clone.
 func TestInterfaceGateRepositoryNetworkBoundary(t *testing.T) {
 	root := interfaceGateRepositoryRoot(t)
 	files := parseProductionFiles(t, filepath.Join(root, "internal"))
@@ -35,27 +36,21 @@ func TestInterfaceGateRepositoryNetworkBoundary(t *testing.T) {
 	// Commit is network-capable only through explicit or granted
 	// synchronization after a successful acceptance.
 	wantNetworkCommands := map[CommandName]bool{
-		CommandClone:            true,
-		CommandSetup:            true,
-		CommandPull:             true,
-		CommandPush:             true,
-		CommandSync:             true,
-		CommandShared:           true, // only with --refresh
-		CommandCommit:           true,
-		CommandEncryptedPush:    true,
-		CommandEncryptedClone:   true,
-		CommandEncryptedExport:  true,
-		CommandEncryptedPull:    true,
-		CommandEncryptedSync:    true,
-		CommandEncryptedRecover: true,
+		CommandClone:  true,
+		CommandSetup:  true,
+		CommandPull:   true,
+		CommandPush:   true,
+		CommandSync:   true,
+		CommandShared: true, // only with --refresh
+		CommandCommit: true,
+		CommandExport: true,
+		CommandDoctor: true, // only --recover on an encrypted clone
 	}
 	networkCount := 0
 	for _, golden := range protocolCommandGoldens {
 		network := false
 		switch strings.Join(golden.path, " ") {
-		case "clone", "setup", "pull", "push", "sync", "commit", "shared",
-			"encrypted push", "encrypted clone", "encrypted export",
-			"encrypted pull", "encrypted sync", "encrypted recover":
+		case "clone", "setup", "pull", "push", "sync", "commit", "shared", "export", "doctor":
 			network = true
 			networkCount++
 		}
@@ -63,8 +58,8 @@ func TestInterfaceGateRepositoryNetworkBoundary(t *testing.T) {
 			t.Fatalf("invalid network command classification for %q", golden.name)
 		}
 	}
-	if networkCount != 13 || len(wantNetworkCommands) != networkCount {
-		t.Fatalf("network command count = %d paths, %d names, want 13 each", networkCount, len(wantNetworkCommands))
+	if networkCount != 9 || len(wantNetworkCommands) != networkCount {
+		t.Fatalf("network command count = %d paths, %d names, want 9 each", networkCount, len(wantNetworkCommands))
 	}
 
 	networkVerbs := map[string]bool{
@@ -118,6 +113,7 @@ func TestInterfaceGateRepositoryNetworkBoundary(t *testing.T) {
 		},
 		modulePath + "/internal/encrypted/controller": {
 			"internal/commands/encrypted.go": true,
+			"internal/commands/key.go":       true,
 		},
 		modulePath + "/internal/encrypted/githubgit": {
 			"internal/encrypted/controller/transport.go": true,
@@ -168,7 +164,7 @@ func TestInterfaceGateRepositoryNetworkBoundary(t *testing.T) {
 	// The grammar can be built independently. Once the adapter is installed,
 	// require all three reviewed edges as well as forbidding other importers.
 	if files["internal/commands/encrypted.go"] != nil {
-		wantImports[modulePath+"/internal/encrypted/controller"] = []string{"internal/commands/encrypted.go"}
+		wantImports[modulePath+"/internal/encrypted/controller"] = []string{"internal/commands/encrypted.go", "internal/commands/key.go"}
 		wantImports[modulePath+"/internal/encrypted/githubgit"] = []string{"internal/encrypted/controller/transport.go"}
 		wantImports["net/http"] = []string{"internal/encrypted/githubgit/https.go"}
 		wantImports[modulePath+"/internal/pullflow"] = append(wantImports[modulePath+"/internal/pullflow"], "internal/encrypted/controller/local.go")
