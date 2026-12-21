@@ -280,12 +280,42 @@ func containsHookSet(sets []HookSet, digest string) bool {
 	return false
 }
 
+// readLegacy reads a legacy registry with the rules of trust.json itself:
+// its directory must not be writable by other accounts, the file must be a
+// real regular file (no symlink), private to its owner, and the opened file
+// must be the one inspected. Any failure refuses the whole migration with
+// ErrTrustUnsafe rather than importing grants from an untrusted file.
 func readLegacy(name string) ([]byte, error) {
+	directory := filepath.Dir(name)
+	directoryInfo, err := os.Stat(directory)
+	if err != nil {
+		return nil, err
+	}
+	if !directoryInfo.IsDir() || !safeDirectoryMode(directoryInfo.Mode()) {
+		return nil, fmt.Errorf("%w: legacy registry directory %s is writable by other accounts", ErrTrustUnsafe, directory)
+	}
+	before, err := os.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if before.Mode()&os.ModeSymlink != 0 || !before.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: legacy registry %s is not a real regular file", ErrTrustUnsafe, name)
+	}
+	if !privateFileMode(before.Mode()) {
+		return nil, fmt.Errorf("%w: legacy registry %s is accessible to other accounts", ErrTrustUnsafe, name)
+	}
 	file, err := os.Open(name)
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !os.SameFile(before, opened) || !opened.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: legacy registry %s changed while it was opened", ErrTrustUnsafe, name)
+	}
 	content, err := io.ReadAll(io.LimitReader(file, 8<<20+1))
 	if err != nil {
 		return nil, err

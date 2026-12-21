@@ -1077,7 +1077,10 @@ rows.
 is absent, converts `hook-trust-v1.json` and `sync-grants-v1.json` found in the
 configuration directory or in the former one (`~/Library/Application
 Support/engram` on macOS; skipped when `ENGRAM_CONFIG_DIR` is set) under the
-lock. Hook grants move to the clone whose store still matches, creating its
+lock. A legacy file is read only under the rules of `trust.json`: a real,
+owner-private regular file in a directory no other account can write; a
+symlinked or exposed file makes the migration fail (`integration`) instead of
+importing it. Hook grants move to the clone whose store still matches, creating its
 checkout identifier; synchronization grants move to the clone whose checkout
 identifier and identities still match. Every other grant is dropped and
 listed. The old files are renamed to `*.migrated-rc14` and never read again,

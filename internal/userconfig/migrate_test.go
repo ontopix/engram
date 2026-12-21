@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -166,5 +167,56 @@ func TestMalformedLegacyRegistryBlocksAuthorization(t *testing.T) {
 	}
 	if _, err := os.Lstat(trust.Path()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("a failed migration created trust.json")
+	}
+}
+
+func TestUnsafeLegacyRegistryIsNeverImported(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permission bits and symlinks")
+	}
+	setups := map[string]func(t *testing.T, directory, name string){
+		"symlink": func(t *testing.T, directory, name string) {
+			target := filepath.Join(t.TempDir(), "elsewhere.json")
+			writeJSON(t, target, legacySyncDocument{Version: 1, Grants: []legacySyncGrant{}})
+			if err := os.Symlink(target, filepath.Join(directory, name)); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+		},
+		"group-writable file": func(t *testing.T, directory, name string) {
+			path := filepath.Join(directory, name)
+			writeJSON(t, path, legacySyncDocument{Version: 1, Grants: []legacySyncGrant{}})
+			if err := os.Chmod(path, 0o620); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"group-writable directory": func(t *testing.T, directory, name string) {
+			writeJSON(t, filepath.Join(directory, name), legacySyncDocument{Version: 1, Grants: []legacySyncGrant{}})
+			if err := os.Chmod(directory, 0o770); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+	for name, setup := range setups {
+		t.Run(name, func(t *testing.T) {
+			trust, base := openTestTrust(t)
+			store := checkout(t, filepath.Join(base, "store"))
+			directory := filepath.Dir(trust.Path())
+			if err := os.MkdirAll(directory, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			setup(t, directory, LegacySyncGrantsFileName)
+			if _, err := trust.Migrate(t.Context(), true); !errors.Is(err, ErrTrustUnsafe) {
+				t.Fatalf("dry run = %v, want ErrTrustUnsafe", err)
+			}
+			if _, err := trust.Lookup(store); !errors.Is(err, ErrTrustUnsafe) {
+				t.Fatalf("lookup = %v, want ErrTrustUnsafe", err)
+			}
+			if _, err := os.Lstat(trust.Path()); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("an unsafe legacy registry was imported into trust.json")
+			}
+			if _, err := os.Lstat(filepath.Join(directory, LegacySyncGrantsFileName)); err != nil {
+				t.Fatalf("an unsafe legacy registry was renamed: %v", err)
+			}
+		})
 	}
 }
