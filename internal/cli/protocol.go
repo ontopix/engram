@@ -113,6 +113,8 @@ type Envelope struct {
 	ExitStatus int            `json:"exit_status"`
 	Result     any            `json:"result"`
 	Error      *ProtocolError `json:"error"`
+	// Debug is present, and true, only when debug mode is on.
+	Debug bool `json:"debug,omitempty"`
 }
 
 func NewEnvelope(command *CommandName, outcome Outcome, result any, protocolError *ProtocolError) Envelope {
