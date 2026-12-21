@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.0.0-rc.14 — 2026-12-21
+
+- **Breaking (experimental encrypted CLI):** the `engram encrypted …` group
+  and its `--home DIR` plus 32-byte unlock key on standard input are
+  removed. An identity is now a private key file, plaintext or sealed with
+  a password (PBKDF2-SHA256, AES-256-GCM). `engram key new|public|password|list|import`
+  manage it. `pull`, `push`, `sync`, `clone`, `status`, `commit` and
+  `doctor --recover` take `--private-key FILE` and run over the encrypted
+  transport when the checkout is encrypted; a marked checkout never falls
+  back to plaintext and without a key fails with `trust`. `export`,
+  `backup --pending` and `restore --pending` are top-level commands.
+  Encrypted results are `{"transport": "encrypted", "encryption": {…}}`.
+- The password of a sealed key comes from `--private-key-password-env NAME`,
+  `--private-key-password-file FILE` or a terminal prompt. Without a source
+  and a terminal the command fails at once. `--no-input` never prompts.
+- Each encrypted clone keeps its private state in the user state directory
+  (`$ENGRAM_STATE_DIR`, `$XDG_STATE_HOME/engram` or `~/.local/state/engram`),
+  sealed under a key derived from the private key. Identity and checkpoint
+  backups are removed: back up the key file. `engram key import --home DIR`
+  migrates an rc.13 home and its bound clone.
+- `tools/scoped/stage-github-root` takes `--private-key FILE --state DIR`.
+- The wire profile `engram-scoped/v1` is unchanged: rc.13 and rc.14 peers
+  share the same outer repositories.
+
 ## Unreleased — 2026-12-15
 
 - Encrypted identity backups can preserve a signed observation using

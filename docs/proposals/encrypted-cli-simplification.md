@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| Status | Draft proposal for discussion |
+| Status | Accepted; implemented in 1.0.0-rc.14 with the deviations in §14 |
 | Revision | 2026-12-21 |
 | Baseline | Engram 1.0.0-rc.13 (`feat/encrypted-product`, 27820a4) |
 | Target | Engram 1.0.0-rc.14 |
@@ -100,19 +100,18 @@ engram-privkey-v1 <AGE-SECRET-KEY-PQ-1…> <64 lowercase hex digits: Ed25519 see
 
 ```text
 engram-privkey-v1-sealed
-scrypt <log2 N> <r> <p> <salt, base64>
+pbkdf2-sha256 <iterations> <salt, base64>
 <base64 of nonce || AES-256-GCM(plaintext form) || tag>
 ```
 
-- Key derivation uses scrypt with N = 2^18, r = 8 and p = 1 by default.
-  These are the parameters of age's passphrase mode. The parameters stay in
-  the file so they can be raised later.
+- Key derivation uses PBKDF2-HMAC-SHA256 from the Go standard library with
+  600 000 iterations and a 16-byte random salt by default (decision D2).
+  The parameters stay in the file so they can be raised later; a file with
+  fewer than 100 000 or more than 10 000 000 iterations is refused.
 - The AEAD additional data is the first two lines, so the header cannot be
   swapped.
 - The decrypted content must be a valid plaintext form, otherwise the
   result is a `trust` error.
-- Decision D2 covers the choice between scrypt (`golang.org/x/crypto`) and
-  PBKDF2 (standard library).
 
 Both forms keep the rc.13 rule that signing and encryption keys are
 independent: neither key is derived from the other or from the password.
@@ -706,9 +705,9 @@ its digest. Decision D4 records whether to keep them anyway.
 
 | Aspect | rc.13 | rc.14 | Assessment |
 | --- | --- | --- | --- |
-| Private key at rest | Always sealed with an external 32-byte key | Sealed with a password (scrypt), or plaintext if the operator chooses | Weaker by choice. The default is to seal, plaintext needs an explicit `--no-password`, and the key is refused inside a repository |
+| Private key at rest | Always sealed with an external 32-byte key | Sealed with a password (PBKDF2-SHA256), or plaintext if the operator chooses | Weaker by choice. The default is to seal, plaintext needs an explicit `--no-password`, and the key is refused inside a repository |
 | Secret entry | Raw binary on stdin | Variable name, file or prompt | Better fit for `opx` and `op run`. Prompts never block agents |
-| Password strength | Not applicable (random 256 bits) | Depends on the operator, with scrypt as the cost factor | `key new` refuses passwords under 12 characters and suggests a generated one |
+| Password strength | Not applicable (random 256 bits) | Depends on the operator, with PBKDF2 iterations as the cost factor | `key new` refuses passwords under 12 characters and suggests a generated one |
 | Rollback detection, writers | Sealed checkpoint in the home | The accepted inner history | Equivalent, except for a coordinated rewrite of the plaintext refs and the remote (§4.4) |
 | Rollback detection, subtree readers | Sealed checkpoint in the home | The `--pin` passed on each `export` | Weaker unless the reader passes its last pin |
 | Trust anchor after first contact | Sealed checkpoint | Root declarations in the accepted tree | Equivalent: rc.13 already authorized every successor against them |
@@ -806,7 +805,7 @@ sealed key has a plaintext key.
 | ID | Question | Recommendation |
 | --- | --- | --- |
 | D1 | Offer a literal `--private-key-password VALUE`? | No. Offer `-env`, `-file` and the prompt. If it is added anyway, print a warning on every use and refuse it when `CI` or no terminal is detected |
-| D2 | KDF for sealed keys: scrypt (`golang.org/x/crypto`, a new dependency) or PBKDF2-SHA256 (standard library)? | scrypt, for memory hardness. `x/crypto` is maintained by the Go team. Record the dependency in `THIRD_PARTY_NOTICES.md` |
+| D2 | KDF for sealed keys: scrypt (`golang.org/x/crypto`, a new dependency) or PBKDF2-SHA256 (standard library)? | **Decided for rc.14: PBKDF2-SHA256, 600 000 iterations.** The repository admits no new direct dependency (AGENTS.md). The parameters are in the file, so a later release can move to a memory-hard KDF without breaking existing files |
 | D3 | Keep `engram encrypted …` as deprecated aliases for rc.14? | No: experimental feature, synthetic data only. Point to the mapping in §5.4 instead |
 | D4 | Keep checkpoint backups? | No. A pin recorded through a trusted channel covers the same case (§8) |
 | D5 | Default temporary root on Linux when `$XDG_RUNTIME_DIR` is too small: `/var/tmp` or fail? | `/var/tmp`, with the per-user parent and the sweep |
@@ -817,3 +816,18 @@ sealed key has a plaintext key.
 | D10 | Offer `keys/` as the default key location? | Yes, refused when the configuration directory is inside a Git worktree |
 | D11 | Remove the sealed checkpoint (§4)? | Yes, after the review in §4.4 confirms that no other case relies on it |
 | D12 | One `trust.json` or one directory per clone? | One file. A directory per clone only helped pruning, which the stored path already covers |
+
+## 14. What rc.14 implements
+
+This section records how 1.0.0-rc.14 implements the proposal and where it
+deviates from it.
+
+| Part | rc.14 |
+| --- | --- |
+| §3 Private key file | As proposed, with PBKDF2-SHA256 instead of scrypt (D2). `engram key new`, `public`, `password`, `list` and `import` exist. A sealed key needs `--private-key-password-env`, `--private-key-password-file` or a terminal; `--no-input` and the absence of a terminal fail with `trust`. The password variable is removed from the process environment once read |
+| §4 No trusted state | **Partly.** The home is gone, but the sealed checkpoint is not: it moved to a private per-clone state directory, `$ENGRAM_STATE_DIR`, `$XDG_STATE_HOME/engram` or `~/.local/state/engram`, under `encrypted/<SHA-256 of the clone's physical path>/`. It is sealed with a key derived from the private key (HKDF-SHA256, info `engram-scoped/v1/local-state`), so the key file alone opens it on any machine. Checkpoint backups are removed (D4). Losing the directory costs a new `clone` with an independently recorded pin. Deriving the anchor, rollback detection and reconciliation from the accepted history instead is deferred until the review in §4.4 (D11 stays open) |
+| §5 One command set | As proposed. `engram encrypted …` is removed without aliases (D3). The checkout decides the mode: a marked clone never falls back to plaintext and without a key fails with `trust`. Encrypted results are `{"transport": "encrypted", "encryption": {…}}`; plaintext results are unchanged (no `transport` member yet). `status` merges the ordinary result with `transport` and, when a key is available, `encryption` |
+| §5.3 Default key | Key resolution is `--private-key`, then `ENGRAM_PRIVATE_KEY`, then the clone's setting in `trust.json`, then `config.yaml` |
+| Clone and export | `clone --encrypted URL PATH` and `export --encrypted URL PATH` require `--ref` and `--pin`. A failed clone without a recovery record removes its state directory; an export never keeps one |
+| `key import` | Reads the rc.13 unlock key from standard input, writes the key file and re-seals the home's checkpoint into the new state directory of the clone it names. The home is only read. A state-bound (restored) identity loses its binding |
+| `stage-github-root` | Takes `--private-key FILE [--private-key-password-env NAME] --state DIR` |

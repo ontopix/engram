@@ -18,7 +18,7 @@ its links, and its directory maps cannot be accepted as a partial update.
 > [!IMPORTANT]
 > Engram v1 and the observable CLI interfaces are still release-candidate
 > drafts. The reference implementation is complete through milestone M6 and
-> currently identifies itself as `1.0.0-rc.13`, but interfaces may still change
+> currently identifies itself as `1.0.0-rc.14`, but interfaces may still change
 > before `v1.0.0`. See the [changelog](CHANGELOG.md) for the accepted-state
 > retrieval and unattended capture improvements. The reference CLI validates
 > and lists routines, each a directory with a `ROUTINE.md` declaration, but does

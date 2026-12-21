@@ -1,4 +1,29 @@
-# engram 1.0.0-rc.13 experimental release notes
+# engram 1.0.0-rc.14 experimental release notes
+
+## Private key files and one command set
+
+rc.14 changes how an operator holds an encrypted identity and which
+commands they run. The cryptography, scopes, wire format and trust
+model are those of rc.13, and both releases share outer repositories.
+
+- `engram key new --out FILE --pub PUBLIC` creates a private key file.
+  Give `--password-env NAME` or `--password-file FILE` to seal it, or
+  `--no-password` for a plaintext file. Keep the file outside every Git
+  repository, with mode 0600; Engram refuses it otherwise.
+- The usual commands take it: `engram sync --private-key FILE`,
+  `engram clone --encrypted URL PATH --ref REF --pin PIN --root-key PUB
+  --private-key FILE`, `engram export --encrypted …`. An encrypted
+  checkout is always synchronized over the encrypted transport.
+- `engram key import --home DIR --out FILE` converts an rc.13 home, read
+  with its unlock key on standard input, and moves the state of its clone.
+  The home is left in place for you to verify and delete.
+- Backing up an identity is copying its key file. Pending work still has
+  `engram backup --pending` and `engram restore --pending`.
+
+See the [proposal](proposals/encrypted-cli-simplification.md) and its §14 for
+what rc.14 implements.
+
+## 1.0.0-rc.13
 
 ## Encrypted sharing
 
