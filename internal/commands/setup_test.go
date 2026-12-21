@@ -105,6 +105,7 @@ func TestSetupFromManifestClonesReusesAndDetaches(t *testing.T) {
 
 func TestSetupWithoutManifestOrHarnessIsUsageError(t *testing.T) {
 	project := t.TempDir()
+	t.Setenv("ENGRAM_CONFIG_DIR", t.TempDir())
 	app := cli.NewApp()
 	RegisterSetup(app)
 	envelope := runSetupAppJSON(t, app, "setup", "--project", project, "--format", "json")

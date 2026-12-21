@@ -325,11 +325,14 @@ func TestStatelessRaceAndUnknownDelivery(t *testing.T) {
 
 func TestInvalidEvidenceAndState(t *testing.T) {
 	r := fixture(t, true)
+	// Since rc.14 engram init creates the checkout identifier itself; a
+	// refused step must neither allocate nor replace it.
+	nonce := filepath.Join(r.checkout, ".git", "engram", "sync", "checkout-id")
+	before, _ := os.ReadFile(nonce)
 	blocked(t, r, "begin", "lock")
 	blocked(t, r, "init", "reviewed")
-	nonce := filepath.Join(r.checkout, ".git", "engram", "sync", "checkout-id")
-	if _, err := os.Stat(nonce); !os.IsNotExist(err) {
-		t.Fatal("allocated nonce before authorization")
+	if after, _ := os.ReadFile(nonce); string(after) != string(before) {
+		t.Fatal("changed nonce before authorization")
 	}
 	r = initialize(t, r)
 	id, err := os.ReadFile(nonce)

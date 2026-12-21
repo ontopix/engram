@@ -251,7 +251,7 @@ func runAcceptanceJSON(t *testing.T, root string, arguments ...string) wireEnvel
 	app := cli.NewApp()
 	RegisterPortable(app)
 	RegisterManagedReads(app)
-	RegisterAcceptanceAt(app, filepath.Join(t.TempDir(), "hook-trust-v1.json"))
+	RegisterAcceptanceAt(app, filepath.Join(t.TempDir(), "trust.json"))
 	arguments = append([]string{"--store", root}, arguments...)
 	var stdout, stderr bytes.Buffer
 	status := app.Run(context.Background(), arguments, &stdout, &stderr)

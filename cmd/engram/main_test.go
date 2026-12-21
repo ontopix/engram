@@ -247,6 +247,24 @@ func TestExecutableRealCommandSurface(t *testing.T) {
 	run("config.sync.revoke", "ok", 0,
 		[]string{"--store", clone, "config", "sync", "revoke", "--format", "json"},
 		"changed", "grant")
+	run("config.encryption.set", "ok", 0,
+		[]string{"--store", clone, "config", "encryption", "set", "--private-key", filepath.Join(workspace, "me.key"), "--password-env", "MY_KEY_PASSWORD", "--format", "json"},
+		"changed", "encryption")
+	run("config.encryption.show", "ok", 0,
+		[]string{"--store", clone, "config", "encryption", "show", "--format", "json"},
+		"encryption")
+	run("config.encryption.unset", "ok", 0,
+		[]string{"--store", clone, "config", "encryption", "unset", "--format", "json"},
+		"changed", "encryption")
+	run("config.revoke", "ok", 0,
+		[]string{"--store", clone, "config", "revoke", "--format", "json"},
+		"changed", "removed")
+	run("config.prune", "ok", 0,
+		[]string{"config", "prune", "--dry-run", "--format", "json"},
+		"changed", "dry_run", "kept", "removed")
+	run("config.migrate", "ok", 0,
+		[]string{"config", "migrate", "--dry-run", "--format", "json"},
+		"checkout_created", "dropped", "dry_run", "ignored", "kept", "needed", "renamed", "sources")
 
 	// One actual handler failure complements the protocol-level 0/1/2/3
 	// outcome cases above and proves a typed command error survives the binary.
@@ -402,6 +420,7 @@ func executableTestEnvironment(t *testing.T) []string {
 		"USERPROFILE":     home,
 		"XDG_CONFIG_HOME": filepath.Join(configuration, "config"),
 		"XDG_DATA_HOME":   filepath.Join(configuration, "data"),
+		"XDG_STATE_HOME":  filepath.Join(configuration, "state"),
 	})
 }
 

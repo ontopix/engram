@@ -123,7 +123,7 @@ uses the first source that is present:
 
 | Order | Source | Use |
 | --- | --- | --- |
-| 1 | `--private-key-password-env NAME` | The **name** of an environment variable that holds the password. Same pattern as `ENGRAM_HTTPS_TOKEN_ENV`. Works with `opx` and `op run`: `ENGRAM_KEY_PASSWORD=op://Vault/Item/password` in `.env.op` |
+| 1 | `--private-key-password-env NAME` | The **name** of an environment variable that holds the password. Same pattern as `ENGRAM_HTTPS_TOKEN_ENV`. Works with `opx` and `op run`: `MEMORY_KEY_PASSWORD=op://Vault/Item/password` in `.env.op` |
 | 2 | `--private-key-password-file FILE` | A file of mode `0600` holding the password (final LF stripped). `-` reads standard input |
 | 3 | `ENGRAM_PRIVATE_KEY_PASSWORD_ENV` | Default for option 1, so scripts do not repeat it |
 | 4 | Interactive prompt | Read from `/dev/tty` without echo, only when a terminal is available and `--no-input` is absent |
@@ -359,7 +359,7 @@ engram clone --encrypted git@github.com:OWNER/REPO.git ~/memory \
 
 # Day to day, once a default key is configured
 engram config encryption set --private-key ~/.config/engram/keys/bea.key \
-  --password-env ENGRAM_KEY_PASSWORD
+  --password-env MEMORY_KEY_PASSWORD
 opx engram sync
 ```
 
@@ -537,7 +537,7 @@ harness: claude-code
 tmp-dir: /var/tmp
 encryption:
   private-key: ~/.config/engram/keys/albert.key
-  password-env: ENGRAM_KEY_PASSWORD
+  password-env: MEMORY_KEY_PASSWORD
 ```
 
 | Key | Meaning | Overrides it |
@@ -597,7 +597,7 @@ so that migration is mechanical.
       ],
       "encryption": {
         "private_key": "/Users/me/.config/engram/keys/albert.key",
-        "password_env": "ENGRAM_KEY_PASSWORD",
+        "password_env": "MEMORY_KEY_PASSWORD",
         "set_at": "2026-12-21T10:47:30Z"
       }
     }
@@ -830,4 +830,7 @@ deviates from it.
 | §5.3 Default key | Key resolution is `--private-key`, then `ENGRAM_PRIVATE_KEY`, then the clone's setting in `trust.json`, then `config.yaml` |
 | Clone and export | `clone --encrypted URL PATH` and `export --encrypted URL PATH` require `--ref` and `--pin`. A failed clone without a recovery record removes its state directory; an export never keeps one |
 | `key import` | Reads the rc.13 unlock key from standard input, writes the key file and re-seals the home's checkpoint into the new state directory of the clone it names. The home is only read. A state-bound (restored) identity loses its binding |
+| §5 `restore --pending` | Runs on the active clone (`-s STORE`), whose state holds the verified base; `--to` is the new review directory |
+| §6 Temporary files | As proposed: one private workspace per operation, removed on exit and on SIGINT/SIGTERM; `--debug`/`ENGRAM_DEBUG` keeps it with a trace; `doctor --clean-debug` |
+| §7 Local configuration | As proposed, with these differences: a password variable cannot start with `ENGRAM_`; `file_id` is stored as a SHA-256 digest; `trust.json.lock` is an advisory lock waited on for up to 10 s; the automatic migration leaves `trust-migration-rc14.json` so `doctor` can report dropped grants; each hook set records `trusted_at` |
 | `stage-github-root` | Takes `--private-key FILE [--private-key-password-env NAME] --state DIR` |

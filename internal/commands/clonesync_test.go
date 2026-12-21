@@ -50,7 +50,7 @@ func newSyncPair(t *testing.T) syncPair {
 	managedGit(t, b, "config", "commit.gpgsign", "false")
 	installManagedGuard(t, a)
 	installManagedGuard(t, b)
-	return syncPair{a: a, b: b, remote: remote, registry: filepath.Join(root, "config", "hook-trust-v1.json")}
+	return syncPair{a: a, b: b, remote: remote, registry: filepath.Join(root, "config", "trust.json")}
 }
 
 func gitOutside(t *testing.T, arguments ...string) {
@@ -80,7 +80,7 @@ func syncApp(t *testing.T, registry string, configure func(*clonesync.Syncer)) *
 	if err != nil {
 		t.Fatal(err)
 	}
-	grants, err := syncgrant.New(filepath.Join(filepath.Dir(registry), syncgrant.FileName))
+	grants, err := syncgrant.New(registry)
 	if err != nil {
 		t.Fatal(err)
 	}

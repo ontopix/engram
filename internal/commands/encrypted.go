@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/ontopix/engram/internal/userconfig"
 	"io"
 	"os"
 	"path/filepath"
@@ -22,23 +23,11 @@ import (
 // DefaultEncryptionKey resolves the configured private key of a clone, if
 // any: the path of the key file, the name of its password variable and
 // where the setting came from. Explicit options and ENGRAM_PRIVATE_KEY win.
-var DefaultEncryptionKey = func(storeRoot string) (path, passwordEnv, source string) { return "", "", "" }
+var DefaultEncryptionKey = userconfig.DefaultEncryption
 
 // EncryptedStateBase returns the user state directory under which each
 // encrypted clone keeps its private local state.
-var EncryptedStateBase = func() (string, error) {
-	if dir := os.Getenv("ENGRAM_STATE_DIR"); dir != "" {
-		return filepath.Abs(dir)
-	}
-	if dir := os.Getenv("XDG_STATE_HOME"); filepath.IsAbs(dir) {
-		return filepath.Join(dir, "engram"), nil
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(home, ".local", "state", "engram"), nil
-}
+var EncryptedStateBase = userconfig.StateDir
 
 // encryptedResult is the protocol value of an operation that ran over the
 // encrypted transport.
@@ -77,6 +66,7 @@ func encryptedOnlyOption(inv *cli.Invocation) string {
 type keySelection struct {
 	path, passwordEnv, passwordFile string
 	noInput                         bool
+	configErr                       error
 }
 
 func selectKey(inv *cli.Invocation, root string) keySelection {
@@ -87,7 +77,7 @@ func selectKey(inv *cli.Invocation, root string) keySelection {
 	}
 	var configured string
 	if k.path == "" && root != "" {
-		k.path, configured, _ = DefaultEncryptionKey(root)
+		k.path, configured, _, k.configErr = DefaultEncryptionKey(root)
 	}
 	if k.passwordEnv == "" && k.passwordFile == "" {
 		k.passwordEnv = os.Getenv("ENGRAM_PRIVATE_KEY_PASSWORD_ENV")
@@ -101,6 +91,12 @@ func selectKey(inv *cli.Invocation, root string) keySelection {
 // load reads and opens the key file. A password variable is removed from
 // the environment once read, so no child process inherits it.
 func (k keySelection) load(stdin io.Reader) (*keyfile.Material, *cli.ProtocolError) {
+	if k.configErr != nil {
+		if errors.Is(k.configErr, userconfig.ErrPreferences) {
+			return nil, &cli.ProtocolError{Kind: cli.ErrorUsage, Message: k.configErr.Error()}
+		}
+		return nil, &cli.ProtocolError{Kind: cli.ErrorTrust, Message: "cannot read the default private key of this clone from trust.json"}
+	}
 	if k.path == "" {
 		return nil, &cli.ProtocolError{Kind: cli.ErrorTrust, Message: noKeyMessage}
 	}

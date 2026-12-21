@@ -18,7 +18,23 @@ model are those of rc.13, and both releases share outer repositories.
   with its unlock key on standard input, and moves the state of its clone.
   The home is left in place for you to verify and delete.
 - Backing up an identity is copying its key file. Pending work still has
-  `engram backup --pending` and `engram restore --pending`.
+  `engram backup --pending` and `engram -s STORE restore --pending`.
+- `engram config encryption set --private-key FILE` makes a clone use that
+  key by default, so `engram sync` needs no options.
+
+### Local configuration
+
+Configuration now lives in `~/.config/engram` (or `$XDG_CONFIG_HOME/engram`):
+`config.yaml` holds preferences such as the default harness, temporary
+directory and private key; `trust.json` holds hook trust, sync grants and
+per-clone default keys. Each clone is recognised by an identifier in its
+Git directory, so a copied checkout starts untrusted. The rc.13 registries
+are migrated on first use; run `engram doctor` to see anything dropped, and
+`engram config prune` to forget deleted clones.
+
+Each operation's temporary files live in one private directory that is
+removed when the operation ends. Add `--debug` to keep it for inspection and
+`engram doctor --clean-debug` to remove kept ones.
 
 See the [proposal](proposals/encrypted-cli-simplification.md) and its §14 for
 what rc.14 implements.

@@ -630,3 +630,10 @@ func (i Invocation) String() string {
 	}
 	return fmt.Sprintf("%s %s", i.Command.Name, strings.Join(i.Arguments, " "))
 }
+
+func validateConfigShow(invocation *Invocation) *ProtocolError {
+	if invocation.Options.Has("user") && invocation.Options.Has("project") {
+		return usageError("config show --user shows user preferences and cannot be combined with --project")
+	}
+	return nil
+}

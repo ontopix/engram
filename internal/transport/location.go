@@ -8,11 +8,11 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/url"
-	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/ontopix/engram/internal/userconfig"
 )
 
 // ValidateLocation accepts only the transports enumerated by CLI contract
@@ -96,47 +96,19 @@ func validateSCP(location string) error {
 }
 
 // DefaultDestination derives the controller-owned clone destination from the
-// exact location argument. Environment values are interpreted only as host
-// directory configuration; they do not alter repository identity.
+// exact location argument: DataDir()/stores/<sha256(location)>. Environment
+// values are interpreted only as host directory configuration; they do not
+// alter repository identity.
 func DefaultDestination(location string) (string, error) {
 	if err := ValidateLocation(location); err != nil {
 		return "", err
 	}
-	root, err := dataRoot(runtime.GOOS, os.Getenv, os.UserHomeDir)
+	root, err := userconfig.DataDir()
 	if err != nil {
 		return "", err
 	}
 	digest := sha256.Sum256([]byte(location))
-	return filepath.Join(root, "engram", "stores", hex.EncodeToString(digest[:])), nil
-}
-
-func dataRoot(goos string, getenv func(string) string, home func() (string, error)) (string, error) {
-	switch goos {
-	case "darwin":
-		value, err := home()
-		if err != nil || value == "" {
-			return "", fmt.Errorf("resolve home directory: %w", err)
-		}
-		return filepath.Join(value, "Library", "Application Support"), nil
-	case "windows":
-		value := getenv("LOCALAPPDATA")
-		if value == "" {
-			return "", fmt.Errorf("LOCALAPPDATA is not set")
-		}
-		return value, nil
-	default:
-		if value := getenv("XDG_DATA_HOME"); value != "" {
-			if !filepath.IsAbs(value) {
-				return "", fmt.Errorf("XDG_DATA_HOME must be absolute")
-			}
-			return value, nil
-		}
-		value, err := home()
-		if err != nil || value == "" {
-			return "", fmt.Errorf("resolve home directory: %w", err)
-		}
-		return filepath.Join(value, ".local", "share"), nil
-	}
+	return filepath.Join(root, "stores", hex.EncodeToString(digest[:])), nil
 }
 
 func hasControl(value string) bool {

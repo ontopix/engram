@@ -256,7 +256,9 @@ engram hooks trust --state staged
 inventories. Any change to an applicable set invalidates its grant. `hooks
 revoke` accepts a complete logical hook path (or a root-hook filename for
 compatibility) and removes local controller grants; it does not alter store
-history.
+history. Hook trust is kept in `~/.config/engram/trust.json` (see
+[Local configuration](#local-configuration)) and binds to this exact clone: a
+moved or `cp -r` copied clone needs its own grant.
 
 ## Routines
 
@@ -369,9 +371,9 @@ engram commit -m "..."           # synchronizes; --no-sync skips it once
 engram config sync revoke
 ```
 
-The grant is stored in your user configuration directory, beside hook trust,
-never in the store or its Git configuration, so cloning a store never enables
-synchronization. It applies to one checkout and one exact remote URL and
+The grant is stored in the clone's entry in `~/.config/engram/trust.json`,
+beside its hook trust, never in the store or its Git configuration, so
+cloning or copying a store never enables synchronization. It applies to one checkout and one exact remote URL and
 branch. If the remote is reconfigured, synchronization stops with
 `destination-changed` until you grant it again. A remote with a separate
 `pushurl` cannot be granted.
@@ -522,15 +524,49 @@ synthetic data. Changing transports cannot erase earlier exposures.
 
 Back up the whole store root, including `.git`; copying only Markdown files
 preserves a portable snapshot but not accepted history or managed-store
-identity. Controller-owned hook trust is intentionally outside the store and
-should normally be re-established rather than copied to another host.
+identity. Hook trust, synchronization grants and default keys
+(`trust.json`) are intentionally outside the store and bound to the physical
+clone, so a restored or copied clone inherits none of them. Back up
+`config.yaml` with your dotfiles if you like; do not copy `trust.json` to
+another host. After a restore, re-establish each authorization explicitly and
+run `engram config prune` to drop the entries of clones that are gone.
 
 After restore or physical relocation:
 
 1. run `engram doctor`;
 2. audit with `engram check --history`;
 3. inspect and re-authorize the exact hook set if execution is desired; and
-4. verify remote URL/upstream configuration before pull or push.
+4. verify remote URL/upstream configuration before pull or push, and grant
+   synchronization again if the clone should synchronize after every commit.
+
+### Local configuration
+
+Engram keeps its configuration in `~/.config/engram` and default clones in
+`~/.local/share/engram/stores`, on macOS too (`XDG_CONFIG_HOME`,
+`XDG_DATA_HOME`, `ENGRAM_CONFIG_DIR` and `ENGRAM_DATA_DIR` move them):
+
+- `config.yaml`: optional preferences you edit by hand (default harness,
+  temporary root, default private key). It can never grant authority; an
+  unknown key is an error.
+- `trust.json`: written only by `hooks trust`, `config sync grant`, `config
+  encryption set` and their revocations. One entry per clone.
+- `trust.json.lock`: the lock beside it; harmless to leave in place.
+
+```sh
+engram config show --user      # effective preferences and where they came from
+engram config prune --dry-run  # entries of deleted or replaced clones
+engram config prune
+engram config revoke           # inside a clone: drop all of its authorizations
+```
+
+The first rc.14 command converts rc.13 `hook-trust-v1.json` and
+`sync-grants-v1.json` (also from `~/Library/Application Support/engram` on
+macOS) into `trust.json`. Grants whose clone still matches are kept; the
+others are dropped and listed by `engram doctor`, which also reports the
+renamed `*.migrated-rc14` files and `trust-migration-rc14.json` until you
+delete them. Preview it with `engram config migrate --dry-run`. Clones that
+rc.13 created under `~/Library/Application Support/engram/stores` stay where
+they are.
 
 ## Upgrades and rollback
 

@@ -90,6 +90,9 @@ func nestedGroupSummary(group, name string) string {
 	if group == "config" && name == "sync" {
 		return "Manage this clone's synchronization grant"
 	}
+	if group == "config" && name == "encryption" {
+		return "Manage this clone's default private key"
+	}
 	return "Manage " + name
 }
 

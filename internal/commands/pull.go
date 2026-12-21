@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/ontopix/engram/internal/changeset"
@@ -17,18 +15,19 @@ import (
 	"github.com/ontopix/engram/internal/managedwrite"
 	"github.com/ontopix/engram/internal/pullflow"
 	"github.com/ontopix/engram/internal/syncstate"
+	"github.com/ontopix/engram/internal/userconfig"
 )
 
 // RegisterPull installs pull and synchronization-aware guards. It is safe to
 // call repeatedly. Applications register it after managed reads and managed
 // acceptance so the wrappers retain those concrete handlers.
 func RegisterPull(app *cli.App) {
-	root, err := os.UserConfigDir()
+	trustPath, err := userconfig.TrustPath()
 	if err != nil {
 		registerPullFailure(app, err)
 		return
 	}
-	RegisterPullAt(app, filepath.Join(root, "engram", "hook-trust-v1.json"))
+	RegisterPullAt(app, trustPath)
 }
 
 // RegisterPullAt is the deterministic embedding/test variant.

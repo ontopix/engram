@@ -305,7 +305,7 @@ func commandPullFixture(t *testing.T) (local, remoteWork, registry string) {
 	managedGit(t, remoteWork, "config", "user.name", "Ada")
 	managedGit(t, remoteWork, "config", "user.email", "ada@example.test")
 	managedGit(t, remoteWork, "config", "commit.gpgsign", "false")
-	registry = filepath.Join(root, "config", "hook-trust-v1.json")
+	registry = filepath.Join(root, "config", "trust.json")
 	return local, remoteWork, registry
 }
 

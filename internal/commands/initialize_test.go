@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/ontopix/engram/internal/changeset"
@@ -13,6 +15,7 @@ import (
 	"github.com/ontopix/engram/internal/guard"
 	"github.com/ontopix/engram/internal/initialize"
 	"github.com/ontopix/engram/internal/managedread"
+	"github.com/ontopix/engram/internal/userconfig"
 )
 
 type initializationRunnerFunc func(context.Context, string, initialize.Options) (initialize.Result, error)
@@ -119,5 +122,26 @@ func TestInitializeKnownNoResidualMutationCarriesClosedEmptyResult(t *testing.T)
 	want := `{"durable":false,"local_refs":[],"head":null,"checkout_changed":false,"remote":null,"recovery_required":false}`
 	if string(encoded) != want {
 		t.Fatalf("mutation JSON = %s, want %s", encoded, want)
+	}
+}
+
+func TestInitializeCreatesTheCheckoutIdentifier(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	app := cli.NewApp()
+	registerInitializationWith(app, initializationRunnerFunc(func(context.Context, string, initialize.Options) (initialize.Result, error) {
+		return initialize.Result{
+			Root: root, Files: []changeset.Change{}, Launcher: guard.Installed,
+			Validation: checker.Result{Target: checker.TargetChangeset, Status: checker.StatusComplete, Findings: []checker.Finding{}},
+		}, nil
+	}))
+	var stdout, stderr bytes.Buffer
+	if status := app.Run(t.Context(), []string{"init", root, "--format", "json"}, &stdout, &stderr); status != 0 {
+		t.Fatalf("status=%d stdout=%s stderr=%s", status, stdout.String(), stderr.String())
+	}
+	if id, err := userconfig.ReadCheckoutID(filepath.Join(root, ".git")); err != nil || !userconfig.ValidCheckoutID(id) {
+		t.Fatalf("checkout identifier = %q, %v", id, err)
 	}
 }

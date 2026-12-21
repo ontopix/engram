@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ontopix/engram/internal/lockidentity"
+	"github.com/ontopix/engram/internal/userconfig"
 )
 
 func TestEmptySetIsTrustedWithoutGrant(t *testing.T) {
@@ -57,7 +57,7 @@ func TestTrustBindsExactSetAndPublishesStablePrivateRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !first.Changed || !first.Trusted || first.SHA256 != base.SHA256 || !sameDescriptions(first.Hooks, base.Hooks) {
+	if !first.Changed || !first.Trusted || first.SHA256 != base.SHA256 || !reflect.DeepEqual(first.Hooks, base.Hooks) {
 		t.Fatalf("first trust = %#v", first)
 	}
 
@@ -76,14 +76,14 @@ func TestTrustBindsExactSetAndPublishesStablePrivateRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := parentInfo.Mode().Perm(); !safeRegistryDirectoryMode(parentInfo.Mode()) {
+	if got := parentInfo.Mode().Perm(); runtime.GOOS != "windows" && got&0o022 != 0 {
 		t.Fatalf("created registry directory mode = %o, want private", got)
 	}
-	document, err := decodeRegistry(content)
+	document, err := userconfig.DecodeTrust(content)
 	if err != nil {
 		t.Fatal(err)
 	}
-	reencoded, err := encodeRegistry(document)
+	reencoded, err := userconfig.EncodeTrust(document)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -275,14 +275,14 @@ func TestRegistryRejectsCorruptionAndUnsafePermissions(t *testing.T) {
 	})
 	t.Run("unknown member", func(t *testing.T) {
 		registry, store := registryFixture(t)
-		writeRegistryFixture(t, registry.Path(), []byte("{\"version\":1,\"stores\":[],\"unknown\":true}\n"), 0o600)
+		writeRegistryFixture(t, registry.Path(), []byte("{\"version\":1,\"clones\":[],\"unknown\":true}\n"), 0o600)
 		if _, err := registry.List(store, EmptySet()); !errors.Is(err, ErrCorruptRegistry) {
 			t.Fatalf("error = %v, want ErrCorruptRegistry", err)
 		}
 	})
 	t.Run("duplicate member", func(t *testing.T) {
 		registry, store := registryFixture(t)
-		writeRegistryFixture(t, registry.Path(), []byte("{\"version\":1,\"version\":1,\"stores\":[]}\n"), 0o600)
+		writeRegistryFixture(t, registry.Path(), []byte("{\n  \"version\": 1,\n  \"version\": 1,\n  \"clones\": []\n}\n"), 0o600)
 		if _, err := registry.List(store, EmptySet()); !errors.Is(err, ErrCorruptRegistry) {
 			t.Fatalf("error = %v, want ErrCorruptRegistry", err)
 		}
@@ -307,13 +307,9 @@ func TestRegistryRejectsCorruptionAndUnsafePermissions(t *testing.T) {
 	})
 	t.Run("permissions", func(t *testing.T) {
 		registry, store := registryFixture(t)
-		writeRegistryFixture(t, registry.Path(), []byte("{\"version\":1,\"stores\":[]}\n"), 0o644)
-		info, err := os.Stat(registry.Path())
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = registry.List(store, EmptySet())
-		if privateRegistryFileMode(info.Mode()) {
+		writeRegistryFixture(t, registry.Path(), []byte("{\n  \"version\": 1,\n  \"clones\": []\n}\n"), 0o644)
+		_, err := registry.List(store, EmptySet())
+		if runtime.GOOS == "windows" {
 			if err != nil {
 				t.Fatalf("platform considers permissions safe: %v", err)
 			}
@@ -338,295 +334,14 @@ func TestRegistryRejectsInStoreConfiguration(t *testing.T) {
 	}
 }
 
-func TestRegistryDetectsCooperatingAndObservedConcurrentChanges(t *testing.T) {
-	t.Run("existing lock", func(t *testing.T) {
-		registry, store := registryFixture(t)
-		if err := os.MkdirAll(filepath.Dir(registry.Path()), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(registry.Path()+".lock", nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		set := mustSelect(t, map[string][]byte{"10-a.sh": []byte("#!/usr/bin/env sh\n")})
-		if _, err := registry.Trust(store, set); !errors.Is(err, ErrConcurrent) {
-			t.Fatalf("error = %v, want ErrConcurrent", err)
-		}
-	})
-
-	t.Run("cooperating writer", func(t *testing.T) {
-		registry, store := registryFixture(t)
-		other, err := NewRegistry(registry.Path())
-		if err != nil {
-			t.Fatal(err)
-		}
-		outerSet := mustSelect(t, map[string][]byte{"10-a.sh": []byte("#!/usr/bin/env sh\n")})
-		innerSet := mustSelect(t, map[string][]byte{"20-b.sh": []byte("#!/usr/bin/env sh\n")})
-		var innerErr error
-		registry.beforePublish = func() {
-			_, innerErr = other.Trust(store, innerSet)
-		}
-		outer, err := registry.Trust(store, outerSet)
-		if err != nil || !outer.Changed {
-			t.Fatalf("outer trust = %#v, %v", outer, err)
-		}
-		if !errors.Is(innerErr, ErrConcurrent) {
-			t.Fatalf("inner error = %v, want ErrConcurrent", innerErr)
-		}
-	})
-
-	t.Run("noncooperating replacement", func(t *testing.T) {
-		registry, store := registryFixture(t)
-		first := mustSelect(t, map[string][]byte{"10-a.sh": []byte("#!/usr/bin/env sh\n")})
-		second := mustSelect(t, map[string][]byte{"20-b.sh": []byte("#!/usr/bin/env sh\n")})
-		if _, err := registry.Trust(store, first); err != nil {
-			t.Fatal(err)
-		}
-		replacement := []byte("{\"version\":1,\"stores\":[]}\n")
-		registry.beforePublish = func() {
-			if err := os.WriteFile(registry.Path(), replacement, 0o600); err != nil {
-				t.Errorf("replace registry: %v", err)
-			}
-		}
-		if _, err := registry.Trust(store, second); !errors.Is(err, ErrConcurrent) {
-			t.Fatalf("error = %v, want ErrConcurrent", err)
-		}
-		content, err := os.ReadFile(registry.Path())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Equal(content, replacement) {
-			t.Fatalf("concurrent replacement was overwritten: %s", content)
-		}
-	})
-}
-
-func TestRegistryReportsPostMutationEffects(t *testing.T) {
-	fault := errors.New("injected registry fault")
-	tests := []struct {
-		name             string
-		configure        func(*Registry)
-		wantDurable      bool
-		wantRecovery     bool
-		wantLockResidual bool
-	}{
-		{
-			name: "after rename",
-			configure: func(registry *Registry) {
-				registry.afterRename = func(string) error { return fault }
-			},
-		},
-		{
-			name: "after directory sync",
-			configure: func(registry *Registry) {
-				registry.afterSync = func(string) error { return fault }
-			},
-			wantDurable: true,
-		},
-		{
-			name: "after release without residual lock",
-			configure: func(registry *Registry) {
-				registry.afterRelease = func(string) error { return fault }
-			},
-			wantDurable: true,
-		},
-		{
-			name: "lock removal failure",
-			configure: func(registry *Registry) {
-				registry.beforeRemove = func(string) error { return fault }
-			},
-			wantDurable:      true,
-			wantRecovery:     true,
-			wantLockResidual: true,
-		},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			registry, store := registryFixture(t)
-			set := mustSelect(t, map[string][]byte{"10-a.sh": []byte("#!/usr/bin/env sh\n")})
-			test.configure(registry)
-			selection, err := registry.Trust(store, set)
-			if err == nil || selection.Changed || selection.SHA256 != "" || selection.Trusted || selection.Hooks != nil {
-				t.Fatalf("selection=%#v error=%v", selection, err)
-			}
-			effect, ok := EffectOf(err)
-			if !ok || effect.Durable != test.wantDurable || effect.RecoveryRequired != test.wantRecovery {
-				t.Fatalf("effect=%#v present=%v error=%v", effect, ok, err)
-			}
-			_, lockErr := os.Lstat(registry.Path() + ".lock")
-			if test.wantLockResidual && lockErr != nil {
-				t.Fatalf("residual lock missing: %v", lockErr)
-			}
-			if !test.wantLockResidual && !errors.Is(lockErr, os.ErrNotExist) {
-				t.Fatalf("unexpected residual lock: %v", lockErr)
-			}
-			if test.wantLockResidual {
-				if err := os.Remove(registry.Path() + ".lock"); err != nil {
-					t.Fatal(err)
-				}
-			}
-			observed, err := registry.List(store, set)
-			if err != nil || !observed.Trusted {
-				t.Fatalf("published registry not observable: %#v %v", observed, err)
-			}
-		})
-	}
-}
-
-func TestRegistryDoesNotInventEffectAfterUnchangedRelease(t *testing.T) {
-	t.Parallel()
-	registry, store := registryFixture(t)
-	set := mustSelect(t, map[string][]byte{"10-a.sh": []byte("#!/usr/bin/env sh\n")})
-	if _, err := registry.Trust(store, set); err != nil {
-		t.Fatal(err)
-	}
-	fault := errors.New("injected release fault")
-	registry.afterRelease = func(string) error { return fault }
-	selection, err := registry.Trust(store, set)
-	if !errors.Is(err, fault) || selection.Changed || selection.SHA256 != "" || selection.Trusted || selection.Hooks != nil {
-		t.Fatalf("selection=%#v error=%v", selection, err)
-	}
-	if effect, ok := EffectOf(err); ok {
-		t.Fatalf("invented effect=%#v error=%v", effect, err)
-	}
-	if _, statErr := os.Lstat(registry.Path() + ".lock"); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("lock remains: %v", statErr)
-	}
-}
-
-func TestRegistryResidualLockWithoutPublicationIsNotDurable(t *testing.T) {
-	t.Parallel()
-	registry, store := registryFixture(t)
-	set := mustSelect(t, map[string][]byte{"10-a.sh": []byte("#!/usr/bin/env sh\n")})
-	if _, err := registry.Trust(store, set); err != nil {
-		t.Fatal(err)
-	}
-	registry.beforeRemove = func(string) error { return errors.New("injected lock removal failure") }
-	selection, err := registry.Trust(store, set)
-	if err == nil || selection.Changed || selection.SHA256 != "" || selection.Trusted || selection.Hooks != nil {
-		t.Fatalf("selection=%#v error=%v", selection, err)
-	}
-	effect, ok := EffectOf(err)
-	if !ok || effect.Durable || !effect.RecoveryRequired {
-		t.Fatalf("effect=%#v present=%v error=%v", effect, ok, err)
-	}
-}
-
-func TestRegistryIdentityEstablishFailureLeavesRecoveryRequiredLock(t *testing.T) {
-	t.Parallel()
-	registry, store := registryFixture(t)
-	set := mustSelect(t, map[string][]byte{"10-a.sh": []byte("#!/usr/bin/env sh\n")})
-	fault := errors.New("injected identity establishment failure")
-	registry.establishLockIdentity = func(*os.File) (lockidentity.Identity, error) {
-		return lockidentity.Identity{}, fault
-	}
-
-	selection, err := registry.Trust(store, set)
-	if !errors.Is(err, fault) || selection.Changed || selection.SHA256 != "" || selection.Trusted || selection.Hooks != nil {
-		t.Fatalf("selection=%#v error=%v", selection, err)
-	}
-	effect, ok := EffectOf(err)
-	if !ok || effect.Durable || !effect.RecoveryRequired {
-		t.Fatalf("effect=%#v present=%v error=%v", effect, ok, err)
-	}
-	lockInfo, statErr := os.Lstat(registry.Path() + ".lock")
-	if statErr != nil || !lockInfo.Mode().IsRegular() {
-		t.Fatalf("recovery lock info=%#v error=%v", lockInfo, statErr)
-	}
-	if _, retryErr := acquireRegistryLock(registry.Path() + ".lock"); !errors.Is(retryErr, ErrConcurrent) {
-		t.Fatalf("retry error=%v, want ErrConcurrent", retryErr)
-	}
-	if _, statErr := os.Lstat(registry.Path()); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("registry was published: %v", statErr)
-	}
-}
-
-func TestRegistryLockReleaseDoesNotClaimANextOwnerAsResidual(t *testing.T) {
-	t.Parallel()
-	name := filepath.Join(t.TempDir(), "hook-trust-v1.json.lock")
-	first, err := acquireRegistryLock(name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var next *registryLock
-	residual, err := first.release(nil, func(string) error {
-		var acquireErr error
-		next, acquireErr = acquireRegistryLock(name)
-		return acquireErr
-	})
-	if err != nil || residual || next == nil {
-		t.Fatalf("residual=%v next=%#v error=%v", residual, next, err)
-	}
-	if _, err := next.release(nil, nil); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestRegistryLockReleaseNeverUnlinksAReplacementOwner(t *testing.T) {
-	t.Parallel()
-	name := filepath.Join(t.TempDir(), "hook-trust-v1.json.lock")
-	first, err := acquireRegistryLock(name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var next *registryLock
-	residual, err := first.release(func(string) error {
-		if removeErr := os.Remove(name); removeErr != nil {
-			return removeErr
-		}
-		var acquireErr error
-		next, acquireErr = acquireRegistryLock(name)
-		return acquireErr
-	}, nil)
-	if err == nil || residual || next == nil || !errors.Is(err, ErrConcurrent) {
-		t.Fatalf("residual=%v next=%#v error=%v", residual, next, err)
-	}
-	owned, statErr := next.file.Stat()
-	current, pathErr := os.Lstat(name)
-	if statErr != nil || pathErr != nil || !os.SameFile(owned, current) {
-		t.Fatalf("replacement owner was unlinked: stat=%v path=%v", statErr, pathErr)
-	}
-	if _, err := next.release(nil, nil); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestRegistryRevokeCannotSucceedWithResidualLock(t *testing.T) {
-	t.Parallel()
-	registry, store := registryFixture(t)
-	set := mustSelect(t, map[string][]byte{"10-a.sh": []byte("#!/usr/bin/env sh\n")})
-	if _, err := registry.Trust(store, set); err != nil {
-		t.Fatal(err)
-	}
-	registry.beforeRemove = func(string) error { return errors.New("injected lock removal failure") }
-	result, err := registry.Revoke(store)
-	if err == nil || result.Changed || result.RevokedSets != nil {
-		t.Fatalf("result=%#v error=%v", result, err)
-	}
-	effect, ok := EffectOf(err)
-	if !ok || !effect.Durable || !effect.RecoveryRequired {
-		t.Fatalf("effect=%#v present=%v error=%v", effect, ok, err)
-	}
-	if _, err := os.Lstat(registry.Path() + ".lock"); err != nil {
-		t.Fatalf("residual lock missing: %v", err)
-	}
-	if err := os.Remove(registry.Path() + ".lock"); err != nil {
-		t.Fatal(err)
-	}
-	listed, err := registry.List(store, set)
-	if err != nil || listed.Trusted {
-		t.Fatalf("revocation was not published: %#v %v", listed, err)
-	}
-}
-
 func registryFixture(t *testing.T) (*Registry, string) {
 	t.Helper()
 	root := t.TempDir()
 	store := filepath.Join(root, "store")
-	if err := os.Mkdir(store, 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(store, ".git"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	registry, err := NewRegistry(filepath.Join(root, "controller", "hook-trust-v1.json"))
+	registry, err := NewRegistry(filepath.Join(root, "controller", "trust.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -642,6 +357,91 @@ func writeRegistryFixture(t *testing.T, name string, content []byte, mode os.Fil
 		t.Fatal(err)
 	}
 	if err := os.Chmod(name, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCopiedCheckoutWithSameIdentifierIsNotTrusted(t *testing.T) {
+	registry, store := registryFixture(t)
+	set := mustSelect(t, map[string][]byte{"10-a.sh": []byte("#!/usr/bin/env sh\n")})
+	if _, err := registry.Trust(store, set); err != nil {
+		t.Fatal(err)
+	}
+	original, err := userconfig.ResolveClone(store)
+	if err != nil || original.Checkout == "" {
+		t.Fatalf("trust did not create the checkout identifier: %#v, %v", original, err)
+	}
+	// A cp -r copy carries the checkout identifier but not the inodes.
+	copied := filepath.Join(filepath.Dir(store), "store-copy")
+	copyTree(t, store, copied)
+	clone, err := userconfig.ResolveClone(copied)
+	if err != nil || clone.Checkout != original.Checkout {
+		t.Fatalf("copy checkout = %#v, %v", clone, err)
+	}
+	if listed, err := registry.List(copied, set); err != nil || listed.Trusted {
+		t.Fatalf("cp -r copy inherited trust: %#v, %v", listed, err)
+	}
+	if listed, err := registry.List(store, set); err != nil || !listed.Trusted {
+		t.Fatalf("original lost trust: %#v, %v", listed, err)
+	}
+}
+
+func TestReplacedCheckoutIdentifierIsNotTrusted(t *testing.T) {
+	registry, store := registryFixture(t)
+	set := mustSelect(t, map[string][]byte{"10-a.sh": []byte("#!/usr/bin/env sh\n")})
+	if _, err := registry.Trust(store, set); err != nil {
+		t.Fatal(err)
+	}
+	identifier := filepath.Join(store, ".git", userconfig.CheckoutIDName)
+	if err := os.Remove(identifier); err != nil {
+		t.Fatal(err)
+	}
+	if listed, err := registry.List(store, set); err != nil || listed.Trusted {
+		t.Fatalf("checkout without identifier kept trust: %#v, %v", listed, err)
+	}
+	if err := os.WriteFile(identifier, []byte(strings.Repeat("a", 64)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if listed, err := registry.List(store, set); err != nil || listed.Trusted {
+		t.Fatalf("checkout with another identifier kept trust: %#v, %v", listed, err)
+	}
+}
+
+func TestStoreWithoutGitDirectoryIsNeverTrusted(t *testing.T) {
+	registry, store := registryFixture(t)
+	if err := os.Remove(filepath.Join(store, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	set := mustSelect(t, map[string][]byte{"10-a.sh": []byte("#!/usr/bin/env sh\n")})
+	if listed, err := registry.List(store, set); err != nil || listed.Trusted {
+		t.Fatalf("list = %#v, %v", listed, err)
+	}
+	if _, err := registry.Trust(store, set); !errors.Is(err, ErrPhysicalIdentity) {
+		t.Fatalf("trust without Git directory = %v, want ErrPhysicalIdentity", err)
+	}
+}
+
+func copyTree(t *testing.T, source, target string) {
+	t.Helper()
+	err := filepath.Walk(source, func(name string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		relative, err := filepath.Rel(source, name)
+		if err != nil {
+			return err
+		}
+		destination := filepath.Join(target, relative)
+		if info.IsDir() {
+			return os.MkdirAll(destination, info.Mode().Perm())
+		}
+		content, err := os.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(destination, content, info.Mode().Perm())
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 }

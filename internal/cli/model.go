@@ -18,6 +18,12 @@ const (
 	CommandConfigSyncGrant        CommandName = "config.sync.grant"
 	CommandConfigSyncRevoke       CommandName = "config.sync.revoke"
 	CommandConfigSyncShow         CommandName = "config.sync.show"
+	CommandConfigPrune            CommandName = "config.prune"
+	CommandConfigRevoke           CommandName = "config.revoke"
+	CommandConfigMigrate          CommandName = "config.migrate"
+	CommandConfigEncryptionSet    CommandName = "config.encryption.set"
+	CommandConfigEncryptionShow   CommandName = "config.encryption.show"
+	CommandConfigEncryptionUnset  CommandName = "config.encryption.unset"
 	CommandStatus                 CommandName = "status"
 	CommandDiff                   CommandName = "diff"
 	CommandLog                    CommandName = "log"
@@ -178,7 +184,7 @@ func DefaultModel() *Model {
 
 	return &Model{
 		CommandGroups: []CommandGroupSpec{
-			{Name: "config", Summary: "Inspect and edit project setup and synchronization grants"},
+			{Name: "config", Summary: "Inspect and edit project setup, preferences and authorizations"},
 			{Name: "schema", Summary: "Inspect and copy schemas"},
 			{Name: "hooks", Summary: "Inspect and manage preparation-hook trust"},
 			{Name: "key", Summary: "Create and manage private key files for encrypted transport"},
@@ -211,10 +217,16 @@ func DefaultModel() *Model {
 			{Name: CommandConfigAttachmentAdd, Path: []string{"config", "attachment", "add"}, Usage: "engram config attachment add NAME URL [--project PATH]", Summary: "Declare a project memory repository", Positionals: positionals(2, 2, "NAME", "URL"), Options: []OptionSpec{value("project", "PATH", "--project")}, Store: StoreForbidden},
 			{Name: CommandConfigAttachmentRemove, Path: []string{"config", "attachment", "remove"}, Usage: "engram config attachment remove NAME [--project PATH]", Summary: "Remove a declared memory repository", Positionals: positionals(1, 1, "NAME"), Options: []OptionSpec{value("project", "PATH", "--project")}, Store: StoreForbidden},
 			{Name: CommandConfigHarness, Path: []string{"config", "harness"}, Usage: "engram config harness HARNESS [--project PATH]", Summary: "Set the default project harness", Positionals: positionals(1, 1, "HARNESS"), Options: []OptionSpec{value("project", "PATH", "--project")}, Store: StoreForbidden},
-			{Name: CommandConfigShow, Path: []string{"config", "show"}, Usage: "engram config show [--project PATH]", Summary: "Show declarative project setup", Positionals: positionals(0, 0), Options: []OptionSpec{value("project", "PATH", "--project")}, Store: StoreForbidden},
+			{Name: CommandConfigShow, Path: []string{"config", "show"}, Usage: "engram config show [--project PATH]\nengram config show --user", Summary: "Show declarative project setup or user preferences", Positionals: positionals(0, 0), Options: []OptionSpec{value("project", "PATH", "--project"), flag("user", "--user")}, Store: StoreForbidden, Validate: validateConfigShow},
 			{Name: CommandConfigSyncGrant, Path: []string{"config", "sync", "grant"}, Usage: "engram config sync grant [REMOTE [BRANCH]] [--max-attempts N]", Summary: "Authorize synchronization after every commit of this clone", Positionals: positionals(0, 2, "REMOTE", "BRANCH"), Options: []OptionSpec{maxAttempts}, Store: StoreAllowed, Validate: validateSyncAttempts},
 			{Name: CommandConfigSyncRevoke, Path: []string{"config", "sync", "revoke"}, Usage: "engram config sync revoke", Summary: "Remove this clone's synchronization grant", Positionals: positionals(0, 0), Store: StoreAllowed},
 			{Name: CommandConfigSyncShow, Path: []string{"config", "sync", "show"}, Usage: "engram config sync show", Summary: "Show this clone's synchronization grant", Positionals: positionals(0, 0), Store: StoreAllowed},
+			{Name: CommandConfigPrune, Path: []string{"config", "prune"}, Usage: "engram config prune [--dry-run]", Summary: "Remove trust entries of clones that no longer exist or match", Positionals: positionals(0, 0), Options: []OptionSpec{dryRun}, Store: StoreForbidden},
+			{Name: CommandConfigRevoke, Path: []string{"config", "revoke"}, Usage: "engram config revoke", Summary: "Remove every authorization of this clone", Positionals: positionals(0, 0), Store: StoreAllowed},
+			{Name: CommandConfigMigrate, Path: []string{"config", "migrate"}, Usage: "engram config migrate [--dry-run]", Summary: "Convert rc.13 hook trust and grant registries into trust.json", Positionals: positionals(0, 0), Options: []OptionSpec{dryRun}, Store: StoreForbidden},
+			{Name: CommandConfigEncryptionSet, Path: []string{"config", "encryption", "set"}, Usage: "engram config encryption set --private-key FILE [--password-env NAME]", Summary: "Set this clone's default private key", Positionals: positionals(0, 0), Options: []OptionSpec{requiredValue("private-key", "FILE"), value("password-env", "NAME", "--password-env")}, Store: StoreAllowed},
+			{Name: CommandConfigEncryptionShow, Path: []string{"config", "encryption", "show"}, Usage: "engram config encryption show", Summary: "Show this clone's default private key", Positionals: positionals(0, 0), Store: StoreAllowed},
+			{Name: CommandConfigEncryptionUnset, Path: []string{"config", "encryption", "unset"}, Usage: "engram config encryption unset", Summary: "Remove this clone's default private key", Positionals: positionals(0, 0), Store: StoreAllowed},
 			{Name: CommandStatus, Path: []string{"status"}, Usage: "engram status [--encrypted] [--queue] " + encryptionUsage, Summary: "Show working draft and initial candidate status", Positionals: positionals(0, 0), Options: with(encrypted, flag("queue", "--queue")), Store: StoreAllowed, Validate: validateKeyed(nil)},
 			{Name: CommandShared, Path: []string{"shared"}, Usage: "engram shared [REMOTE [BRANCH]] [--refresh] [--export PATH]", Summary: "Verify the last observed shared revision", Positionals: positionals(0, 2, "REMOTE", "BRANCH"), Options: []OptionSpec{flag("refresh", "--refresh"), value("export", "PATH", "--export")}, Store: StoreAllowed},
 			{Name: CommandDiff, Path: []string{"diff"}, Usage: "engram diff [REV-A [REV-B]] [--staged|--cached] [--stat|--name-only]\nengram diff --since REV [--stat|--name-only]", Summary: "Show changes between store states", Positionals: positionals(0, 2, "REV-A", "REV-B"), Options: []OptionSpec{flag("staged", "--staged", "--cached"), value("since", "REV", "--since"), flag("stat", "--stat"), flag("name-only", "--name-only")}, Store: StoreAllowed, Validate: validateDiff},

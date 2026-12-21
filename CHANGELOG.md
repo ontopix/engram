@@ -20,6 +20,25 @@
   sealed under a key derived from the private key. Identity and checkpoint
   backups are removed: back up the key file. `engram key import --home DIR`
   migrates an rc.13 home and its bound clone.
+- `restore --pending` runs on the active clone (`-s STORE`) and checks the
+  archive against that clone's verified base; `--to` names the new review
+  directory.
+- `engram config encryption set|show|unset` records a clone's default key.
+  A key is chosen from `--private-key`, then `ENGRAM_PRIVATE_KEY`, then the
+  clone's setting, then `encryption.private-key` in `config.yaml`.
+- **Local configuration:** Engram keeps user configuration in
+  `$XDG_CONFIG_HOME/engram` or `~/.config/engram` (`ENGRAM_CONFIG_DIR`):
+  `config.yaml` for preferences and `trust.json` for hook trust, sync grants
+  and default keys, keyed by a checkout identifier so a `cp -r` copy is not
+  trusted. rc.13 hook trust and grant registries migrate automatically
+  (`engram config migrate [--dry-run]`); copied or unsafe entries are
+  dropped and reported by `doctor`. New `engram config prune`,
+  `config revoke` and `config show --user`. Default clones go to
+  `$XDG_DATA_HOME/engram/stores`.
+- **Temporary workspaces:** each operation uses one private directory under
+  `$TMPDIR/engram-<uid>/` (`--tmp-dir`, `ENGRAM_TMPDIR`) and removes it when
+  it ends, also on interruption. `--debug` (`ENGRAM_DEBUG=1`) keeps it with
+  a trace; `engram doctor --clean-debug` removes kept workspaces.
 - `tools/scoped/stage-github-root` takes `--private-key FILE --state DIR`.
 - The wire profile `engram-scoped/v1` is unchanged: rc.13 and rc.14 peers
   share the same outer repositories.
