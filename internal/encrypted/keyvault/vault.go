@@ -208,3 +208,35 @@ func Restore(ctx context.Context, dir string, master []byte, age *ageprovider.Pr
 	}
 	return k.Public, nil
 }
+
+// Member builds the keys of a member identity from its two private
+// components, as held by a private key file. The recipient is derived by
+// native age, exactly as Open derives it from a sealed vault record.
+func Member(ctx context.Context, age *ageprovider.Provider, identity, writerSeed []byte) (*Keys, error) {
+	if ctx == nil || ctx.Err() != nil || age == nil || len(identity) != identitySize || len(writerSeed) != ed25519.SeedSize {
+		return nil, unavailable
+	}
+	zero := make([]byte, ed25519.SeedSize)
+	if subtle.ConstantTimeCompare(writerSeed, zero) == 1 {
+		return nil, unavailable
+	}
+	record := make([]byte, recordSize)
+	defer clear(record)
+	record[0] = memberRole
+	copy(record[1:writerAt], identity)
+	copy(record[writerAt:adminAt], writerSeed)
+	recipient, err := age.Recipient(ctx, record[1:writerAt])
+	if err != nil || ctx.Err() != nil {
+		return nil, unavailable
+	}
+	return material(record, recipient)
+}
+
+// WriterSeed returns a copy of the member's Ed25519 signing seed for
+// serialization into a private key file. The caller clears it.
+func (k *Keys) WriterSeed() []byte {
+	if k == nil || len(k.Writer) != ed25519.PrivateKeySize {
+		return nil
+	}
+	return bytes.Clone(k.Writer.Seed())
+}
