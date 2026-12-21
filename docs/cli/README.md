@@ -43,10 +43,17 @@ engram
 │   │   └── remove
 │   ├── harness
 │   ├── show
-│   └── sync
-│       ├── grant
-│       ├── revoke
-│       └── show
+│   ├── sync
+│   │   ├── grant
+│   │   ├── revoke
+│   │   └── show
+│   ├── prune
+│   ├── revoke
+│   ├── migrate
+│   └── encryption
+│       ├── set
+│       ├── show
+│       └── unset
 ├── status
 ├── shared
 ├── diff
@@ -227,8 +234,8 @@ separate. Selecting or attaching a store grants none of them. A trusted store
 hook is an external program with its own host authority; its authorization
 does not authorize synchronization. A synchronization grant authorizes fetch
 and publication for one clone and one destination only; it lives in
-controller configuration, never in a store or its Git configuration, and it
-grants neither hook trust nor credentials. These boundaries follow
+controller configuration ([§4.7](#47-local-configuration)), never in a store or
+its Git configuration, and it grants neither hook trust nor credentials. These boundaries follow
 [core §8.5](../spec/README.md#85-trust-and-executor-conformance) and
 [Git annex §7](../spec/annex-git.md#7-synchronizer-profile).
 
@@ -586,6 +593,11 @@ flags do not change JSON shape.
 | `detach` | `project`, `store`, `memory_file` host paths; `changed` |
 | `setup` | `project`, nullable `config_file`, nullable `memory_dir`, `memory_file`, `entrypoint`, and `skills_dir` host paths; `harness`; `dry_run`; `changed`; ordered configured `attachments` with `name`, exact `url`, `store`, `action` (`clone`, `cloned`, `reuse`, `reused`, `rejected`), `validation_scope` (`current` or `history`), nullable validation for that scope, and root-to-tip `audits` only for `history`; ordered `files` with project-relative `path` and `action` (`created`, `updated`) |
 | `config.attachment.add`, `config.attachment.remove`, `config.harness`, `config.show` | `project` and `config_file` host paths; `changed`; `config` with integer `version`, optional `harness`, and ordered `attachments` containing exact `name` and `url` |
+| `config.show --user` | `config_dir`, `data_dir`, `state_dir` host paths; `preferences` with `path`, `present`, ordered `settings` (`key`, `value`, `source` of `config.yaml`, `environment` or `default`, optional `variable`); `trust` with `path`, `present`, `clones` and `stale` counts |
+| `config.prune` | `dry_run`, `changed`, `removed` entries (`store`, `checkout`, `added_at`, `hook_sets` digests, `sync` with `branch`, `remote`, `remote_ref`, nullable `encryption`, `reason`), `kept` count |
+| `config.revoke` | `changed` and nullable `removed` entry |
+| `config.migrate` | `dry_run`, `needed`, `sources`, `kept` and `dropped` grants (`kind`, `store`, `detail`, optional `reason`), `checkout_created`, `renamed`, `ignored` |
+| `config.encryption.set`, `config.encryption.unset`, `config.encryption.show` | `changed` (set, unset) and nullable `encryption` with `private_key` host path, nullable `password_env` name, nullable `set_at`, `source` (`clone` or `user`) |
 | `config.sync.grant`, `config.sync.revoke` | `changed` and nullable `grant` |
 | `config.sync.show` | nullable `grant`, `status` (`absent`, `active`, `destination-changed`, `split-destination`), nullable `detail` |
 | `status` | `mode` (`normal`, `pull-replay`), `accepted`, `candidate_base`, `staged`, `unstaged`, nullable `replay`, nullable `upstream` |
@@ -714,10 +726,11 @@ starts. A URL carrying a password or token is rejected under
 
 An explicit relative `PATH` is resolved from the current directory and its
 parent must exist. With no `PATH`, the destination is
-`<data-root>/engram/stores/<digest>`, where `digest` is SHA-256 of the exact URL
-argument. The data root is `$HOME/Library/Application Support` on macOS,
-`%LOCALAPPDATA%` on Windows, and `$XDG_DATA_HOME` or `$HOME/.local/share` on
-other systems. A matching
+`<data-dir>/stores/<digest>`, where `digest` is SHA-256 of the exact URL
+argument and `<data-dir>` is the data directory of
+[§4.7](#47-local-configuration) (`~/.local/share/engram` by default, on macOS
+too). Clones that rc.13 made under `~/Library/Application Support/engram/stores`
+stay where they are. A matching
 previous default-destination clone may be reused without fetching; any URL,
 identity, upstream, guard, or presentation drift is a conflict. Explicit paths
 are never reused implicitly.
@@ -903,9 +916,12 @@ engram config attachment add NAME URL [--project PATH]
 engram config attachment remove NAME [--project PATH]
 engram config harness HARNESS [--project PATH]
 engram config show [--project PATH]
+engram config show --user
 ```
 
 Edits or inspects the tracked project-root `engram.yaml` consumed by `setup`.
+`config show --user` instead shows the user configuration of
+[§4.7](#47-local-configuration).
 The project follows the same explicit/current-Git-root/current-directory
 selection as `attach`. These commands are local and network-silent: they do
 not clone or delete stores, reconcile `MEMORY.md`, edit `.gitignore`, install
@@ -943,16 +959,18 @@ engram config sync show
 A grant authorizes `commit` to run `sync` after every commit it creates in
 this clone ([§10.3](#103-sync)). Unlike the other `config` commands, these
 operate on the selected store, accept `--store`, and edit no project file.
-Grants are stored in `sync-grants-v1.json` in the controller configuration
-directory, beside the hook trust registry, and never inside a repository.
+Grants are stored in the `sync` member of the clone's entry in `trust.json`
+([§4.7](#47-local-configuration)), beside its hook trust, and never inside a
+repository.
 
 `grant` resolves `REMOTE` and `BRANCH` like `pull`, without network access,
-and records the clone's physical identity, its accepted branch, and the exact
-remote name, full remote ref, and URL. The physical identity includes a random
-checkout identifier that `grant` creates in the checkout's own Git directory
+and records the clone's identity, its accepted branch, and the exact
+remote name, full remote ref, and URL. The identity includes a random
+checkout identifier in the checkout's own Git directory
 (`engram/sync/checkout-id`), because a checkout recreated at the same path can
 reuse the old path and file-system identifiers; Git never transfers that
-file. `--max-attempts` (1–10, default 3)
+file. `init` and `clone` create it, and `grant` creates it for an older clone
+that has none. `--max-attempts` (1–10, default 3)
 becomes the bound for granted synchronization. A remote whose fetch and push
 locations differ cannot be granted. Granting the same destination again is an
 unchanged success; granting another one replaces the grant. `revoke` removes
@@ -963,8 +981,111 @@ the clone's grant; a missing grant is an unchanged success.
 granted location, or `split-destination`. A grant that does not apply is
 never used; synchronization fails closed instead.
 
-A grant belongs to one checkout. A linked worktree, a fresh clone, or another
-directory moved to the same path has no grant until one is made for it.
+A grant belongs to one checkout. A linked worktree, a fresh clone, a `cp -r`
+copy, or another directory moved to the same path has no grant until one is
+made for it.
+
+### 4.7 Local configuration
+
+```text
+engram config show --user
+engram config prune [--dry-run]
+engram config revoke
+engram config migrate [--dry-run]
+engram config encryption set --private-key FILE [--password-env NAME]
+engram config encryption show
+engram config encryption unset
+```
+
+The CLI keeps the operator's configuration and data in three directories, on
+every platform including macOS:
+
+| Directory | Default | Override |
+| --- | --- | --- |
+| configuration | `$XDG_CONFIG_HOME/engram`, else `~/.config/engram` | `ENGRAM_CONFIG_DIR` |
+| data | `$XDG_DATA_HOME/engram`, else `~/.local/share/engram` | `ENGRAM_DATA_DIR` |
+| state | `$XDG_STATE_HOME/engram`, else `~/.local/state/engram` | `ENGRAM_STATE_DIR` |
+
+On Windows the last fallbacks are `%AppData%\engram`, `%LocalAppData%\engram`
+and `%LocalAppData%\engram\state`. A relative value in any of these variables
+is an error. The data directory holds default clone destinations
+(`stores/<digest>`, [§4.2](#42-clone)).
+
+The configuration directory holds two files that follow one rule: **nothing
+read from `config.yaml` grants authority**.
+
+| | `config.yaml` | `trust.json` |
+| --- | --- | --- |
+| Written by | The operator, by hand | Engram commands only |
+| Format | YAML, closed set of keys | Strict JSON, closed schema |
+| Scope | User-wide preferences | One entry per clone |
+| Unknown or wrong content | `usage` error naming the key | Every authorization is refused (`integration`) until it is repaired |
+
+`config.yaml` is optional:
+
+```yaml
+version: 1                          # required
+harness: claude-code                # setup default when engram.yaml names none
+tmp-dir: /var/tmp                   # temporary root
+encryption:
+  private-key: ~/.config/engram/keys/me.key   # ~ is expanded
+  password-env: MY_KEY_PASSWORD
+```
+
+`harness` is used by `setup` when neither `--harness` nor the project's
+`engram.yaml` names one. `password-env` names a variable with the rules of
+`ENGRAM_HTTPS_TOKEN_ENV`: uppercase letters, digits and underscores, not
+starting with `ENGRAM_` or `GIT_`, and not `LC_ALL`. No key can make a hook
+run, a clone publish or a remote change: hook trust, synchronization, remotes,
+credentials and tokens are not keys, and an unknown key is an error.
+`config show --user` prints the directories, every preference with its value
+and source (`config.yaml`, `environment` with the variable, or `default`),
+and a summary of `trust.json`.
+
+`trust.json` holds every authorization, one entry per clone: its complete
+trusted hook sets ([§8](#8-hooks-and-trust)), its synchronization grants
+([§4.6](#synchronization-grants)) and its default private key. An entry
+applies only when three things match: the checkout identifier in
+`<git-dir>/engram/sync/checkout-id`, the canonical store path with the
+store directory's physical identity, and the same for the common Git
+directory. A moved store, a recreated one, a substituted `.git` and a `cp -r`
+copy (which carries the checkout identifier but not the directory identity)
+therefore inherit no authorization. The file stores digests, names and
+paths, never program bytes, keys, passwords or tokens; a reader learns which
+clones exist, which hook sets were approved and where each clone publishes.
+It is mode `0600`, at most 4 MiB, replaced atomically under
+`trust.json.lock`, and refused inside a store or its Git directory. Unknown
+members, duplicate entries, a non-canonical serialization or a wrong
+`version` make it malformed.
+
+`config encryption set` records this clone's default private key (stored as
+an absolute path) and, optionally, the name of the variable holding its
+password; `unset` removes it, and `show` reports the default that applies
+below flags and environment: the clone's own (`source: clone`), else
+`config.yaml` (`source: user`), else `null`. The key and the password are
+never read or stored by these commands.
+
+`config revoke` removes the selected clone's whole entry: hook trust,
+synchronization grants and default key. `config prune` removes entries whose
+store no longer exists or whose store identity, Git directory or checkout
+identifier no longer matches, and never an entry whose clone still matches;
+`--dry-run` reports them without writing. `doctor` reports such stale entries
+(`config.trust`) and migration leftovers (`config.migration`) as heuristic
+rows.
+
+**Migration from rc.13.** The first command that needs `trust.json`, when it
+is absent, converts `hook-trust-v1.json` and `sync-grants-v1.json` found in the
+configuration directory or in the former one (`~/Library/Application
+Support/engram` on macOS; skipped when `ENGRAM_CONFIG_DIR` is set) under the
+lock. Hook grants move to the clone whose store still matches, creating its
+checkout identifier; synchronization grants move to the clone whose checkout
+identifier and identities still match. Every other grant is dropped and
+listed. The old files are renamed to `*.migrated-rc14` and never read again,
+and the result is kept in `trust-migration-rc14.json` so `doctor` can report
+it until those files are deleted. `config migrate --dry-run` shows the same
+conversion without creating checkout identifiers or writing anything; a
+legacy registry that reappears beside an existing `trust.json` is reported as
+ignored.
 
 ## 5. Inspecting state
 
@@ -1359,7 +1480,9 @@ path, interpreter, exact file digest, set digest, and local trust state. It
 does not execute hooks.
 
 `trust` explicitly authorizes the complete non-empty reported set for this
-physical managed-store binding. A copied, moved, added, removed, renamed, or
+clone: its checkout identifier, physical store and Git directory
+([§4.7](#47-local-configuration)). It creates the checkout identifier of an
+older clone that has none. A copied, moved, added, removed, renamed, or
 byte-changed set needs a new grant. The empty set needs no code-execution grant
 but still needs valid local integration identity. `revoke` removes every
 historical grant containing a named hook, or all grants for the store when no
@@ -1368,9 +1491,10 @@ path such as `journal/.engram/hooks/prepare-changeset/10-normalize.py`. For
 compatibility, a direct program filename with no `/` denotes the corresponding
 root hook only.
 
-Trust lives in controller-owned user configuration outside the store and its
-history. Repository-controlled marker bytes alone confer no trust. Moving or
-copying a repository therefore requires an explicit new local binding and
+Trust lives in the `hooks` member of the clone's entry in `trust.json`
+([§4.7](#47-local-configuration)), outside the store and its history.
+Repository-controlled marker bytes alone confer no trust. Moving or copying a
+repository therefore requires an explicit new local binding and
 authorization. An invalid selected hook tree is a repository error and never
 produces a partial result or grant. Interpreter availability is checked only
 when acceptance launches the hook.
@@ -1922,8 +2046,9 @@ requires the complete locally available accepted lineage. The result reports
 the selected `validation_scope`; `current` never implies historical
 conformance.
 
-Protocol v1 emits each required name exactly once; heuristic rows occur only
-for suspected logical paths:
+Protocol v1 emits each required name exactly once; `heuristic.*` rows occur
+only for suspected logical paths, and the two `config.*` rows describe the
+user configuration rather than the store:
 
 | Stable `name` | `class` | Condition |
 |---|---|---|
@@ -1942,6 +2067,8 @@ for suspected logical paths:
 | `cache.exclusion` | `required` | Repository-local exclusion of `.engram/cache/` |
 | `heuristic.duplicate` | `heuristic` | One possible duplicate record |
 | `heuristic.orphan` | `heuristic` | Record without an editorial link from another document, subject to the calendar exceptions below |
+| `config.trust` | `heuristic` | `trust.json` readable, with any stale entries that apply to no clone; `error` when it is malformed and blocks every authorization |
+| `config.migration` | `heuristic` | Leftover rc.13 registries, `*.migrated-rc14` files and the grants the migration dropped |
 
 Each check has `name`, `class`, `status` (`ok`, `warning`, `error`), nullable
 `path`, and nullable unstable `detail`. Required failures return `issues`;
