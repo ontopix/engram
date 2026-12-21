@@ -67,7 +67,7 @@ func WriteHelp(writer io.Writer, model *Model, invocation *Invocation) error {
 			return err
 		}
 	}
-	_, err := fmt.Fprintln(writer, "\nGlobal options:\n  -s, --store PATH       Select a store root\n      --format FORMAT    Set output format: text or json\n      --no-color         Disable ANSI styling\n  -q, --quiet            Suppress ordinary successful text\n  -h, --help             Show help\n  -V, --version          Show CLI version\n\nRun 'engram COMMAND --help' for more information on a command.")
+	_, err := fmt.Fprintln(writer, "\nGlobal options:\n  -s, --store PATH       Select a store root\n      --format FORMAT    Set output format: text or json\n      --no-color         Disable ANSI styling\n  -q, --quiet            Suppress ordinary successful text\n      --debug            Keep temporary files for diagnosis\n      --tmp-dir DIR      Select the temporary root\n  -h, --help             Show help\n  -V, --version          Show CLI version\n\nRun 'engram COMMAND --help' for more information on a command.")
 	return err
 }
 

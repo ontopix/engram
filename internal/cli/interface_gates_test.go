@@ -59,7 +59,7 @@ var protocolCommandGoldens = []commandGolden{
 	{CommandHooksList, []string{"hooks", "list"}, "engram hooks list [--state accepted|working|staged]", []string{"hooks", "list"}, StoreAllowed},
 	{CommandHooksTrust, []string{"hooks", "trust"}, "engram hooks trust [--state accepted|working|staged]", []string{"hooks", "trust"}, StoreAllowed},
 	{CommandHooksRevoke, []string{"hooks", "revoke"}, "engram hooks revoke [HOOK...]", []string{"hooks", "revoke"}, StoreAllowed},
-	{CommandDoctor, []string{"doctor"}, "engram doctor [PATH] [--check-history] [--recover] [--format text|json]\nengram doctor --recover --encrypted [--private-key FILE] [--private-key-password-env NAME|--private-key-password-file FILE] [--no-input]", []string{"doctor", "--check-history"}, StoreConditional},
+	{CommandDoctor, []string{"doctor"}, "engram doctor [PATH] [--check-history] [--recover] [--format text|json]\nengram doctor --recover --encrypted [--private-key FILE] [--private-key-password-env NAME|--private-key-password-file FILE] [--no-input]\nengram doctor --clean-debug", []string{"doctor", "--check-history"}, StoreConditional},
 	{CommandPull, []string{"pull"}, "engram pull [REMOTE [BRANCH]] [--if-stale DURATION] [--encrypted] [--private-key FILE] [--private-key-password-env NAME|--private-key-password-file FILE] [--no-input]\nengram pull --continue\nengram pull --abort", []string{"pull", "--abort"}, StoreAllowed},
 	{CommandPush, []string{"push"}, "engram push [REMOTE [BRANCH]] [--encrypted] [--private-key FILE] [--private-key-password-env NAME|--private-key-password-file FILE] [--no-input]\nengram push --encrypted --new-empty --remote URL --ref REF [--private-key FILE] [--private-key-password-env NAME|--private-key-password-file FILE] [--no-input]", []string{"push"}, StoreAllowed},
 	{CommandSync, []string{"sync"}, "engram sync [REMOTE [BRANCH]] [--max-attempts N] [--keep-replay] [--expect-remote BASE] [--lock-timeout DURATION]\nengram sync [--encrypted] [--drain|--watch DURATION] [--private-key FILE] [--private-key-password-env NAME|--private-key-password-file FILE] [--no-input]", []string{"sync", "origin", "main", "--max-attempts", "2", "--lock-timeout", "5s"}, StoreAllowed},
@@ -188,6 +188,8 @@ const rootHelpGolden = "Usage:\n" +
 	"      --format FORMAT    Set output format: text or json\n" +
 	"      --no-color         Disable ANSI styling\n" +
 	"  -q, --quiet            Suppress ordinary successful text\n" +
+	"      --debug            Keep temporary files for diagnosis\n" +
+	"      --tmp-dir DIR      Select the temporary root\n" +
 	"  -h, --help             Show help\n" +
 	"  -V, --version          Show CLI version\n\n" +
 	"Run 'engram COMMAND --help' for more information on a command.\n"

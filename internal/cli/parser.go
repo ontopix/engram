@@ -24,6 +24,13 @@ type GlobalOptions struct {
 	Quiet        bool
 	Help         bool
 	VersionAlias bool
+	// Debug keeps the operation workspace for diagnosis (--debug or
+	// ENGRAM_DEBUG=1). TmpDir is the explicit temporary root (--tmp-dir or
+	// ENGRAM_TMPDIR); empty selects the platform default. The environment is
+	// applied by App.Run, never by Parse.
+	Debug     bool
+	TmpDir    string
+	TmpDirSet bool
 }
 
 type OptionValues map[string][]string
@@ -227,6 +234,14 @@ func consumeGlobal(invocation *Invocation, seen map[string]bool, option OptionSp
 		invocation.Globals.Help = true
 	case "version":
 		invocation.Globals.VersionAlias = true
+	case "debug":
+		invocation.Globals.Debug = true
+	case "tmp-dir":
+		if strings.TrimSpace(valueText) == "" || strings.HasPrefix(valueText, "-") || strings.ContainsRune(valueText, 0) {
+			return index, usageError("option --tmp-dir requires DIR")
+		}
+		invocation.Globals.TmpDir = valueText
+		invocation.Globals.TmpDirSet = true
 	}
 	if option.TakesValue() {
 		return index + 2, nil
@@ -505,6 +520,10 @@ func validateMessage(message string) *ProtocolError {
 }
 
 func validateDoctor(invocation *Invocation) *ProtocolError {
+	if invocation.Options.Has("clean-debug") && (invocation.Globals.StoreSet || len(invocation.Arguments) != 0 ||
+		invocation.Options.Has("recover") || invocation.Options.Has("check-history")) {
+		return usageError("--clean-debug cannot be combined with PATH, --store, --recover or --check-history")
+	}
 	if invocation.Globals.StoreSet && len(invocation.Arguments) != 0 {
 		return usageError("--store cannot be combined with positional doctor PATH")
 	}

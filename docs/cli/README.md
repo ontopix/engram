@@ -132,6 +132,8 @@ GLOBAL-OPTIONS
       --format FORMAT    text or json; default text
       --no-color         Disable ANSI styling
   -q, --quiet            Suppress ordinary successful human output
+      --debug            Keep the operation's temporary files for diagnosis
+      --tmp-dir DIR      Select the temporary root
   -h, --help             Show help
   -V, --version          Show CLI version
 ```
@@ -189,8 +191,44 @@ or positional-path `doctor`. The `encrypted` group never discovers a store.
 Unless a command says otherwise, command paths are relative to the selected
 store. Logical paths in output are store-root-relative and use `/`. Host paths
 in JSON are absolute and use native platform spelling. The CLI defines no
-`ENGRAM_STORE` environment variable; `ENGRAM_*` names are reserved for the
-preparation-hook protocol.
+`ENGRAM_STORE` environment variable. Apart from `ENGRAM_DEBUG`,
+`ENGRAM_TMPDIR` (below) and `ENGRAM_HTTPS_TOKEN_ENV` (§2.2), `ENGRAM_*`
+names are reserved for the preparation-hook protocol.
+
+A command that needs scratch space creates one operation workspace,
+`<temp root>/engram-<uid>/op-<random>/` (mode `0700`, locked for the life of
+the process), and removes it before exit, also after `SIGINT` or `SIGTERM`.
+The next invocation removes workspaces left by a killed process. Nothing in a
+workspace is needed for recovery.
+
+`--tmp-dir DIR`, or `ENGRAM_TMPDIR=DIR` when the option is absent, selects the
+temporary root, for sandboxes and isolated environments. Without it the root
+is `$TMPDIR` on macOS, and on Linux `$XDG_RUNTIME_DIR` when it exists and has
+room for the workspace budget, otherwise `/var/tmp`. The root is resolved to
+a physical path. The workspace may use 1/16 of the space available on it; a
+root with too little space fails with `capability` naming the stage
+`temporary storage`, and the CLI never switches silently to another root.
+A per-user `engram-<uid>` directory with another owner, other permissions or
+that is a link is refused in favour of a private `engram-<uid>-<random>`.
+
+`--debug`, or `ENGRAM_DEBUG=1`, keeps the evidence of one invocation. At
+exit, successful or not, the workspace is renamed to
+`engram-<uid>/debug-<UTC timestamp>-<random>/`; it holds `trace.log` (stages,
+timings, commands run with their arguments, exit statuses and the final
+error; environment values are redacted) and `staging.txt` (staging siblings
+a failed write left beside its destination, which later sweeps keep). Kept
+files may contain decrypted memory and ciphertext, never the private key,
+password or HTTPS token. The path appears only on standard error, in exactly
+one line:
+
+```text
+engram: debug files kept in <path>; they may contain plaintext memory
+```
+
+JSON results never carry it; with debug on, the envelope gains
+`"debug": true` (§3). `ENGRAM_DEBUG` accepts `1`, `0` or empty; any other
+value is a usage error. Debug directories are never swept: `doctor` reports
+them and `doctor --clean-debug` removes them (§11.1).
 
 Text results go to standard output. Common text errors go to standard error
 and emit no ordinary standard-output result. `--quiet` suppresses ordinary
@@ -339,6 +377,9 @@ Every response has exactly this envelope:
   "error": null
 }
 ```
+
+With `--debug` or `ENGRAM_DEBUG=1`, the envelope has one more member,
+`"debug": true`. It is absent otherwise.
 
 `command` is the canonical dot-separated command name, such as `schema.list`
 or `hooks.trust`. It is `null` only when parsing fails before a command is
@@ -1907,6 +1948,7 @@ shared base before draining the remaining commits.
 
 ```text
 engram doctor [PATH] [--check-history] [--recover] [--format text|json]
+engram doctor --clean-debug
 ```
 
 Without a positional path, ordinary discovery or global `--store` applies.
@@ -1940,6 +1982,7 @@ for suspected logical paths:
 | `presentation.transforms` | `required` | Git config and attributes are byte-transparent |
 | `presentation.roundtrip` | `required` | Host path and file-byte round trip |
 | `cache.exclusion` | `required` | Repository-local exclusion of `.engram/cache/` |
+| `temporary.debug` | `required` | Count and total size of the `debug-*` directories kept by `--debug` (§2); a `warning` while any exist |
 | `heuristic.duplicate` | `heuristic` | One possible duplicate record |
 | `heuristic.orphan` | `heuristic` | Record without an editorial link from another document, subject to the calendar exceptions below |
 
@@ -1963,6 +2006,14 @@ Doctor skips this warning for a valid `YYYY-MM-DD.md` matching the record's
 `period_end` span that exact ISO week or calendar month, inclusive. These
 conventions let a journal use dates for lookup. A date-like filename alone
 does not suppress the warning.
+
+`--clean-debug` removes every `debug-*` directory of the current user below
+the temporary root (`--tmp-dir`, `ENGRAM_TMPDIR`, or every platform default
+root) and the staging siblings their `staging.txt` lists. It discovers no
+store and cannot be combined with `PATH`, `--store`, `--recover` or
+`--check-history`. Its result has the doctor shape with the single check
+`temporary.debug`, whose detail says how many directories were removed.
+`doctor --recover` never reads a `debug-*` directory.
 
 `--recover` is an explicit, bounded local recovery request. It acts only on
 recognized CLI-owned state after proving that no live owner controls it. It
