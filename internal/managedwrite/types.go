@@ -56,6 +56,7 @@ const (
 	FailureGuard       FailureKind = "guard"
 	FailureConcurrency FailureKind = "concurrency"
 	FailureRecovery    FailureKind = "recovery-conflict"
+	FailureConflict    FailureKind = "conflict"
 	FailureIO          FailureKind = "io"
 )
 
@@ -69,6 +70,10 @@ var (
 	ErrRecovery   = errors.New("managed recovery requires explicit resolution")
 	ErrPostCAS    = errors.New("accepted ref moved but reconciliation is incomplete")
 	ErrCASUnknown = errors.New("accepted-ref update outcome is unknown")
+	// ErrTransformUnstaged reports that a candidate transform would rewrite a
+	// path whose working-tree bytes differ from the staged bytes. Nothing is
+	// mutated: neither the staged nor the unstaged edit may be overwritten.
+	ErrTransformUnstaged = errors.New("a path the candidate transform rewrites has unstaged working-tree edits")
 )
 
 // Error is the stable operational failure returned by Commit and Recover.
@@ -129,7 +134,19 @@ type Request struct {
 	Store   string
 	Message string
 	DryRun  bool
+	// Transform, when set, may rewrite existing regular files of the captured
+	// staged candidate before preparation hooks run. It sees only the staged
+	// snapshot. Every rewritten path must be unchanged in the working tree,
+	// or match the rewritten bytes; the rewrite is then accepted into the
+	// index and the worktree like any hook output.
+	Transform CandidateTransform
 }
+
+// CandidateTransform returns replacement bytes for existing regular files of
+// the staged candidate, keyed by logical path. An empty result changes
+// nothing. It must be deterministic in its input and must not read the
+// working tree.
+type CandidateTransform func(ctx context.Context, staged *checker.Snapshot) (map[string][]byte, error)
 
 // ImageRequest is the integration point for workflows such as init and
 // revert that construct a sealed complete candidate without first publishing
@@ -160,6 +177,9 @@ type Result struct {
 	Validation     *checker.Result       `json:"validation"`
 	HookSetSHA256  string                `json:"hook_set_sha256,omitempty"`
 	Diagnostics    []hookexec.Diagnostic `json:"diagnostics,omitempty"`
+	// Transformed lists, sorted, the staged paths a Request.Transform
+	// rewrote, or nil when no transform ran.
+	Transformed []string `json:"transformed,omitempty"`
 }
 
 type RecoveryAction string

@@ -25,6 +25,9 @@ func TestExecutableCompleteHelpSurface(t *testing.T) {
 			arguments := append(append([]string(nil), specification.Path...), "--help", "--no-color")
 			status, stdout, stderr := runExecutable(t, binary, root, arguments...)
 			want := "Usage:\n  " + strings.ReplaceAll(specification.Usage, "\n", "\n  ") + "\n"
+			if specification.Help != "" {
+				want += "\n" + specification.Help + "\n"
+			}
 			if status != 0 || stdout != want || stderr != "" {
 				t.Fatalf("status=%d stdout=%q stderr=%q, want 0, %q, empty", status, stdout, stderr, want)
 			}

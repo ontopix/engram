@@ -84,14 +84,14 @@ func PlanMove(ctx context.Context, root, from, to string, options MoveOptions) (
 	// so that no declaration or support document is added between the scan
 	// and the publication.
 	for _, directory := range p.checked.Tree.Directories {
-		routinesDirectory, captureErr := p.captureRoutineBoundary(directory)
+		routinesDirectory, captureErr := p.regions().captureRoutineBoundary(directory)
 		if captureErr != nil {
 			return nil, MoveResult{}, captureErr
 		}
 		if routinesDirectory == "" {
 			continue
 		}
-		if err := p.captureRoutineTrees(routinesDirectory); err != nil {
+		if err := p.regions().captureRoutineTrees(routinesDirectory); err != nil {
 			return nil, MoveResult{}, err
 		}
 	}

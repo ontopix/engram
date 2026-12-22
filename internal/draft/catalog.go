@@ -8,6 +8,7 @@ import (
 	"path"
 	"sort"
 
+	"github.com/ontopix/engram/internal/checker"
 	"github.com/ontopix/engram/internal/documentprofile"
 	"github.com/ontopix/engram/internal/snapshot"
 )
@@ -16,6 +17,58 @@ type catalogAddition struct {
 	path        string
 	description string
 	pinned      bool
+}
+
+// catalogInputs observes the inputs a generated region is derived from. The
+// working-draft planner records an exact capture of each one so publication
+// can prove they did not change; an in-memory candidate needs no capture.
+type catalogInputs interface {
+	directory(logicalPath string) error
+	file(logicalPath string, expected []byte) error
+	absent(logicalPath string) error
+	kind(logicalPath string, wanted observationKind) error
+}
+
+type plannerInputs struct{ p *planner }
+
+func (i plannerInputs) directory(logicalPath string) error {
+	_, err := i.p.captureDirectory(logicalPath)
+	return err
+}
+
+func (i plannerInputs) file(logicalPath string, expected []byte) error {
+	_, err := i.p.captureFile(logicalPath, expected)
+	return err
+}
+
+func (i plannerInputs) absent(logicalPath string) error {
+	_, err := i.p.captureAbsent(logicalPath)
+	return err
+}
+
+func (i plannerInputs) kind(logicalPath string, wanted observationKind) error {
+	_, err := i.p.captureKind(logicalPath, wanted)
+	return err
+}
+
+// snapshotInputs reads a sealed in-memory snapshot, whose bytes cannot change.
+type snapshotInputs struct{}
+
+func (snapshotInputs) directory(string) error             { return nil }
+func (snapshotInputs) file(string, []byte) error          { return nil }
+func (snapshotInputs) absent(string) error                { return nil }
+func (snapshotInputs) kind(string, observationKind) error { return nil }
+
+// regionGenerator regenerates the generated regions of one checked snapshot.
+// engram fmt and engram commit --fmt share it, so both produce the same bytes.
+type regionGenerator struct {
+	checked   *checker.Snapshot
+	operation string
+	inputs    catalogInputs
+}
+
+func (p *planner) regions() regionGenerator {
+	return regionGenerator{checked: p.checked, operation: p.plan.operation, inputs: plannerInputs{p: p}}
 }
 
 // planCatalog regenerates one existing, structurally valid catalog region.
@@ -28,31 +81,35 @@ func (p *planner) planCatalog(directory string, addition *catalogAddition) (logi
 // planCatalogMutation regenerates a catalog against one prospective direct
 // record removal and/or addition. The empty removal means no removal.
 func (p *planner) planCatalogMutation(directory, removal string, addition *catalogAddition) (logicalPath string, updated []byte, changed bool, err error) {
+	return p.regions().catalog(directory, removal, addition)
+}
+
+func (g regionGenerator) catalog(directory, removal string, addition *catalogAddition) (logicalPath string, updated []byte, changed bool, err error) {
 	logicalPath = joinLogical(directory, "README.md")
-	file, exists := p.checked.Tree.Files[logicalPath]
+	file, exists := g.checked.Tree.Files[logicalPath]
 	if !exists || file.Role != snapshot.RoleMap {
-		return logicalPath, nil, false, typed(ErrorRepository, p.plan.operation, logicalPath, errors.New("content directory has no regular README.md"))
+		return logicalPath, nil, false, typed(ErrorRepository, g.operation, logicalPath, errors.New("content directory has no regular README.md"))
 	}
-	directoryMap := p.checked.Maps[logicalPath]
+	directoryMap := g.checked.Maps[logicalPath]
 	if directoryMap == nil {
-		return logicalPath, nil, false, typed(ErrorRepository, p.plan.operation, logicalPath, errors.New("README frontmatter is unavailable"))
+		return logicalPath, nil, false, typed(ErrorRepository, g.operation, logicalPath, errors.New("README frontmatter is unavailable"))
 	}
 	mode := documentprofile.CatalogMode(directoryMap.Catalog)
 	if !documentprofile.ValidCatalogMode(mode) {
-		return logicalPath, nil, false, typed(ErrorRepository, p.plan.operation, logicalPath, errors.New("README catalog mode is invalid"))
+		return logicalPath, nil, false, typed(ErrorRepository, g.operation, logicalPath, errors.New("README catalog mode is invalid"))
 	}
 	document, parseErr := documentprofile.Parse(file.Data)
 	if parseErr != nil {
-		return logicalPath, nil, false, typed(ErrorRepository, p.plan.operation, logicalPath, parseErr)
+		return logicalPath, nil, false, typed(ErrorRepository, g.operation, logicalPath, parseErr)
 	}
 	detection := documentprofile.DetectCatalog(document.BodyBytes())
 	if !detection.ValidForMode(mode) {
-		return logicalPath, nil, false, typed(ErrorConflict, p.plan.operation, logicalPath, documentprofile.ErrCatalogMarkerShape)
+		return logicalPath, nil, false, typed(ErrorConflict, g.operation, logicalPath, documentprofile.ErrCatalogMarkerShape)
 	}
-	if _, captureErr := p.captureDirectory(directory); captureErr != nil {
+	if captureErr := g.inputs.directory(directory); captureErr != nil {
 		return logicalPath, nil, false, captureErr
 	}
-	if _, captureErr := p.captureFile(logicalPath, file.Data); captureErr != nil {
+	if captureErr := g.inputs.file(logicalPath, file.Data); captureErr != nil {
 		return logicalPath, nil, false, captureErr
 	}
 	if mode == documentprofile.CatalogNone {
@@ -60,17 +117,17 @@ func (p *planner) planCatalogMutation(directory, removal string, addition *catal
 	}
 
 	directories := make([]documentprofile.CatalogDirectory, 0)
-	for _, child := range p.checked.Tree.Directories {
+	for _, child := range g.checked.Tree.Directories {
 		if child == directory || parentLogical(child) != directory {
 			continue
 		}
 		childMapPath := joinLogical(child, "README.md")
-		childFile, exists := p.checked.Tree.Files[childMapPath]
-		childMap := p.checked.Maps[childMapPath]
+		childFile, exists := g.checked.Tree.Files[childMapPath]
+		childMap := g.checked.Maps[childMapPath]
 		if !exists || childFile.Role != snapshot.RoleMap || childMap == nil || childMap.Description == nil {
-			return logicalPath, nil, false, typed(ErrorRepository, p.plan.operation, childMapPath, errors.New("child directory description is unavailable"))
+			return logicalPath, nil, false, typed(ErrorRepository, g.operation, childMapPath, errors.New("child directory description is unavailable"))
 		}
-		if _, captureErr := p.captureFile(childMapPath, childFile.Data); captureErr != nil {
+		if captureErr := g.inputs.file(childMapPath, childFile.Data); captureErr != nil {
 			return logicalPath, nil, false, captureErr
 		}
 		directories = append(directories, documentprofile.CatalogDirectory{
@@ -80,16 +137,16 @@ func (p *planner) planCatalogMutation(directory, removal string, addition *catal
 
 	records := make([]documentprofile.CatalogRecord, 0)
 	if mode == documentprofile.CatalogAll {
-		for _, recordPath := range treeFilePaths(p.checked.Tree, snapshot.RoleRecord, directory) {
+		for _, recordPath := range treeFilePaths(g.checked.Tree, snapshot.RoleRecord, directory) {
 			if recordPath == removal {
 				continue
 			}
-			childFile := p.checked.Tree.Files[recordPath]
-			record := p.checked.Records[recordPath]
+			childFile := g.checked.Tree.Files[recordPath]
+			record := g.checked.Records[recordPath]
 			if record == nil || record.Description == nil || !record.PinnedValid {
-				return logicalPath, nil, false, typed(ErrorRepository, p.plan.operation, recordPath, errors.New("record catalog metadata is unavailable"))
+				return logicalPath, nil, false, typed(ErrorRepository, g.operation, recordPath, errors.New("record catalog metadata is unavailable"))
 			}
-			if _, captureErr := p.captureFile(recordPath, childFile.Data); captureErr != nil {
+			if captureErr := g.inputs.file(recordPath, childFile.Data); captureErr != nil {
 				return logicalPath, nil, false, captureErr
 			}
 			records = append(records, documentprofile.CatalogRecord{
@@ -104,11 +161,11 @@ func (p *planner) planCatalogMutation(directory, removal string, addition *catal
 	}
 	generated, generateErr := documentprofile.GenerateCatalog(mode, directories, records)
 	if generateErr != nil {
-		return logicalPath, nil, false, typed(ErrorRepository, p.plan.operation, logicalPath, generateErr)
+		return logicalPath, nil, false, typed(ErrorRepository, g.operation, logicalPath, generateErr)
 	}
 	body, bodyChanged, replaceErr := documentprofile.ReplaceCatalog(document.BodyBytes(), generated)
 	if replaceErr != nil {
-		return logicalPath, nil, false, typed(ErrorConflict, p.plan.operation, logicalPath, replaceErr)
+		return logicalPath, nil, false, typed(ErrorConflict, g.operation, logicalPath, replaceErr)
 	}
 	if !bodyChanged {
 		return logicalPath, append([]byte(nil), file.Data...), false, nil
@@ -126,17 +183,21 @@ func (p *planner) planCatalogMutation(directory, removal string, addition *catal
 // a conflict that names what the author must add or remove. data is the
 // README image to edit, which may already carry a regenerated catalog.
 func (p *planner) planRoutineListing(directory, logicalPath string, data []byte) (updated []byte, changed bool, err error) {
-	routinesDirectory, captureErr := p.captureRoutineBoundary(directory)
+	return p.regions().routineListing(directory, logicalPath, data)
+}
+
+func (g regionGenerator) routineListing(directory, logicalPath string, data []byte) (updated []byte, changed bool, err error) {
+	routinesDirectory, captureErr := g.captureRoutineBoundary(directory)
 	if captureErr != nil {
 		return nil, false, captureErr
 	}
 	entries := make([]documentprofile.RoutineListingEntry, 0)
-	for _, routine := range p.checked.Routines {
+	for _, routine := range g.checked.Routines {
 		if routine.Scope != directory {
 			continue
 		}
 		if routine.Undetermined {
-			return nil, false, typed(ErrorRepository, p.plan.operation, routine.Declaration, errors.New("routine declaration is unavailable"))
+			return nil, false, typed(ErrorRepository, g.operation, routine.Declaration, errors.New("routine declaration is unavailable"))
 		}
 		if routine.Listable {
 			entries = append(entries, documentprofile.RoutineListingEntry{
@@ -145,35 +206,35 @@ func (p *planner) planRoutineListing(directory, logicalPath string, data []byte)
 		}
 	}
 	if routinesDirectory != "" {
-		if err := p.captureRoutineTrees(routinesDirectory); err != nil {
+		if err := g.captureRoutineTrees(routinesDirectory); err != nil {
 			return nil, false, err
 		}
 	}
 
 	document, parseErr := documentprofile.Parse(data)
 	if parseErr != nil {
-		return nil, false, typed(ErrorRepository, p.plan.operation, logicalPath, parseErr)
+		return nil, false, typed(ErrorRepository, g.operation, logicalPath, parseErr)
 	}
 	detection := documentprofile.DetectRoutineListing(document.BodyBytes())
 	const markers = "`" + documentprofile.RoutinesOpenMarker + "` and `" + documentprofile.RoutinesCloseMarker + "`"
 	if len(entries) == 0 {
 		if detection.HasMarkers() {
-			return nil, false, typed(ErrorConflict, p.plan.operation, logicalPath,
+			return nil, false, typed(ErrorConflict, g.operation, logicalPath,
 				fmt.Errorf("%w: the directory declares no listable routine, remove the %s lines and every line between them", documentprofile.ErrRoutinesMarkerShape, markers))
 		}
 		return append([]byte(nil), data...), false, nil
 	}
 	if _, ok := detection.Region(); !ok {
-		return nil, false, typed(ErrorConflict, p.plan.operation, logicalPath,
+		return nil, false, typed(ErrorConflict, g.operation, logicalPath,
 			fmt.Errorf("%w: the directory declares routines, add one %s line pair, in that order", documentprofile.ErrRoutinesMarkerShape, markers))
 	}
 	generated, generateErr := documentprofile.GenerateRoutineListing(entries)
 	if generateErr != nil {
-		return nil, false, typed(ErrorRepository, p.plan.operation, logicalPath, generateErr)
+		return nil, false, typed(ErrorRepository, g.operation, logicalPath, generateErr)
 	}
 	body, bodyChanged, replaceErr := documentprofile.ReplaceRoutineListing(document.BodyBytes(), generated)
 	if replaceErr != nil {
-		return nil, false, typed(ErrorConflict, p.plan.operation, logicalPath, replaceErr)
+		return nil, false, typed(ErrorConflict, g.operation, logicalPath, replaceErr)
 	}
 	if !bodyChanged {
 		return append([]byte(nil), data...), false, nil
@@ -187,30 +248,27 @@ func (p *planner) planRoutineListing(directory, logicalPath string, data []byte)
 // captureRoutineBoundary captures the boundary sequence that decides whether
 // one content directory declares routines. It returns the routines directory
 // when that directory is a real one, and "" otherwise.
-func (p *planner) captureRoutineBoundary(directory string) (string, error) {
+func (g regionGenerator) captureRoutineBoundary(directory string) (string, error) {
 	config := joinLogical(directory, ".engram")
-	configKind, configExists := p.checked.Tree.Boundaries[config]
+	configKind, configExists := g.checked.Tree.Boundaries[config]
 	if !configExists {
-		_, err := p.captureAbsent(config)
-		return "", err
+		return "", g.inputs.absent(config)
 	}
-	if _, err := p.captureKind(config, snapshotKind(configKind)); err != nil {
+	if err := g.inputs.kind(config, snapshotKind(configKind)); err != nil {
 		return "", err
 	}
 	if configKind != snapshot.KindDirectory {
 		return "", nil
 	}
 	routinesDirectory := joinLogical(config, "routines")
-	routinesKind, routinesExists := p.checked.Tree.Boundaries[routinesDirectory]
+	routinesKind, routinesExists := g.checked.Tree.Boundaries[routinesDirectory]
 	if !routinesExists {
-		_, err := p.captureAbsent(routinesDirectory)
-		return "", err
+		return "", g.inputs.absent(routinesDirectory)
 	}
 	if routinesKind != snapshot.KindDirectory {
-		_, err := p.captureKind(routinesDirectory, snapshotKind(routinesKind))
-		return "", err
+		return "", g.inputs.kind(routinesDirectory, snapshotKind(routinesKind))
 	}
-	if _, err := p.captureDirectory(routinesDirectory); err != nil {
+	if err := g.inputs.directory(routinesDirectory); err != nil {
 		return "", err
 	}
 	return routinesDirectory, nil
@@ -219,18 +277,18 @@ func (p *planner) captureRoutineBoundary(directory string) (string, error) {
 // captureRoutineTrees captures every directory entry set and every routine
 // Markdown file of the routines declared in one routines directory: the
 // complete input of their layout, their declarations, and their links.
-func (p *planner) captureRoutineTrees(routinesDirectory string) error {
-	for _, routine := range p.checked.Tree.Routines {
+func (g regionGenerator) captureRoutineTrees(routinesDirectory string) error {
+	for _, routine := range g.checked.Tree.Routines {
 		if parentLogical(routine.Path) != routinesDirectory {
 			continue
 		}
 		for _, directory := range routine.Directories {
-			if _, err := p.captureDirectory(directory); err != nil {
+			if err := g.inputs.directory(directory); err != nil {
 				return err
 			}
 			for _, role := range []snapshot.FileRole{snapshot.RoleRoutine, snapshot.RoleRoutineMarkdown} {
-				for _, name := range treeFilePaths(p.checked.Tree, role, directory) {
-					if _, err := p.captureFile(name, p.checked.Tree.Files[name].Data); err != nil {
+				for _, name := range treeFilePaths(g.checked.Tree, role, directory) {
+					if err := g.inputs.file(name, g.checked.Tree.Files[name].Data); err != nil {
 						return err
 					}
 				}
@@ -238,6 +296,51 @@ func (p *planner) captureRoutineTrees(routinesDirectory string) error {
 		}
 	}
 	return nil
+}
+
+// FormatSnapshot regenerates the catalog and routine listing regions of every
+// README of one checked in-memory snapshot, with the generator engram fmt
+// uses. It reads nothing but the snapshot, so a staged candidate never sees
+// working-tree bytes. It returns the updated README images and their sorted
+// paths. A README whose regions cannot be regenerated (missing or malformed
+// markers, unavailable child metadata) is left unchanged so validation reports
+// the underlying findings; cancellation is still returned.
+func FormatSnapshot(ctx context.Context, checked *checker.Snapshot) (map[string][]byte, []string, error) {
+	const operation = "fmt"
+	if checked == nil || checked.Tree == nil {
+		return nil, nil, typed(ErrorInternal, operation, ".", errors.New("snapshot is unavailable"))
+	}
+	generator := regionGenerator{checked: checked, operation: operation, inputs: snapshotInputs{}}
+	updated := make(map[string][]byte)
+	readmes, _ := selectReadmes(checked.Tree.Directories, nil)
+	for _, readme := range readmes {
+		if err := cancelled(ctx, operation); err != nil {
+			return nil, nil, err
+		}
+		directory := parentLogical(readme)
+		logicalPath, content, changed, err := generator.catalog(directory, "", nil)
+		if err == nil {
+			var listingChanged bool
+			content, listingChanged, err = generator.routineListing(directory, logicalPath, content)
+			changed = changed || listingChanged
+		}
+		if err != nil {
+			switch KindOf(err) {
+			case ErrorRepository, ErrorConflict:
+				continue
+			}
+			return nil, nil, err
+		}
+		if changed && !bytes.Equal(content, checked.Tree.Files[logicalPath].Data) {
+			updated[logicalPath] = content
+		}
+	}
+	paths := make([]string, 0, len(updated))
+	for name := range updated {
+		paths = append(paths, name)
+	}
+	sort.Slice(paths, func(i, j int) bool { return bytes.Compare([]byte(paths[i]), []byte(paths[j])) < 0 })
+	return updated, paths, nil
 }
 
 // PlanFmt computes exact generated-region edits, the catalog and the routine

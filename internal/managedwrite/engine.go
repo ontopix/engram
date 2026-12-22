@@ -23,7 +23,7 @@ import (
 
 // Commit accepts the complete eligible live index.
 func (e *Engine) Commit(ctx context.Context, request Request) (*Result, error) {
-	return e.commit(ctx, commitInput{store: request.Store, message: request.Message, dryRun: request.DryRun})
+	return e.commit(ctx, commitInput{store: request.Store, message: request.Message, dryRun: request.DryRun, transform: request.Transform})
 }
 
 // CommitImage accepts a caller-supplied sealed logical candidate while using
@@ -49,6 +49,7 @@ type commitInput struct {
 	requireClean bool
 	requireBase  bool
 	expectedBase *string
+	transform    CandidateTransform
 }
 
 func (e *Engine) commit(ctx context.Context, input commitInput) (result *Result, resultErr error) {
@@ -201,6 +202,37 @@ func (e *Engine) commit(ctx context.Context, input commitInput) (result *Result,
 		capturedIndexCleanup = cleanup
 		initial = &managedread.SnapshotView{Snapshot: sealed, Modes: modes}
 	}
+	var transformed []string
+	if input.transform != nil && input.candidate == nil {
+		transformed = []string{}
+		replacements, err := input.transform(ctx, initial.Snapshot)
+		if err != nil {
+			return nil, classify(PhasePrepared, err)
+		}
+		if len(replacements) != 0 {
+			image, paths, err := transformImage(initial, replacements)
+			if err != nil {
+				return nil, err
+			}
+			if err := requireTransformClean(observation.repository.Root, initial, replacements, paths); err != nil {
+				return nil, err
+			}
+			sealed, modes, cleanup, err := sealImage(image, initial.Modes, observation.repository.Root, e.TempRoot)
+			if err != nil {
+				return nil, classify(PhaseCaptured, err)
+			}
+			previous := capturedIndexCleanup
+			capturedIndexCleanup = func() error {
+				err := cleanup()
+				if previous != nil {
+					err = errors.Join(err, previous())
+				}
+				return err
+			}
+			initial = &managedread.SnapshotView{Snapshot: sealed, Modes: modes}
+			transformed = paths
+		}
+	}
 
 	baseImage := make(treeimage.Image)
 	if base.Snapshot != nil {
@@ -226,6 +258,7 @@ func (e *Engine) commit(ctx context.Context, input commitInput) (result *Result,
 		return &Result{
 			DryRun: input.dryRun, Created: false, Ref: observation.repository.HeadRef,
 			Base: oidPointer(observation.repository.Head), Changes: []changeset.Change{},
+			Transformed: transformed,
 		}, nil
 	}
 
@@ -246,7 +279,9 @@ func (e *Engine) commit(ctx context.Context, input commitInput) (result *Result,
 		InitialModes: initial.Modes, Initialization: initialization,
 	})
 	if err != nil {
-		return resultFromHook(observation, input.dryRun, initialization, err), classifyHook(PhasePrepared, err)
+		failed := resultFromHook(observation, input.dryRun, initialization, err)
+		failed.Transformed = transformed
+		return failed, classifyHook(PhasePrepared, err)
 	}
 	if err := e.checkpoint(PhasePrepared); err != nil {
 		return resultFromPrepared(observation, input.dryRun, initialization, prepared), typed(FailureIO, PhasePrepared, err)
@@ -266,6 +301,7 @@ func (e *Engine) commit(ctx context.Context, input commitInput) (result *Result,
 		proof.cleanBase = baseImage
 	}
 	prospective := resultFromPrepared(observation, input.dryRun, initialization, prepared)
+	prospective.Transformed = transformed
 	if input.dryRun {
 		if err := verifyFinalInputs(ctx, git, observation, proof); err != nil {
 			return prospective, classify(PhaseFinalRecheck, err)
@@ -519,6 +555,62 @@ func sealCandidate(candidate *checker.Snapshot, modes map[string]gitraw.TreeMode
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	return sealImage(image, modes, worktree, tempRoot)
+}
+
+// transformImage applies replacement bytes to existing regular files of the
+// staged image. A transform can neither add, remove nor retype a path.
+func transformImage(staged *managedread.SnapshotView, replacements map[string][]byte) (treeimage.Image, []string, error) {
+	image, err := treeimage.FromSnapshot(staged.Snapshot.Tree, staged.Modes)
+	if err != nil {
+		return nil, nil, classify(PhasePrepared, err)
+	}
+	paths := make([]string, 0, len(replacements))
+	for name, data := range replacements {
+		entry, exists := image[name]
+		if !exists || entry.Kind != treeimage.Regular {
+			return nil, nil, typedPaths(FailureUsage, PhasePrepared, []string{name}, fmt.Errorf("%w: candidate transform may only rewrite an existing staged regular file", ErrUsage))
+		}
+		if bytes.Equal(entry.Data, data) {
+			continue
+		}
+		entry.Data = append([]byte(nil), data...)
+		image[name] = entry
+		paths = append(paths, name)
+	}
+	slices.Sort(paths)
+	return image, paths, nil
+}
+
+// requireTransformClean refuses a rewrite of a path whose working-tree file
+// holds unstaged edits, before any lock-protected mutation. A worktree file
+// that already equals the rewritten bytes is accepted.
+func requireTransformClean(worktree string, staged *managedread.SnapshotView, replacements map[string][]byte, paths []string) error {
+	root, err := os.OpenRoot(worktree)
+	if err != nil {
+		return classify(PhasePrepared, err)
+	}
+	defer root.Close()
+	conflicts := make([]string, 0)
+	for _, name := range paths {
+		current, err := observePathRoot(root, name)
+		if err != nil {
+			return classify(PhasePrepared, err)
+		}
+		file := staged.Snapshot.Tree.Files[name]
+		if current != nil && current.Kind == string(treeimage.Regular) &&
+			(bytes.Equal(current.Data, file.Data) || bytes.Equal(current.Data, replacements[name])) {
+			continue
+		}
+		conflicts = append(conflicts, name)
+	}
+	if len(conflicts) != 0 {
+		return typedPaths(FailureConflict, PhasePrepared, conflicts, ErrTransformUnstaged)
+	}
+	return nil
+}
+
+func sealImage(image treeimage.Image, modes map[string]gitraw.TreeMode, worktree, tempRoot string) (*checker.Snapshot, map[string]gitraw.TreeMode, func() error, error) {
 	parent, err := privateTempDir(tempRoot, worktree, "engram-managed-overlay-")
 	if err != nil {
 		return nil, nil, nil, err

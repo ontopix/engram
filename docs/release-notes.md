@@ -1,3 +1,31 @@
+# engram 1.0.0-rc.15 experimental release notes
+
+## Commit with formatting
+
+rc.15 adds one opt-in flag and changes nothing else. `engram commit --fmt`
+regenerates the catalog and routines regions of the maps the staged changeset
+affects, with the same generator as `engram fmt`, and accepts them in the same
+commit:
+
+```sh
+# topics/my-note.md written or its description edited directly
+engram add topics/my-note.md
+engram commit --fmt -m "Add my-note"
+```
+
+- Only staged bytes count. An untracked sibling record or an unstaged
+  description edit is not listed.
+- If a map it would rewrite has unstaged edits, the commit fails with
+  `conflict`, names the map and changes nothing. Stage or discard the edit and
+  retry.
+- `engram commit --dry-run --fmt` shows which maps would be regenerated
+  (`fmt.paths`) and validates the result without writing.
+- Without `--fmt`, `commit` is unchanged: a stale catalog is still `E405`.
+
+See [`commit`](cli/README.md#71-commit) for the full contract.
+
+The rc.14 notes follow, for operators upgrading from rc.13.
+
 # engram 1.0.0-rc.14 experimental release notes
 
 ## Private key files and one command set

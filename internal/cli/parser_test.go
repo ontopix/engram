@@ -44,6 +44,8 @@ func TestParseCompleteCommandSurface(t *testing.T) {
 		{"schema copy", []string{"schema", "copy", "person@v1", "--to", "topics", "--dry-run"}, CommandSchemaCopy},
 		{"commit", []string{"commit", "-m", "Update memory", "--dry-run"}, CommandCommit},
 		{"commit dry-run", []string{"commit", "--dry-run"}, CommandCommit},
+		{"commit fmt", []string{"commit", "-m", "Update memory", "--fmt", "--no-sync"}, CommandCommit},
+		{"commit fmt dry-run", []string{"commit", "--dry-run", "--fmt"}, CommandCommit},
 		{"revert", []string{"revert", "HEAD", "-m", "Undo"}, CommandRevert},
 		{"hooks list", []string{"hooks", "list", "--state", "working"}, CommandHooksList},
 		{"hooks staged", []string{"hooks", "list", "--state", "staged"}, CommandHooksList},
