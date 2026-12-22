@@ -24,9 +24,9 @@ func TestCanonicalSkillsOnlyBundleIsCompleteAndRuntimeNeutral(t *testing.T) {
 		if !bytes.HasPrefix(data, []byte("---\nname: "+entry.Name+"\ndescription: ")) || !bytes.Contains(data, []byte("core specification as the sole authority")) {
 			t.Fatalf("skill %s lacks canonical frontmatter or authority boundary", entry.Name)
 		}
-		for _, forbidden := range []string{".claude/", ".agents/", ".codex/", "mcp__", "engram commit", "engram pull", "engram push"} {
+		for _, forbidden := range []string{".claude/", ".agents/", ".codex/", "mcp__"} {
 			if strings.Contains(string(data), forbidden) {
-				t.Errorf("skill %s contains runtime/CLI-specific binding %q", entry.Name, forbidden)
+				t.Errorf("skill %s contains runtime-specific binding %q", entry.Name, forbidden)
 			}
 		}
 	}

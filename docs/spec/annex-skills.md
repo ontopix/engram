@@ -2,7 +2,7 @@
 
 **Version:** v1
 **Status:** Draft
-**Revision:** 2026-12-09
+**Revision:** 2026-12-22
 **Normative status:** Non-normative
 
 The core specification is the sole authority for engram vocabulary,
@@ -20,6 +20,8 @@ guides one run of it. For those two, the normative
 [routine declarations annex](annex-routines.md) defines routines and
 prevails as the core does. Runtime adapters may vendor or package them,
 but each remains plain markdown usable with filesystem tools alone.
+A skill may name a reference CLI command where it binds a step, such as
+`engram commit --fmt`; it never names a runtime-specific path or tool.
 
 ## Common write boundary
 
@@ -38,6 +40,10 @@ restating it.
    new directory's README or a moved record's inbound-link rewrites, and
    declare only that complete authorized operation as the initial
    candidate.
+   With the reference CLI, `engram commit --fmt` regenerates the catalogs
+   and routine listings of the staged candidate as part of acceptance,
+   from staged bytes only, and refuses a map with unstaged edits; without
+   it a stale catalog is rejected with `E405`.
 5. Let the managed transaction prepare and completely validate the final
    candidate. Accept it as one local commit only on a `complete` result
    with no `E` finding.

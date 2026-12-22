@@ -13,6 +13,10 @@
   on encrypted clones; the result adds `fmt.paths`. Without `--fmt`, commit is
   unchanged and a stale catalog is still rejected with `E405`.
 - `engram commit --help` describes its options.
+- The canonical skills (`engram-write`, `engram-maintain`, `engram-evolve`,
+  `engram-design`, `engram-routine`) now recommend `engram commit --fmt` for
+  regenerating catalogs at acceptance. Skills may name reference CLI commands;
+  they still never name runtime-specific paths or tools.
 
 ## 1.0.0-rc.14 — 2026-12-21
 
