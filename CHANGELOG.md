@@ -17,6 +17,10 @@
   `engram-design`, `engram-routine`) now recommend `engram commit --fmt` for
   regenerating catalogs at acceptance. Skills may name reference CLI commands;
   they still never name runtime-specific paths or tools.
+- The root README written by `engram init` and the example routines
+  (`journal-cycle`, `daily-journal`, `weekly-review`, `monthly-review`) and
+  project package guidance accept through `engram commit --fmt`; the journal
+  package routines preview with `engram commit --dry-run --fmt`.
 
 ## 1.0.0-rc.14 — 2026-12-21
 

@@ -69,8 +69,9 @@ or launching an extra daily capture. The 15-minute schedule gap is not a depende
 
 ## Accept and report
 
-Regenerate affected catalogs and commit through the managed writer after
-`engram check`. Reuse the existing period's path on retry and leave it unchanged
+Stage the review and commit it with `engram commit --fmt`, which regenerates
+the affected catalogs from the staged changes, after previewing
+it with `engram commit --dry-run --fmt`. Reuse the existing period's path on retry and leave it unchanged
 when the assessment has not materially changed. Report its path and a four-to-six
 line summary through the host's configured delivery channel and language, including
 material coverage limits. Record the outcome in the host's run record.

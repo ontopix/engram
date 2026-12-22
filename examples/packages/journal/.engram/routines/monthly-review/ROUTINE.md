@@ -71,8 +71,9 @@ dependency; weekly reviews do not have to finish before the monthly review.
 
 ## Accept and report
 
-Regenerate affected catalogs and commit through the managed writer after
-`engram check`. Reuse the existing month's path on retry; skip writes without a
+Stage the review and commit it with `engram commit --fmt`, which regenerates
+the affected catalogs from the staged changes, after previewing
+it with `engram commit --dry-run --fmt`. Reuse the existing month's path on retry; skip writes without a
 material assessment change. Report the review's path and a brief summary through
 the host's configured delivery channel and language, including material coverage
 limits. Record the outcome in the host's run record.

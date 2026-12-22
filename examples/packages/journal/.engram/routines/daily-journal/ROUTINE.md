@@ -78,8 +78,9 @@ host's assignment names this exact routine; it grants no additional authority.
 
 ## Accept and report
 
-Regenerate affected catalogs, stage only this operation and commit through the
-managed writer after `engram check`. Explain material corrections and their sources
+Stage only this operation and commit it with `engram commit --fmt`, which
+regenerates the affected catalogs from the staged changes, after previewing
+it with `engram commit --dry-run --fmt`. Explain material corrections and their sources
 in the commit message; accepted history retains the earlier versions. Advance collection cursors only after the
 corresponding writes have been accepted, or a retry verifies those same windows
 were already accepted; preserve unreviewed windows. Record the accepted commit,

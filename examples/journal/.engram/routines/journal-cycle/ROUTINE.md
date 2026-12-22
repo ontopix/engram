@@ -62,9 +62,9 @@ operation. Preserve unrelated edits; stop if they cannot be separated safely.
 
 ## Accept and report
 
-Regenerate affected catalogs, inspect the complete authorized change set, and
-stage only that operation. Delegate preparation, complete final-candidate
-validation, and acceptance to the managed writer. Report accepted changes and
+Inspect the complete authorized change set and stage only that operation.
+Delegate catalog regeneration, preparation, complete final-candidate
+validation, and acceptance to the managed writer (`engram commit --fmt`). Report accepted changes and
 coverage gaps to the host. If nothing material changed, leave the store alone.
 
 If acceptance or checkout completion fails, inspect the writer's evidence. A
