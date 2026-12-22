@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.0.0-rc.15 — 2026-12-22
+
+- `engram commit --fmt` (opt-in) regenerates the catalog and routines regions
+  of the staged candidate with the `engram fmt` generator and accepts them in
+  the same commit, so agents and wrappers no longer need a separate `fmt` and
+  `add` round trip. Formatting reads only the staged candidate: unstaged edits
+  and untracked files never reach a regenerated listing. A map it would
+  rewrite that has unstaged edits fails with `conflict` before any mutation.
+  The regenerated maps are staged and written to the worktree, then hooks and
+  validation run as usual. Works with `--dry-run`, `--sync`, `--no-sync` and
+  on encrypted clones; the result adds `fmt.paths`. Without `--fmt`, commit is
+  unchanged and a stale catalog is still rejected with `E405`.
+- `engram commit --help` describes its options.
+- The canonical skills (`engram-write`, `engram-maintain`, `engram-evolve`,
+  `engram-design`, `engram-routine`) now recommend `engram commit --fmt` for
+  regenerating catalogs at acceptance. Skills may name reference CLI commands;
+  they still never name runtime-specific paths or tools.
+- The root README written by `engram init` and the example routines
+  (`journal-cycle`, `daily-journal`, `weekly-review`, `monthly-review`) and
+  project package guidance accept through `engram commit --fmt`; the journal
+  package routines preview with `engram commit --dry-run --fmt`.
+
 ## 1.0.0-rc.14 — 2026-12-21
 
 - **Breaking (experimental encrypted CLI):** the `engram encrypted …` group

@@ -199,7 +199,7 @@ func writeParseFailure(stdout, stderr io.Writer, model *Model, failed *ParseFail
 		if wroteSection {
 			fmt.Fprintln(stderr)
 		}
-		_ = WriteHelp(stderr, model, failed.Help)
+		_ = writeHelp(stderr, model, failed.Help, false)
 	}
 	return OutcomeError.ExitStatus()
 }

@@ -60,7 +60,7 @@ var protocolCommandGoldens = []commandGolden{
 	{CommandSchemaList, []string{"schema", "list"}, "engram schema list [--at PATH]", []string{"schema", "list"}, StoreAllowed},
 	{CommandSchemaShow, []string{"schema", "show"}, "engram schema show TYPE_REF [--at PATH]", []string{"schema", "show", "note@v1"}, StoreAllowed},
 	{CommandSchemaCopy, []string{"schema", "copy"}, "engram schema copy TYPE_REF [--to SCOPE] [--dry-run]", []string{"schema", "copy", "note@v1", "--dry-run"}, StoreAllowed},
-	{CommandCommit, []string{"commit"}, "engram commit -m MESSAGE [--sync|--no-sync] [--private-key FILE] [--private-key-password-env NAME|--private-key-password-file FILE] [--no-input]\nengram commit --dry-run [-m MESSAGE]", []string{"commit", "--dry-run"}, StoreAllowed},
+	{CommandCommit, []string{"commit"}, "engram commit -m MESSAGE [--fmt] [--sync|--no-sync] [--private-key FILE] [--private-key-password-env NAME|--private-key-password-file FILE] [--no-input]\nengram commit --dry-run [--fmt] [-m MESSAGE]", []string{"commit", "--dry-run"}, StoreAllowed},
 	{CommandRevert, []string{"revert"}, "engram revert COMMIT [-m MESSAGE] [--dry-run]", []string{"revert", "HEAD", "--dry-run"}, StoreAllowed},
 	{CommandHooksList, []string{"hooks", "list"}, "engram hooks list [--state accepted|working|staged]", []string{"hooks", "list"}, StoreAllowed},
 	{CommandHooksTrust, []string{"hooks", "trust"}, "engram hooks trust [--state accepted|working|staged]", []string{"hooks", "trust"}, StoreAllowed},
@@ -109,6 +109,9 @@ func TestInterfaceGateCommandHelpExactBeforeAndAfter(t *testing.T) {
 	for _, golden := range protocolCommandGoldens {
 		golden := golden
 		want := "Usage:\n  " + strings.ReplaceAll(golden.usage, "\n", "\n  ") + "\n"
+		if golden.name == CommandCommit {
+			want += "\n" + commitHelp + "\n"
+		}
 		for _, test := range []struct {
 			name string
 			args []string

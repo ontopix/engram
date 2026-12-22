@@ -11,7 +11,9 @@ reference implementation. Never add references to a specific CLI
 command or implementation to normative `docs/spec/` sections. The
 normative Git annex defines managed-store semantics without prescribing
 CLI commands. The core Agent Protocol is the sole source of agent
-obligations; canonical skills only teach that protocol. Filesystem
+obligations; canonical skills only teach that protocol. Skills may name
+reference CLI commands where they bind a step (for example
+`engram commit --fmt`) but never runtime-specific paths or tools. Filesystem
 runtime bindings and plugin guidance live in
 `docs/spec/annex-adapters.md`, which is explicitly non-normative; the
 reference command surface lives in `docs/cli/README.md`.

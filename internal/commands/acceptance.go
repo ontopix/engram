@@ -8,10 +8,13 @@ import (
 	"os"
 	"path"
 	"sort"
+	"strconv"
+	"strings"
 
 	"github.com/ontopix/engram/internal/changeset"
 	"github.com/ontopix/engram/internal/checker"
 	"github.com/ontopix/engram/internal/cli"
+	"github.com/ontopix/engram/internal/draft"
 	"github.com/ontopix/engram/internal/gitraw"
 	"github.com/ontopix/engram/internal/hookexec"
 	"github.com/ontopix/engram/internal/hooks"
@@ -92,6 +95,15 @@ type commitCommandResult struct {
 	Validation *checker.Result    `json:"validation"`
 	// Sync reports synchronization after this commit, or nil when none ran.
 	Sync *commitSyncResult `json:"sync"`
+	// Fmt reports the generated regions --fmt regenerated in the staged
+	// candidate. It is absent without --fmt.
+	Fmt *commitFmtResult `json:"fmt,omitempty"`
+}
+
+// commitFmtResult lists, sorted, the README paths whose catalog or routine
+// listing --fmt regenerated from the staged tree.
+type commitFmtResult struct {
+	Paths []string `json:"paths"`
 }
 
 type revertCommandResult struct {
@@ -114,15 +126,52 @@ func runCommit(ctx context.Context, invocation *cli.Invocation, writer acceptanc
 	}
 	message, _ := invocation.Options.One("message")
 	dryRun := invocation.Options.Has("dry-run")
-	accepted, err := writer.Commit(ctx, managedwrite.Request{Store: store, Message: message, DryRun: dryRun})
+	format := invocation.Options.Has("fmt")
+	request := managedwrite.Request{Store: store, Message: message, DryRun: dryRun}
+	if format {
+		request.Transform = formatStagedCandidate
+	}
+	accepted, err := writer.Commit(ctx, request)
 	result := commitResult(accepted, dryRun)
+	if format {
+		result.Fmt = &commitFmtResult{Paths: []string{}}
+		if accepted != nil && accepted.Transformed != nil {
+			result.Fmt.Paths = append(result.Fmt.Paths, accepted.Transformed...)
+		}
+	}
 	if validation, handled := acceptanceValidationOutcome(accepted, result); handled {
 		return validation
 	}
 	if err == nil {
 		return cli.Result{Outcome: cli.OutcomeOK, Value: result}
 	}
+	if format && errors.Is(err, managedwrite.ErrTransformUnstaged) {
+		paths := []string(nil)
+		var typed *managedwrite.Error
+		if errors.As(err, &typed) {
+			paths = typed.Paths
+		}
+		return commandError(cli.ErrorConflict, fmt.Sprintf(
+			"commit --fmt would regenerate %s, which has unstaged working-tree edits; stage them (engram add) or discard them, then retry. Nothing was changed",
+			strings.Join(quotedPaths(paths), ", ")))
+	}
 	return managedWriteFailure(err, accepted, "accept staged candidate")
+}
+
+// formatStagedCandidate regenerates the catalog and routine listing regions
+// of the staged candidate with the engram fmt generator. It reads only the
+// staged snapshot, never the working tree.
+func formatStagedCandidate(ctx context.Context, staged *checker.Snapshot) (map[string][]byte, error) {
+	updated, _, err := draft.FormatSnapshot(ctx, staged)
+	return updated, err
+}
+
+func quotedPaths(paths []string) []string {
+	quoted := make([]string, len(paths))
+	for index, name := range paths {
+		quoted[index] = strconv.Quote(name)
+	}
+	return quoted
 }
 
 func runRevert(ctx context.Context, invocation *cli.Invocation, writer acceptanceWriter) cli.Result {
@@ -313,7 +362,7 @@ func managedWriteFailure(err error, prospective *managedwrite.Result, action str
 			kind = cli.ErrorIntegration
 		case managedwrite.FailureConcurrency:
 			kind = cli.ErrorConcurrency
-		case managedwrite.FailureRecovery:
+		case managedwrite.FailureRecovery, managedwrite.FailureConflict:
 			kind = cli.ErrorConflict
 		case managedwrite.FailureIO:
 			kind = cli.ErrorIO

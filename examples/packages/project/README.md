@@ -96,7 +96,8 @@ milestones, deadlines, access or links.
    record links, Markdown links and explicit cross-store references in the same
    operation. Preserve contents, provenance and record types; avoid a second copy.
 7. Set a project to paused or closed only on evidence and retain its directory and
-   links. Regenerate affected catalogs and validate before managed acceptance.
+   links. Stage the change and accept it with `engram commit --fmt`, which
+   regenerates the affected catalogs and validates before acceptance.
 
 ## Map templates
 

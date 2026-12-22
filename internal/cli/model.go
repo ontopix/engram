@@ -97,10 +97,13 @@ type PositionalSpec struct {
 }
 
 type CommandSpec struct {
-	Name        CommandName
-	Path        []string
-	Usage       string
-	Summary     string
+	Name    CommandName
+	Path    []string
+	Usage   string
+	Summary string
+	// Help is optional prose printed after Usage by an explicit --help. A
+	// usage error prints Usage alone.
+	Help        string
 	Positionals PositionalSpec
 	Options     []OptionSpec
 	Store       StorePolicy
@@ -163,6 +166,17 @@ func encryptionOptions(assertion bool) []OptionSpec {
 	}
 	return options
 }
+
+const commitHelp = "Options:\n" +
+	"  -m MESSAGE   Commit message\n" +
+	"  --dry-run    Prepare and validate without writing anything\n" +
+	"  --fmt        Regenerate the catalog and routine listing regions of the staged\n" +
+	"               candidate, as engram fmt would, and stage them into the commit.\n" +
+	"               Uses staged bytes only: unstaged and untracked files are never\n" +
+	"               listed. Fails, changing nothing, when a README it would rewrite\n" +
+	"               has unstaged edits. Without --fmt a stale catalog is E405.\n" +
+	"  --sync       Synchronize after the commit\n" +
+	"  --no-sync    Do not synchronize, even with a synchronization grant"
 
 const encryptionUsage = "[--private-key FILE] [--private-key-password-env NAME|--private-key-password-file FILE] [--no-input]"
 
@@ -241,7 +255,7 @@ func DefaultModel() *Model {
 			{Name: CommandSchemaList, Path: []string{"schema", "list"}, Usage: "engram schema list [--at PATH]", Summary: "List schemas visible at a content path", Positionals: positionals(0, 0), Options: []OptionSpec{value("at", "PATH", "--at")}, Store: StoreAllowed},
 			{Name: CommandSchemaShow, Path: []string{"schema", "show"}, Usage: "engram schema show TYPE_REF [--at PATH]", Summary: "Show one resolved local schema", Positionals: positionals(1, 1, "TYPE_REF"), Options: []OptionSpec{value("at", "PATH", "--at")}, Store: StoreAllowed},
 			{Name: CommandSchemaCopy, Path: []string{"schema", "copy"}, Usage: "engram schema copy TYPE_REF [--to SCOPE] [--dry-run]", Summary: "Copy one bundled schema into a store", Positionals: positionals(1, 1, "TYPE_REF"), Options: []OptionSpec{value("to", "SCOPE", "--to"), dryRun}, Store: StoreAllowed},
-			{Name: CommandCommit, Path: []string{"commit"}, Usage: "engram commit -m MESSAGE [--sync|--no-sync] " + encryptionUsage + "\nengram commit --dry-run [-m MESSAGE]", Summary: "Prepare, validate, and accept the initial candidate", Positionals: positionals(0, 0), Options: with(keyOnly, message, dryRun, flag("sync", "--sync"), flag("no-sync", "--no-sync")), Store: StoreAllowed, Validate: validateKeyed(validateCommit)},
+			{Name: CommandCommit, Path: []string{"commit"}, Usage: "engram commit -m MESSAGE [--fmt] [--sync|--no-sync] " + encryptionUsage + "\nengram commit --dry-run [--fmt] [-m MESSAGE]", Summary: "Prepare, validate, and accept the initial candidate", Help: commitHelp, Positionals: positionals(0, 0), Options: with(keyOnly, message, dryRun, flag("fmt", "--fmt"), flag("sync", "--sync"), flag("no-sync", "--no-sync")), Store: StoreAllowed, Validate: validateKeyed(validateCommit)},
 			{Name: CommandRevert, Path: []string{"revert"}, Usage: "engram revert COMMIT [-m MESSAGE] [--dry-run]", Summary: "Revert an accepted commit through a new transaction", Positionals: positionals(1, 1, "COMMIT"), Options: []OptionSpec{message, dryRun}, Store: StoreAllowed, Validate: validateOptionalMessage},
 			{Name: CommandHooksList, Path: []string{"hooks", "list"}, Usage: "engram hooks list [--state accepted|working|staged]", Summary: "List hooks and their local trust state", Positionals: positionals(0, 0), Options: []OptionSpec{state}, Store: StoreAllowed},
 			{Name: CommandHooksTrust, Path: []string{"hooks", "trust"}, Usage: "engram hooks trust [--state accepted|working|staged]", Summary: "Trust one complete selected hook set", Positionals: positionals(0, 0), Options: []OptionSpec{state}, Store: StoreAllowed},

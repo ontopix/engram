@@ -30,6 +30,13 @@ is part of engram-design, and running one follows engram-run.
    companions such as a new directory's README or a moved record's inbound-link
    rewrites, and declare only that complete authorized operation as the initial
    candidate.
+   With the reference CLI, stage the operation and accept it with
+   `engram commit --fmt`: it regenerates the catalogs and routine
+   listings of the staged candidate
+   only, never from unstaged or untracked files, and refuses, changing
+   nothing, a map with unstaged edits. Without `--fmt` a stale catalog is
+   rejected with E405 (E406 for a routine listing). Run `engram fmt` before staging instead when the
+   regenerated maps need review first.
 5. Let the managed transaction prepare and completely validate the final
    candidate. Accept it as one local commit only on a complete result with no E
    finding.

@@ -370,7 +370,9 @@ the root.
   including its prose. Work only in a working draft of an authorized managed
   store. Regenerate affected catalogs, declare only the intended changes as
   the initial candidate, and use one managed transaction to prepare, validate,
-  and accept the final candidate as one commit.
+  and accept the final candidate as one commit. With the reference CLI, stage
+  the changes and accept them with ` + "`engram commit --fmt`" + `, which regenerates
+  the catalogs from the staged changes only.
 - Records name exact schema revisions (name@vN). For new work without a
   specified revision, choose the highest available revision; preserve the
   declared revision during ordinary reads and edits. Never downgrade to evade

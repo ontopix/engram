@@ -25,6 +25,12 @@ apply using-engram before this workflow.
 4. Regenerate affected catalogs, include structural companions such as a new
    directory's README or a moved record's inbound-link rewrites, and declare
    only that complete authorized operation as the initial candidate.
+   With the reference CLI, stage the operation and accept it with
+   `engram commit --fmt`: it regenerates the catalogs of the staged candidate
+   only, never from unstaged or untracked files, and refuses, changing
+   nothing, a map with unstaged edits. Without `--fmt` a stale catalog is
+   rejected with E405. Run `engram fmt` before staging instead when the
+   regenerated maps need review first.
 5. Let the managed transaction prepare and completely validate the final
    candidate. Accept it as one local commit only on a complete result with no E
    finding.

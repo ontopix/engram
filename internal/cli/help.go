@@ -7,9 +7,19 @@ import (
 )
 
 func WriteHelp(writer io.Writer, model *Model, invocation *Invocation) error {
+	return writeHelp(writer, model, invocation, true)
+}
+
+func writeHelp(writer io.Writer, model *Model, invocation *Invocation, detailed bool) error {
 	if invocation != nil && invocation.Command != nil {
-		_, err := fmt.Fprintf(writer, "Usage:\n  %s\n", strings.ReplaceAll(invocation.Command.Usage, "\n", "\n  "))
-		return err
+		if _, err := fmt.Fprintf(writer, "Usage:\n  %s\n", strings.ReplaceAll(invocation.Command.Usage, "\n", "\n  ")); err != nil {
+			return err
+		}
+		if detailed && invocation.Command.Help != "" {
+			_, err := fmt.Fprintf(writer, "\n%s\n", invocation.Command.Help)
+			return err
+		}
+		return nil
 	}
 	if invocation != nil && invocation.Group != "" {
 		prefix := strings.Fields(invocation.Group)
