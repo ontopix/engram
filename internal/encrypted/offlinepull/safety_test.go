@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ontopix/engram/internal/advisorylock"
 	"github.com/ontopix/engram/internal/encrypted/bundle"
@@ -308,4 +309,40 @@ func TestChangedDraftDuringGuardStopsImport(t *testing.T) {
 		t.Fatal("late edit lost")
 	}
 	f.untouched(t, index)
+}
+
+// A prompt's git status between the capture and the last gate rewrites only
+// stat data. The clean integration proceeds. A staged edit still stops it.
+func TestIndexRefreshDuringGateDoesNotBlockIntegration(t *testing.T) {
+	f := newFixture(t, gitraw.SHA1, false)
+	f.change(t, "")
+	b, calls := f.bridge, 0
+	b.Final = func(context.Context, Decision) error {
+		before := read(t, f.root, ".git/index")
+		calls++
+		when := time.Now().Add(-time.Duration(calls) * time.Hour)
+		must(t, os.Chtimes(filepath.Join(f.root, other), when, when))
+		localGit(t, f.root, "update-index", "--refresh")
+		if bytes.Equal(before, read(t, f.root, ".git/index")) {
+			t.Fatal("index was not refreshed")
+		}
+		return nil
+	}
+	out, err := b.Run(t.Context(), Integrate, f.target, f.received, [32]byte{})
+	if err != nil || out.State != "fast-forwarded" || calls < 2 {
+		t.Fatalf("integration = %v, %v after %d gates", out.State, err, calls)
+	}
+	f.clean(t, f.target.Span.Tip)
+
+	f = newFixture(t, gitraw.SHA1, false)
+	f.change(t, "")
+	b = f.bridge
+	b.Final = func(context.Context, Decision) error {
+		appendText(t, f.root, other, "Staged meanwhile")
+		localGit(t, f.root, "add", other)
+		return nil
+	}
+	if _, err := b.Run(t.Context(), Integrate, f.target, f.received, [32]byte{}); err != ErrBlocked {
+		t.Fatalf("staged edit: %v", err)
+	}
 }

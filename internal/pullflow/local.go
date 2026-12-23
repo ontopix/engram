@@ -281,7 +281,7 @@ func (p *Puller) transition(ctx context.Context, request transitionRequest) (mut
 		return nil, recoveryError("symbolic HEAD update", record, true, false, err)
 	}
 	checkoutChanged := false
-	indexChanged, err := installIndex(current, record)
+	indexChanged, err := installIndex(ctx, current, record)
 	checkoutChanged = checkoutChanged || indexChanged
 	if err != nil {
 		release = false
@@ -725,8 +725,13 @@ func verifyTransitionInputs(ctx context.Context, repository *gitraw.Repository, 
 		}
 	}
 	index, present, err := readOptionalFile(filepath.Join(repository.GitDir, "index"))
-	if err != nil || present != record.IndexBefore.Present || !bytes.Equal(index, record.IndexBefore.Data) {
+	if err != nil || present != record.IndexBefore.Present {
 		return errors.New("index changed before local transition")
+	}
+	if present && !bytes.Equal(index, record.IndexBefore.Data) {
+		if same, err := managedread.SameIndex(ctx, repository, index, record.IndexBefore.Data); err != nil || !same {
+			return errors.New("index changed before local transition")
+		}
 	}
 	for _, update := range record.Paths {
 		observed, err := observePath(repository.Root, update.Path)
@@ -760,21 +765,67 @@ func resolveRef(ctx context.Context, root, ref string, format gitraw.ObjectForma
 	return stringPointer(value), nil
 }
 
-func installIndex(repository *gitraw.Repository, record transitionRecord) (bool, error) {
+type indexStage uint8
+
+const (
+	indexOther indexStage = iota
+	indexBefore
+	indexAfter
+)
+
+// observeIndex classifies the live index against the journal. Exact bytes
+// settle the common case. Otherwise the declared entries decide, because any
+// git status may rewrite the stat data of an index it did not change.
+func observeIndex(ctx context.Context, repository *gitraw.Repository, record transitionRecord) (indexStage, error) {
+	current, present, err := readOptionalFile(filepath.Join(repository.GitDir, "index"))
+	if err != nil {
+		return indexOther, err
+	}
+	if !present {
+		if !record.IndexBefore.Present {
+			return indexBefore, nil
+		}
+		return indexOther, nil
+	}
+	if bytes.Equal(current, record.IndexAfter.Data) {
+		return indexAfter, nil
+	}
+	if record.IndexBefore.Present && bytes.Equal(current, record.IndexBefore.Data) {
+		return indexBefore, nil
+	}
+	if same, err := managedread.SameIndex(ctx, repository, current, record.IndexAfter.Data); err != nil || same {
+		return indexAfter, err
+	}
+	if record.IndexBefore.Present {
+		if same, err := managedread.SameIndex(ctx, repository, current, record.IndexBefore.Data); err != nil || same {
+			return indexBefore, err
+		}
+	}
+	return indexOther, nil
+}
+
+// installIndex holds Git's native index lock from the last classification to
+// the atomic replacement. It releases the lock before the worktree moves: a
+// lock that outlived a crash would block Git and bounded recovery alike,
+// while a later stat refresh is harmless to observeIndex.
+func installIndex(ctx context.Context, repository *gitraw.Repository, record transitionRecord) (bool, error) {
 	name := filepath.Join(repository.GitDir, "index")
-	current, present, err := readOptionalFile(name)
+	stage, err := observeIndex(ctx, repository, record)
 	if err != nil {
 		return false, err
 	}
-	if present && bytes.Equal(current, record.IndexAfter.Data) {
+	switch stage {
+	case indexAfter:
 		return false, nil
-	}
-	if present != record.IndexBefore.Present || !bytes.Equal(current, record.IndexBefore.Data) {
+	case indexOther:
 		return false, errors.New("index has neither its recorded preimage nor final image")
 	}
 	lockName := name + ".lock"
-	file, err := os.OpenFile(lockName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
+	var file *os.File
+	if err := rendezvous.AwaitNative(ctx, func() (err error) {
+		file, err = os.OpenFile(lockName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		return err
+	}); err != nil {
 		return false, err
 	}
 	remove := true
@@ -783,10 +834,13 @@ func installIndex(repository *gitraw.Repository, record transitionRecord) (bool,
 			_ = os.Remove(lockName)
 		}
 	}()
-	current, present, err = readOptionalFile(name)
-	if err != nil || present != record.IndexBefore.Present || !bytes.Equal(current, record.IndexBefore.Data) {
+	stage, err = observeIndex(ctx, repository, record)
+	if err != nil || stage != indexBefore {
 		file.Close()
-		return false, errors.New("index changed before native publication")
+		if err == nil && stage == indexAfter {
+			return false, nil
+		}
+		return false, errors.Join(errors.New("index changed before native publication"), err)
 	}
 	if _, err := file.Write(record.IndexAfter.Data); err != nil {
 		file.Close()
@@ -930,8 +984,13 @@ func verifyTransitionResult(ctx context.Context, root string, record transitionR
 		}
 	}
 	index, present, err := readOptionalFile(filepath.Join(current.GitDir, "index"))
-	if err != nil || !present || !bytes.Equal(index, record.IndexAfter.Data) {
+	if err != nil || !present {
 		return errors.New("index does not match completed transition")
+	}
+	if !bytes.Equal(index, record.IndexAfter.Data) {
+		if same, err := managedread.SameIndex(ctx, current, index, record.IndexAfter.Data); err != nil || !same {
+			return errors.New("index does not match completed transition")
+		}
 	}
 	for _, update := range record.Paths {
 		value, err := observePath(root, update.Path)

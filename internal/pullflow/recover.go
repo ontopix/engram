@@ -214,7 +214,7 @@ func (p *Puller) recover(ctx context.Context, root string, expected *RecoveryExp
 	if err := p.checkpoint(PhaseHeadUpdated); err != nil {
 		return result, classifyLocal(ctx, "recover symbolic HEAD", err)
 	}
-	indexChanged, err := installIndex(repository, record)
+	indexChanged, err := installIndex(ctx, repository, record)
 	if err != nil {
 		return result, typed(ErrorConflict, "recover pull index", errors.Join(ErrRecovery, err))
 	}

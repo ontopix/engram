@@ -25,15 +25,26 @@ const (
 )
 
 func (s *Store) readIndex(ctx context.Context, absoluteIndexPath string) ([]IndexEntry, error) {
-	arguments := []string{
+	output, err := s.listIndex(ctx, absoluteIndexPath, "--stage", "--debug", "--full-name", "-z",
+		"--abbrev="+strconv.Itoa(s.repository.Format.HexWidth()))
+	if err != nil {
+		return nil, err
+	}
+	entries, err := parseIndexListing(s.repository.Format, output)
+	if err != nil {
+		return nil, &IndexError{Kind: IndexMalformed, Detail: "invalid Git index listing", Err: err}
+	}
+	return entries, nil
+}
+
+func (s *Store) listIndex(ctx context.Context, absoluteIndexPath string, options ...string) ([]byte, error) {
+	arguments := append([]string{
 		"-c", "core.longpaths=true",
 		"--no-pager", "--no-optional-locks", "--no-replace-objects",
 		"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
 		"-c", "maintenance.auto=false", "-c", "gc.auto=0",
-		"-C", s.repository.Root,
-		"ls-files", "--stage", "--debug", "--full-name", "-z",
-		"--abbrev=" + strconv.Itoa(s.repository.Format.HexWidth()),
-	}
+		"-C", s.repository.Root, "ls-files",
+	}, options...)
 	command := exec.CommandContext(ctx, s.git, arguments...)
 	command.Env = isolatedGitEnvironment(os.Environ())
 	if absoluteIndexPath != "" {
@@ -48,11 +59,7 @@ func (s *Store) readIndex(ctx context.Context, absoluteIndexPath string) ([]Inde
 		}
 		return nil, &IndexError{Kind: IndexMalformed, Detail: "Git could not resolve the index", Err: errors.Join(err, stderrError(stderr.Bytes()))}
 	}
-	entries, err := parseIndexListing(s.repository.Format, output)
-	if err != nil {
-		return nil, &IndexError{Kind: IndexMalformed, Detail: "invalid Git index listing", Err: err}
-	}
-	return entries, nil
+	return output, nil
 }
 
 func prunedIndexPaths(entries map[string]IndexEntry) []string {

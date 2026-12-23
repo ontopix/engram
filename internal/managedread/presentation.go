@@ -110,7 +110,6 @@ func (s *Store) auditPresentation(ctx context.Context, repository *gitraw.Reposi
 	if err != nil {
 		return nil, presentationFingerprint{}, err
 	}
-	builder.add("index.stdout", indexOutput)
 	builder.add("index.stderr", stderr)
 	builder.addInt("index.status", status)
 	var indexEntries []IndexEntry
@@ -119,8 +118,14 @@ func (s *Store) auditPresentation(ctx context.Context, repository *gitraw.Reposi
 	} else {
 		indexEntries, err = parseIndexListing(repository.Format, indexOutput)
 		if err != nil {
+			builder.add("index.stdout", indexOutput)
 			issues = append(issues, "real index has no reversible pathname projection")
 		} else {
+			// Bind the declared entries, not their stat data: a concurrent
+			// git status rewrites only the latter.
+			for _, entry := range indexEntries {
+				builder.add("index.entry", fmt.Appendf(nil, "%+v", valueOf(entry)))
+			}
 			for _, entry := range indexEntries {
 				if entry.Mode == gitraw.TreeMode("040000") {
 					issues = append(issues, "real index contains a sparse directory entry")

@@ -15,6 +15,7 @@ import (
 
 	"github.com/ontopix/engram/internal/changeset"
 	"github.com/ontopix/engram/internal/checker"
+	"github.com/ontopix/engram/internal/gitraw"
 	"github.com/ontopix/engram/internal/journal"
 	"github.com/ontopix/engram/internal/managedread"
 	"github.com/ontopix/engram/internal/rendezvous"
@@ -90,16 +91,15 @@ func verifyRecoverableInputs(ctx context.Context, git *gitClient, root string, r
 			changed = append(changed, update.Path)
 		}
 	}
-	indexPath, err := liveIndexPath(ctx, root)
+	repository, err := gitrawDiscoverForFingerprint(ctx, root)
 	if err != nil {
 		return err
 	}
-	current, exists, _, err := readOptionalRealFile(indexPath)
+	stage, err := observeIndex(ctx, repository, record)
 	if err != nil {
 		return err
 	}
-	beforeExists := recordedIndexPresent(record)
-	if !(exists == record.IndexAfter.Present && bytes.Equal(current, record.IndexAfter.Data)) && !(exists == beforeExists && bytes.Equal(current, record.IndexBefore.Data)) {
+	if stage == indexOther {
 		changed = append(changed, "index")
 	}
 	if len(changed) != 0 {
@@ -108,20 +108,56 @@ func verifyRecoverableInputs(ctx context.Context, git *gitClient, root string, r
 	return nil
 }
 
-func reconcileIndex(ctx context.Context, root string, record journal.Record) (bool, error) {
-	indexPath, err := liveIndexPath(ctx, root)
+type indexStage uint8
+
+const (
+	indexOther indexStage = iota
+	indexBefore
+	indexAfter
+)
+
+// observeIndex classifies the live index against the journal. Exact bytes
+// settle the common case. Otherwise the declared entries decide, because any
+// git status may rewrite the stat data of an index it did not change.
+func observeIndex(ctx context.Context, repository *gitraw.Repository, record journal.Record) (indexStage, error) {
+	current, exists, _, err := readOptionalRealFile(filepath.Join(repository.GitDir, "index"))
 	if err != nil {
-		return false, err
-	}
-	current, exists, _, err := readOptionalRealFile(indexPath)
-	if err != nil {
-		return false, err
+		return indexOther, err
 	}
 	if exists == record.IndexAfter.Present && bytes.Equal(current, record.IndexAfter.Data) {
-		return false, cleanupOwnedIndexState(indexPath, record)
+		return indexAfter, nil
 	}
-	beforeExists := recordedIndexPresent(record)
-	if exists != beforeExists || !bytes.Equal(current, record.IndexBefore.Data) {
+	if exists == record.IndexBefore.Present && bytes.Equal(current, record.IndexBefore.Data) {
+		return indexBefore, nil
+	}
+	if !exists {
+		return indexOther, nil
+	}
+	if same, err := managedread.SameIndex(ctx, repository, current, record.IndexAfter.Data); err != nil || same {
+		return indexAfter, err
+	}
+	if record.IndexBefore.Present {
+		if same, err := managedread.SameIndex(ctx, repository, current, record.IndexBefore.Data); err != nil || same {
+			return indexBefore, err
+		}
+	}
+	return indexOther, nil
+}
+
+func reconcileIndex(ctx context.Context, root string, record journal.Record) (bool, error) {
+	repository, err := gitrawDiscoverForFingerprint(ctx, root)
+	if err != nil {
+		return false, err
+	}
+	indexPath := filepath.Join(repository.GitDir, "index")
+	stage, err := observeIndex(ctx, repository, record)
+	if err != nil {
+		return false, err
+	}
+	switch stage {
+	case indexAfter:
+		return false, cleanupOwnedIndexState(indexPath, record)
+	case indexOther:
 		return false, typedPaths(FailureRecovery, PhaseIndexReconciled, []string{"index"}, ErrRecovery)
 	}
 	lockName := indexPath + ".lock"
@@ -156,18 +192,29 @@ func reconcileIndex(ctx context.Context, root string, record journal.Record) (bo
 			return false, err
 		}
 	}
-	if err := os.Link(temporaryName, lockName); err != nil {
-		if !errors.Is(err, os.ErrExist) || !sameRealFile(lockName, temporaryName, record.IndexAfter.Data) {
-			return false, rendezvous.ErrBusy
+	owned := func() bool { return sameRealFile(lockName, temporaryName, record.IndexAfter.Data) }
+	err = rendezvous.AwaitNative(ctx, func() error {
+		err := os.Link(temporaryName, lockName)
+		if errors.Is(err, os.ErrExist) && owned() {
+			return nil
 		}
-	} else if err := syncDirectory(filepath.Dir(indexPath)); err != nil {
+		return err
+	})
+	if err != nil {
+		return false, errors.Join(rendezvous.ErrBusy, err)
+	}
+	if err := syncDirectory(filepath.Dir(indexPath)); err != nil {
 		return false, err
 	}
 	// Git's native index lock is now held by a fully written, durable image.
 	// Recheck the live index one last time before the atomic replacement.
-	current, exists, _, err = readOptionalRealFile(indexPath)
-	if err != nil || exists != beforeExists || !bytes.Equal(current, record.IndexBefore.Data) {
-		return false, typedPaths(FailureRecovery, PhaseIndexReconciled, []string{"index"}, ErrRecovery)
+	stage, err = observeIndex(ctx, repository, record)
+	if err == nil && stage == indexAfter {
+		return false, cleanupOwnedIndexState(indexPath, record)
+	}
+	if err != nil || stage != indexBefore {
+		// Leave no lock of ours behind a refusal: Git must stay usable.
+		return false, typedPaths(FailureRecovery, PhaseIndexReconciled, []string{"index"}, errors.Join(ErrRecovery, err, cleanupOwnedIndexState(indexPath, record)))
 	}
 	if err := os.Rename(lockName, indexPath); err != nil {
 		return false, err
@@ -222,18 +269,6 @@ func cleanupOwnedIndexState(indexPath string, record journal.Record) error {
 		return syncDirectory(filepath.Dir(indexPath))
 	}
 	return nil
-}
-
-func liveIndexPath(ctx context.Context, root string) (string, error) {
-	repository, err := gitrawDiscoverForFingerprint(ctx, root)
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(repository.GitDir, "index"), nil
-}
-
-func recordedIndexPresent(record journal.Record) bool {
-	return record.IndexBefore.Present
 }
 
 func reconcileWorktree(root string, record journal.Record) (changed bool, resultErr error) {
