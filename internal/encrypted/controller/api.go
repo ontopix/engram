@@ -49,6 +49,8 @@ type QueueStatus struct {
 	State   string `json:"state"`
 	Commits *int   `json:"commits"`
 	Reason  string `json:"reason,omitempty"`
+	// Remedy names the command that clears a block, when one is known.
+	Remedy string `json:"remedy,omitempty"`
 }
 
 type Result struct {

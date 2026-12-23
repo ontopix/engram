@@ -4,7 +4,6 @@ package controller
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,8 +13,6 @@ import (
 	"github.com/ontopix/engram/internal/gitraw"
 	"github.com/ontopix/engram/internal/pubkeys"
 )
-
-var errDraft = fmt.Errorf("%w: working changes", ErrConflict)
 
 // The durable queue is the accepted Git suffix after the authenticated
 // checkpoint. No shadow file of note contents or disposable cursor can
@@ -69,7 +66,7 @@ func (s *session) queueBlock() (string, error) {
 	}
 	cp := s.state.Checked
 	if cp == nil || cp.Outer == "" || cp.Outer != s.state.Pin || cp.Digest != s.state.Digest || len(cp.Proof.Operations) == 0 {
-		return "checkpoint", ErrConflict
+		return "checkpoint", errCheckpoint
 	}
 	return "", nil
 }
@@ -93,7 +90,7 @@ func (s *session) inspectQueue(ctx context.Context) (*QueueStatus, error) {
 	defer lock.Release()
 	tip, err := s.accepted(ctx, false)
 	if err == errDraft {
-		return blocked("draft", ErrConflict)
+		return blocked("draft", err)
 	}
 	if err != nil {
 		return blocked("checkout", err)

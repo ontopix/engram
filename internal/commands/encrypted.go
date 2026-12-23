@@ -5,19 +5,23 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/ontopix/engram/internal/userconfig"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/ontopix/engram/internal/cli"
+	"github.com/ontopix/engram/internal/doctor"
 	"github.com/ontopix/engram/internal/encrypted/controller"
 	"github.com/ontopix/engram/internal/encrypted/keyfile"
 	"github.com/ontopix/engram/internal/encrypted/plainblock"
+	"github.com/ontopix/engram/internal/gitraw"
 	"github.com/ontopix/engram/internal/managedwrite"
 	"github.com/ontopix/engram/internal/optemp"
+	"github.com/ontopix/engram/internal/syncstate"
+	"github.com/ontopix/engram/internal/userconfig"
 )
 
 // DefaultEncryptionKey resolves the configured private key of a clone, if
@@ -132,6 +136,10 @@ func (k keySelection) load(stdin io.Reader) (*keyfile.Material, *cli.ProtocolErr
 }
 
 func controllerError(err error) cli.Result {
+	var blocked *controller.Blocked
+	if errors.As(err, &blocked) {
+		return commandError(cli.ErrorConflict, blocked.Message)
+	}
 	for _, e := range []error{controller.ErrConflict, controller.ErrPending} {
 		if errors.Is(err, e) {
 			return commandError(cli.ErrorConflict, e.Error())
@@ -170,6 +178,9 @@ func encryptedLines(r controller.Result) []string {
 		}
 		if q.Reason != "" {
 			lines = append(lines, "reason "+q.Reason)
+		}
+		if q.Remedy != "" {
+			lines = append(lines, "remedy "+q.Remedy)
 		}
 	}
 	if r.Batches != nil {
@@ -210,6 +221,10 @@ func stateFor(root string) (string, *cli.Result) {
 	return dir, nil
 }
 
+// runController is controller.Run; tests replace it to observe the transport
+// step without the external cryptographic providers.
+var runController = controller.Run
+
 // runWith runs one controller action with an opened key. Callers open the
 // key before they create any local state, so a missing or locked key leaves
 // nothing behind.
@@ -224,7 +239,7 @@ func runWith(ctx context.Context, inv *cli.Invocation, req controller.Request, m
 	ctx, stop := optemp.WithSignals(ctx, ws)
 	ws.Trace().Stage(req.Action)
 	req.Scratch = ws.Path()
-	r, err := controller.Run(ctx, req, m)
+	r, err := runController(ctx, req, m)
 	ws.Close(err)
 	stop()
 	if err != nil {
@@ -289,6 +304,11 @@ func (r encryptedRouter) Run(ctx context.Context, inv *cli.Invocation) cli.Resul
 		return r.plain.Run(ctx, inv)
 	}
 	root, err := selectedStore(inv)
+	if r.name == cli.CommandDoctor && len(inv.Arguments) != 0 {
+		// The positional path selects the target, wherever doctor runs. It
+		// may name an interrupted init or clone that is not a checkout yet.
+		root, err = exactCheckout(ctx, inv.Arguments[0])
+	}
 	if err != nil {
 		if explicit {
 			return failure(err, cli.ErrorRepository, "select store")
@@ -308,6 +328,9 @@ func (r encryptedRouter) Run(ctx context.Context, inv *cli.Invocation) cli.Resul
 	}
 	if enrol && !inv.Options.Has("encrypted") {
 		return usageResult("push --new-empty requires --encrypted")
+	}
+	if r.name == cli.CommandDoctor {
+		return r.recover(ctx, inv, root)
 	}
 	if len(inv.Arguments) != 0 {
 		return usageResult("an encrypted clone takes its remote and ref from its destination record; REMOTE and BRANCH are not accepted")
@@ -348,8 +371,6 @@ func (r encryptedRouter) Run(ctx context.Context, inv *cli.Invocation) cli.Resul
 			}
 			req.Watch = d
 		}
-	case cli.CommandDoctor:
-		req.Action = "encrypted.recover"
 	}
 	m, perr := key.load(r.app.Stdin)
 	if perr != nil {
@@ -364,6 +385,127 @@ func (r encryptedRouter) Run(ctx context.Context, inv *cli.Invocation) cli.Resul
 	return runWith(ctx, inv, req, m)
 }
 
+// withTransport copies the closed result of a plaintext handler so that the
+// transport fields can be added to it.
+func withTransport(value any) map[string]any {
+	merged := map[string]any{}
+	if raw, err := json.Marshal(value); err == nil {
+		_ = json.Unmarshal(raw, &merged)
+	}
+	merged["transport"] = "encrypted"
+	return merged
+}
+
+func exactCheckout(ctx context.Context, path string) (string, error) {
+	repository, err := gitraw.Discover(ctx, path)
+	if err != nil {
+		return "", err
+	}
+	if !sameDirectory(path, repository.Root) {
+		return "", errors.New("the path is not the root of a checkout")
+	}
+	return repository.Root, nil
+}
+
+func withoutOption(inv *cli.Invocation, name string) *cli.Invocation {
+	local := *inv
+	local.Options = maps.Clone(inv.Options)
+	delete(local.Options, name)
+	return &local
+}
+
+// recover repairs a marked clone in two independent steps. The first is the
+// ordinary local recovery, which needs no key and uses no transport at all.
+// The second reconciles the encrypted transport, and runs only when a key is
+// available and nothing local is left to recover.
+func (r encryptedRouter) recover(ctx context.Context, inv *cli.Invocation, root string) cli.Result {
+	key := selectKey(inv, root)
+	noKey := key.path == "" && key.configErr == nil
+	inspect := func() (cli.Result, doctor.Result) {
+		result := r.plain.Run(ctx, withoutOption(inv, "recover"))
+		report, _ := result.Value.(doctor.Result)
+		report.Recovery.Requested = true
+		return result, report
+	}
+	local, report := inspect()
+	// Taking the operation lock creates metadata inside the checkout. An
+	// interrupted encrypted installation compares the checkout exactly, so
+	// lock only a clone that some command already locked, or one that needs
+	// local recovery.
+	if local.Outcome != cli.OutcomeError && (report.Recovery.Needed || operationLockExists(root)) {
+		local = r.plain.Run(ctx, inv)
+		report, _ = local.Value.(doctor.Result)
+	}
+	if local.Outcome == cli.OutcomeError {
+		return local
+	}
+	finish := func(encryption *controller.Result, note string) cli.Result {
+		value := withTransport(report)
+		lines := []string{"transport encrypted"}
+		if encryption != nil {
+			value["encryption"] = *encryption
+			lines = append(lines, encryptedLines(*encryption)...)
+		} else {
+			lines = append(lines, note)
+		}
+		return cli.Result{Outcome: local.Outcome, Value: value, Text: cli.TextRendererFunc(func(w io.Writer) error {
+			encoder := json.NewEncoder(w)
+			encoder.SetEscapeHTML(false)
+			encoder.SetIndent("", "  ")
+			if err := encoder.Encode(report); err != nil {
+				return err
+			}
+			_, err := fmt.Fprintln(w, strings.Join(lines, "\n"))
+			return err
+		})}
+	}
+	if report.Recovery.Needed && !report.Recovery.Performed {
+		return finish(nil, "transport not checked: local recovery is still pending")
+	}
+	if noKey && !encryptedRequested(inv) {
+		return finish(nil, "transport not checked: no private key")
+	}
+	// Local repairs already happened. A transport failure must not hide them.
+	fail := func(failed cli.Result) cli.Result {
+		if report.Recovery.Performed && failed.Error != nil {
+			detail := *failed.Error
+			detail.Message = "local recovery completed; encrypted transport: " + detail.Message
+			effects := cli.NewMutationResult()
+			effects.Durable = true
+			failed.Error, failed.Value = &detail, effects
+		}
+		return failed
+	}
+	m, perr := key.load(r.app.Stdin)
+	if perr != nil {
+		return fail(cli.Result{Outcome: cli.OutcomeError, Error: perr})
+	}
+	defer m.Destroy()
+	home, failed := stateFor(root)
+	if failed != nil {
+		return fail(*failed)
+	}
+	result := runWith(ctx, inv, controller.Request{Action: "encrypted.recover", Home: home, Registry: routerRegistry}, m)
+	if result.Outcome == cli.OutcomeError {
+		return fail(result)
+	}
+	encryption := result.Value.(encryptedResult).Encryption
+	if encryption.State != "idle" {
+		// Completing an installation changes what the local checks see.
+		recovery := report.Recovery
+		if local, report = inspect(); local.Outcome == cli.OutcomeError {
+			return local
+		}
+		report.Recovery = recovery
+	}
+	return finish(&encryption, "")
+}
+
+func operationLockExists(root string) bool {
+	_, err := os.Lstat(syncstate.OperationLockPath(filepath.Join(root, ".git")))
+	return err == nil
+}
+
 // status adds the encrypted transport state to the ordinary result when a
 // key is available. Without one it still reports that the clone is
 // encrypted, so status never fails for lack of a key.
@@ -373,11 +515,7 @@ func (r encryptedRouter) status(ctx context.Context, inv *cli.Invocation, root s
 	if plain.Outcome == cli.OutcomeError {
 		return plain
 	}
-	merged := map[string]any{}
-	if raw, err := json.Marshal(plain.Value); err == nil {
-		_ = json.Unmarshal(raw, &merged)
-	}
-	merged["transport"] = "encrypted"
+	merged := withTransport(plain.Value)
 	lines := []string{"transport encrypted"}
 	if key.path != "" {
 		m, perr := key.load(r.app.Stdin)

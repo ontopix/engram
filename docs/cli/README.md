@@ -656,7 +656,7 @@ flags do not change JSON shape.
 | `pull` | `state`, `remote`, full `remote_ref`, `before`, `after`, `fetched`, `replayed`, `conflicts`, nullable `changes`, managed-store `validation`, nullable `candidate_validation`, root-to-tip `audits` |
 | `push` | `state`, `remote`, full `remote_ref`, `remote_observed`, nullable remote `before`, local `after`, `commits`, nullable `changed`, managed-store `validation`, root-to-tip `audits` |
 | `sync` | `state`, `remote`, full `remote_ref`, `attempts`, `before` and `after` Git states, nullable `remote_before` and `remote_after`, `fetched`, `replayed`, `published`, nullable `stop`, nullable managed-store `validation` |
-| encrypted operations (`clone`, `export`, `pull`, `push`, `sync`, `doctor --recover`, `backup`, `restore`, `key list`) | `transport` string `"encrypted"` and an `encryption` object: `profile` string, `state` string, `recovery_required` boolean, optional strings `fingerprint` and `pin`, optional `keys` array of strings, optional `queue` object, `batches` integer, `backup_sha256` string and `pending_commits` integer (§10.5). `status` on an encrypted clone adds `transport` and, with a key, `encryption` to its ordinary result |
+| encrypted operations (`clone`, `export`, `pull`, `push`, `sync`, `doctor --recover`, `backup`, `restore`, `key list`) | `transport` string `"encrypted"` and an `encryption` object: `profile` string, `state` string, `recovery_required` boolean, optional strings `fingerprint` and `pin`, optional `keys` array of strings, optional `queue` object, `batches` integer, `backup_sha256` string and `pending_commits` integer (§10.5). `doctor --recover` adds these fields to the ordinary `doctor` result, and `encryption` only when the transport was checked. `status` on an encrypted clone adds `transport` and, with a key, `encryption` to its ordinary result |
 | `key.new`, `key.public`, `key.password`, `key.import` | `state` string, `fingerprint` string, optional strings `private_key`, `public_key`, `public` and `clone`, optional boolean `sealed` |
 | `version` | `cli_version`, ordered `core_versions`, `annex_versions`, `git` capability object, `build` object |
 
@@ -1889,14 +1889,39 @@ default in `config.yaml`.
 **Mode selection.** The checkout decides. A checkout marked by a first
 encrypted publication or an encrypted clone uses the encrypted transport
 for `pull`, `push`, `sync`, `status`, `commit --sync` and
-`doctor --recover`; without a key these fail with `trust` (`status`
-still succeeds and reports `transport`). On a plaintext checkout `--encrypted`, `--private-key` or an option that exists
+`doctor --recover`; without a key these fail with `trust`, except that
+`status` still succeeds and reports `transport`, and `doctor --recover`
+still performs local recovery. On a plaintext checkout `--encrypted`, `--private-key` or an option that exists
 only for encryption (`--pin`, `--root-key`, `--new-empty`, `--drain`,
 `--watch`, `--queue`, `--ref`, `--remote`) is a `usage` error there,
 except `push --encrypted --new-empty`, which enrols it. `REMOTE`, `BRANCH`
 and the plaintext-only options of `pull` and `sync` are `usage` errors on
 an encrypted clone, which reads its destination from its private state.
 `clone` and `export` use the encrypted transport with `--encrypted`.
+
+**Recovery.** On an encrypted clone `doctor --recover` works in two steps,
+with the same result from inside the clone, with `--store` and with a
+positional `PATH`. It first performs the local recovery of §11.1, which
+needs no key and no network. While local recovery is still pending it
+stops there, never with outcome `ok`. Then, with a key, it reconciles an
+unconfirmed publication or an incomplete installation. The result is the
+`doctor` result plus `transport` and, when the second step ran,
+`encryption`. Without a key `encryption` is absent and the transport was
+not checked; `--encrypted` makes the missing key a `trust` error. If the
+second step fails after a local repair, the error message says that local
+recovery completed and the result is the mutation shape of §3.2 with
+`durable` true.
+
+`pull` and `sync` never complete an interrupted local operation on their
+own: recovery stays an explicit request.
+
+**Blocked operations.** A `conflict` error on an encrypted clone names its
+cause and the command that clears it when the cause is known: pending
+local recovery, a draft, a pull stopped on a conflict, an unconfirmed
+publication, an incomplete installation, another process holding the
+operation lock, a checkout that no longer matches its binding, or another
+branch. The message never lists paths, branches or destinations;
+`engram status` lists the draft locally.
 
 **Local state.** Each encrypted clone keeps a private directory under
 `$ENGRAM_STATE_DIR`, `$XDG_STATE_HOME/engram` or `~/.local/state/engram`,
@@ -1955,6 +1980,7 @@ work. The queue makes no claim about the current remote tip.
 | `queue.state` | `empty` at the local base, `ready` for a verified data suffix, or `blocked` |
 | `queue.commits` | Integer count, or null when the count cannot be established |
 | `queue.reason` | Present on a block. One of `unbound`, `checkout`, `checkpoint`, `history`, `draft`, `keys`, `membership`, `pending`, `install` or `replay` |
+| `queue.remedy` | Optional. The command that clears a block, when one is known. It can be more specific than `reason`: `checkpoint` with `engram doctor --recover` means that an interrupted local operation caused the block |
 | `batches` | Number of successfully processed batches in a data worker. Another writer may already have satisfied a batch. |
 
 `sync --drain` checks the queue and, if ready, runs the normal
@@ -2202,7 +2228,10 @@ recognized CLI-owned state after proving that no live owner controls it. It
 never guesses through unknown, malformed, foreign, concurrently changed, or
 ambiguous state; those remain reported and block writers. Safe recovery is
 idempotent, preserves accepted commits and unrelated draft bytes, runs no
-store hook, moves no accepted ref, and performs no network access.
+store hook, moves no accepted ref, and performs no network access. An index
+whose cached stat data was refreshed by another Git process, for example by
+the `git status` of a prompt or an editor, still counts as its recorded image.
+A different path, mode, object, stage or index mark does not.
 
 `recovery.requested` mirrors the flag; `needed` reflects the initial blocking
 state; `performed` is true only when every recognized required action

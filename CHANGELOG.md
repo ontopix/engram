@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+- **Interrupted pulls:** a `git status` started by a prompt or an editor
+  could rewrite the cached stat data of the index while `pull` or `commit`
+  was reconciling it. Engram compared the index byte by byte, so it stopped
+  after moving the accepted ref and then refused its own recovery. It now
+  compares the declared entries (path, mode, object, stage and the
+  assume-unchanged, skip-worktree and intent-to-add marks). A real change to
+  the index or to a file is still refused and kept. Engram also waits up to
+  five seconds for an `index.lock` held by another Git process.
+- **`doctor --recover` on an encrypted clone** repairs local state first,
+  without a key or network access, from inside the clone, with `--store` and
+  with a path. Before, it checked only the encrypted transport and could
+  answer `ok` with a local recovery pending. Its result is now the ordinary
+  `doctor` result plus `transport` and, when a key was available,
+  `encryption`. Required local checks therefore also decide its outcome.
+  Without a key it no longer fails with `trust` unless `--encrypted` is given.
+- **Encrypted errors name their cause:** the generic conflict message now
+  distinguishes pending local recovery, a draft, a stopped pull, an
+  unconfirmed publication, an incomplete installation, a busy clone, a broken
+  binding and another branch, with the command to run. Error kinds are
+  unchanged. `status --queue` adds an optional `queue.remedy`, and
+  `encryption.recovery_required` in `status` also covers local recovery.
+
 ## 1.0.0-rc.15 — 2026-12-22
 
 - `engram commit --fmt` (opt-in) regenerates the catalog and routines regions
