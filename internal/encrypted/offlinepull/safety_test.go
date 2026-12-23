@@ -346,3 +346,17 @@ func TestIndexRefreshDuringGateDoesNotBlockIntegration(t *testing.T) {
 		t.Fatalf("staged edit: %v", err)
 	}
 }
+
+// A git status holds index.lock for an instant, even with nothing to refresh.
+func TestIntegrationWaitsForABriefIndexLock(t *testing.T) {
+	f := newFixture(t, gitraw.SHA1, false)
+	f.change(t, "")
+	lock := filepath.Join(f.root, ".git", "index.lock")
+	must(t, os.WriteFile(lock, nil, 0600))
+	release := time.AfterFunc(1500*time.Millisecond, func() { os.Remove(lock) })
+	defer release.Stop()
+	out, err := f.bridge.Run(t.Context(), Integrate, f.target, f.received, [32]byte{})
+	if err != nil || out.State != "fast-forwarded" {
+		t.Fatalf("integration = %v, %v", out.State, err)
+	}
+}

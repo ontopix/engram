@@ -124,6 +124,8 @@ func (s *session) explain(ctx context.Context, err error) error {
 		return errReplay.over(err)
 	case s.state.Root == "" || s.old == nil:
 		return err
+	case lockedIndex(s.state.Root):
+		return errIndexLock.over(err)
 	case !s.bound(ctx):
 		return errBinding.over(err)
 	case s.req.Continue || s.req.Abort:
@@ -133,6 +135,11 @@ func (s *session) explain(ctx context.Context, err error) error {
 		return errBranch.over(err)
 	}
 	return err
+}
+
+func lockedIndex(root string) bool {
+	_, err := os.Lstat(filepath.Join(root, ".git", "index.lock"))
+	return err == nil
 }
 
 func (s *session) accepted(ctx context.Context, initial bool) (gitraw.OID, error) {

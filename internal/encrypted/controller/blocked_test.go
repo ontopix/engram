@@ -49,6 +49,7 @@ func TestBlockedOperationsNameTheirCause(t *testing.T) {
 		{name: "nothing to continue", want: errNoReplay, req: Request{Action: "encrypted.pull", Continue: true}, setup: func(*testing.T) {}},
 		{name: "branch", want: errBranch, setup: func(*testing.T) { s.state.Branch = "refs/heads/private-branch" }},
 		{name: "binding", want: errBinding, setup: func(*testing.T) { s.state.Marker = strings.Repeat("0", 64) }},
+		{name: "index lock", want: errIndexLock, setup: put("index.lock")},
 		{name: "busy", want: errBusy, setup: func(t *testing.T) {
 			lock, err := advisorylock.Acquire(t.Context(), syncstate.OperationLockPath(filepath.Join(root, ".git")), "test", 0)
 			replayOK(t, err)

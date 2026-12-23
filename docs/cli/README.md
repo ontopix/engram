@@ -1919,8 +1919,8 @@ own: recovery stays an explicit request.
 cause and the command that clears it when the cause is known: pending
 local recovery, a draft, a pull stopped on a conflict, an unconfirmed
 publication, an incomplete installation, another process holding the
-operation lock, a checkout that no longer matches its binding, or another
-branch. The message never lists paths, branches or destinations;
+operation lock, an `index.lock` held by Git, a checkout that no longer
+matches its binding, or another branch. The message never lists paths, branches or destinations;
 `engram status` lists the draft locally.
 
 **Local state.** Each encrypted clone keeps a private directory under

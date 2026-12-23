@@ -119,6 +119,14 @@ func labReady(ctx context.Context, store *managedread.Store, original managedrea
 		(len(private) != 1 || "refs/heads/engram-pull/"+private[0].Name() != r.HeadRef) {
 		return ErrRecovery
 	}
+	// A git status may hold the index lock for an instant. Give it time to
+	// end; the check below still refuses a lock that stays.
+	_ = rendezvous.AwaitNative(ctx, func() error {
+		if _, err := os.Lstat(filepath.Join(r.GitDir, "index.lock")); err == nil {
+			return os.ErrExist
+		}
+		return nil
+	})
 	for _, name := range []string{journal.Path(r.GitDir), rendezvous.WorktreePath(r.GitDir),
 		filepath.Join(r.CommonGitDir, r.HeadRef+".lock"), filepath.Join(r.CommonGitDir, *original.Ref+".lock"),
 		filepath.Join(r.GitDir, "index.lock"), filepath.Join(r.GitDir, "HEAD.lock")} {

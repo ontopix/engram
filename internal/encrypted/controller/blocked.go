@@ -47,6 +47,8 @@ var (
 		"encrypted queue blocked: the locally verified history trails the observed publication; run engram pull", "engram pull"}
 	errBusy = &Blocked{ErrConflict,
 		"encrypted operation blocked: another engram process holds this clone's operation lock; retry when it ends", ""}
+	errIndexLock = &Blocked{ErrConflict,
+		"encrypted operation blocked: Git holds the index lock; let the other Git process end, and if none is running remove the abandoned index.lock from the clone's .git directory", ""}
 	errBinding = &Blocked{ErrConflict,
 		"encrypted operation blocked: the checkout does not match its encrypted binding; it was moved, copied or replaced", ""}
 	errBranch = &Blocked{ErrConflict,

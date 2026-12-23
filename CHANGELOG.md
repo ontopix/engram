@@ -10,6 +10,8 @@
   assume-unchanged, skip-worktree and intent-to-add marks). A real change to
   the index or to a file is still refused and kept. Engram also waits up to
   five seconds for an `index.lock` held by another Git process.
+  The boundary check of an encrypted clone repeats its walk when such a
+  refresh disturbs it, instead of failing with `trust` or `conflict`.
 - **`doctor --recover` on an encrypted clone** repairs local state first,
   without a key or network access, from inside the clone, with `--store` and
   with a path. Before, it checked only the encrypted transport and could
