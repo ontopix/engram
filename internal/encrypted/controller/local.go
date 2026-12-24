@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,6 +24,7 @@ import (
 	"github.com/ontopix/engram/internal/hooks"
 	"github.com/ontopix/engram/internal/managedread"
 	"github.com/ontopix/engram/internal/pullflow"
+	"github.com/ontopix/engram/internal/rendezvous"
 	"github.com/ontopix/engram/internal/syncstate"
 )
 
@@ -69,10 +71,75 @@ func (s *session) lease(ctx context.Context) (*advisorylock.Lock, error) {
 		return nil, ErrConflict
 	}
 	lock, err := advisorylock.Acquire(ctx, syncstate.OperationLockPath(filepath.Join(s.state.Root, ".git")), "scoped-transport", 15*time.Second)
+	if errors.Is(err, advisorylock.ErrBusy) {
+		return nil, errBusy
+	}
 	if err != nil {
 		return nil, ErrConflict
 	}
 	return lock, nil
+}
+
+// localRecovery reports whether an interrupted operation left controller
+// state in the checkout that only an explicit local recovery may settle.
+func (s *session) localRecovery(ctx context.Context) bool {
+	if s.state.Root == "" {
+		return false
+	}
+	repo, err := gitraw.Discover(ctx, s.state.Root)
+	if err != nil {
+		return false
+	}
+	if err := pullflow.RequireIdle(repo); errors.Is(err, pullflow.ErrRecovery) || errors.Is(err, pullflow.ErrManagedRecovery) {
+		return true
+	}
+	_, err = os.Lstat(rendezvous.WorktreePath(repo.GitDir))
+	return err == nil
+}
+
+// explain names the actionable cause behind a generic refusal, after every
+// lock of this operation is released. It is diagnostic only: it never turns
+// a refusal into permission, and an unknown cause stays generic.
+func (s *session) explain(ctx context.Context, err error) error {
+	if !errors.Is(err, ErrConflict) && !errors.Is(err, ErrPending) {
+		return err
+	}
+	if s.state.Root != "" {
+		if held, _, e := advisorylock.Inspect(syncstate.OperationLockPath(filepath.Join(s.state.Root, ".git"))); e == nil && held {
+			return errBusy.over(err)
+		}
+	}
+	if s.localRecovery(ctx) {
+		return errLocalRecovery.over(err)
+	}
+	var known *Blocked
+	switch {
+	case errors.As(err, &known):
+		return err
+	case s.state.Pending != nil:
+		return errTransfer.over(err)
+	case s.state.Install != nil:
+		return errInstall.over(err)
+	case s.state.Replay != nil:
+		return errReplay.over(err)
+	case s.state.Root == "" || s.old == nil:
+		return err
+	case lockedIndex(s.state.Root):
+		return errIndexLock.over(err)
+	case !s.bound(ctx):
+		return errBinding.over(err)
+	case s.req.Continue || s.req.Abort:
+		return errNoReplay.over(err)
+	}
+	if repo, e := gitraw.Discover(ctx, s.state.Root); e == nil && s.state.Branch != "" && repo.HeadRef != s.state.Branch {
+		return errBranch.over(err)
+	}
+	return err
+}
+
+func lockedIndex(root string) bool {
+	_, err := os.Lstat(filepath.Join(root, ".git", "index.lock"))
+	return err == nil
 }
 
 func (s *session) accepted(ctx context.Context, initial bool) (gitraw.OID, error) {
@@ -229,7 +296,9 @@ func (s *session) finishReplay(action offlinepull.Action, t offlinepull.Target, 
 		if action != offlinepull.Abort || out.Head != t.Original {
 			return "", ErrConflict
 		}
-	default: // Includes unrelated-history and future unknown states.
+	case pullflow.State(pullflow.CauseUnrelated):
+		return "", errUnrelated
+	default: // Includes future unknown states.
 		return "", ErrConflict
 	}
 	if out.Replay != [32]byte{} || out.Inventory != [32]byte{} {

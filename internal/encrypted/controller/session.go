@@ -242,7 +242,7 @@ func runCycle(ctx context.Context, req Request, c credential, w *worker, stage *
 		w.hintBefore(s)
 		q, err := s.inspectQueue(ctx)
 		if err != nil && !(req.Watch > 0 && q.Reason == "draft") {
-			return Result{}, err
+			return Result{}, s.explain(ctx, err)
 		}
 		if q.State != "ready" || w.expired() {
 			r := s.status("idle")
@@ -262,8 +262,13 @@ func runCycle(ctx context.Context, req Request, c credential, w *worker, stage *
 			st = "replay"
 		}
 		r := s.status(st)
+		r.Recovery = r.Recovery || s.localRecovery(ctx)
 		if req.Queue {
-			r.Queue, _ = s.inspectQueue(ctx)
+			var blocked *Blocked
+			r.Queue, err = s.inspectQueue(ctx)
+			if errors.As(s.explain(ctx, err), &blocked) {
+				r.Queue.Remedy = blocked.Remedy
+			}
 			if err := ctx.Err(); err != nil {
 				return Result{}, err
 			}
@@ -307,7 +312,7 @@ func runCycle(ctx context.Context, req Request, c credential, w *worker, stage *
 	case errors.Is(err, bundle.ErrLimit), errors.Is(err, ageprovider.ErrLimit), errors.Is(err, outergit.ErrLimit):
 		return Result{}, ErrLimit
 	case errors.Is(err, outergit.ErrChanged), errors.Is(err, bundle.ErrHistory), errors.Is(err, bundle.ErrDeclarations):
-		return Result{}, ErrConflict
+		return Result{}, s.explain(ctx, ErrConflict)
 	case errors.Is(err, outergit.ErrScratch):
 		return Result{}, capOuterScratch
 	case errors.Is(err, outergit.ErrUnavailable):
@@ -317,5 +322,5 @@ func runCycle(ctx context.Context, req Request, c credential, w *worker, stage *
 	case errors.Is(err, ageprovider.ErrCapability):
 		return Result{}, capAge
 	}
-	return res, err
+	return res, s.explain(ctx, err)
 }

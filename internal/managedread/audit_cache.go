@@ -6,8 +6,8 @@ package managedread
 const (
 	acceptedAuditCoreRevision     = "2026-12-15"
 	acceptedAuditCoreSHA256       = "be3fa35fcad7380dabb1df963473d6c9b830b26db830642a5c67fa58b1667f97"
-	acceptedAuditGitRevision      = "2026-12-15"
-	acceptedAuditGitSHA256        = "753fbb2a8f2c5005e38a20426dac9ce39f8cc3e9337658a68672a08718e0f7a1"
+	acceptedAuditGitRevision      = "2026-12-24"
+	acceptedAuditGitSHA256        = "ec9f988564d4d49238c8d243024d2c9e95bc21bdb6391f106790b972920d6b04"
 	acceptedAuditRoutinesRevision = "2026-12-09"
 	acceptedAuditRoutinesSHA256   = "f10f166d811c7a0c5ca126963c7bef105f008e1c2d22cfaf09fa7695b674a641"
 

@@ -537,6 +537,12 @@ writer already accepted, so record recent pins independently.
 
 ## Recovery and limits
 
+- After an interrupted `pull` or `commit`, run `engram doctor --recover`.
+  It repairs the checkout without a key or network access. With a key it
+  then reconciles the transport as well. An error that names this command,
+  or `remedy` in `engram status --queue`, points to the same step.
+  `engram sync --recover` does both and then synchronizes; use it in
+  unattended jobs.
 - `engram key public` writes the same public bytes again. Copying the
   key file is the identity backup. `backup --pending` and
   `restore --pending` cover accepted work awaiting publication; neither

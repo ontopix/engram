@@ -176,6 +176,7 @@ func TestParseRejectsInvalidGrammar(t *testing.T) {
 		{"missing command", nil, "command is required"},
 		{"guard abbreviated", []string{"sync", "--expect-remote", "abcd"}, "requires the base"},
 		{"guard cannot replay", []string{"sync", "--expect-remote", "abcd", "--keep-replay"}, "cannot be combined"},
+		{"guard cannot recover", []string{"sync", "--expect-remote", "abcd", "--recover"}, "cannot be combined"},
 		{"guard cannot retry", []string{"sync", "--expect-remote", "abcd", "--max-attempts", "2"}, "cannot be combined"},
 		{"unknown command", []string{"wat"}, "unknown command"},
 		{"missing subcommand", []string{"schema"}, "requires a subcommand"},

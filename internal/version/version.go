@@ -9,15 +9,15 @@ import (
 )
 
 var (
-	CLIVersion    = "1.0.0-rc.15"
+	CLIVersion    = "1.0.0-rc.16"
 	BuildRevision = ""
 )
 
 const (
 	coreRevision     = "2026-12-15"
 	coreSHA256       = "be3fa35fcad7380dabb1df963473d6c9b830b26db830642a5c67fa58b1667f97"
-	gitRevision      = "2026-12-15"
-	gitSHA256        = "753fbb2a8f2c5005e38a20426dac9ce39f8cc3e9337658a68672a08718e0f7a1"
+	gitRevision      = "2026-12-24"
+	gitSHA256        = "ec9f988564d4d49238c8d243024d2c9e95bc21bdb6391f106790b972920d6b04"
 	routinesRevision = "2026-12-09"
 	routinesSHA256   = "f10f166d811c7a0c5ca126963c7bef105f008e1c2d22cfaf09fa7695b674a641"
 )

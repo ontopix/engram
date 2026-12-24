@@ -311,10 +311,11 @@ func (b Bridge) run(ctx context.Context, action Action, t Target, received *bund
 	if received == nil && capture.digest(t) != expected {
 		return Result{}, ErrAudit
 	}
-	index, e := indexDigest(dir)
+	captured, e := readIndex(dir)
 	if e != nil {
 		return Result{}, ErrBlocked
 	}
+	index := sha256.Sum256(captured)
 	decision := Decision{Target: t, Action: action, Replay: replay, Index: index}
 	checked := false
 	gate := func(common gitraw.OID, sources []gitraw.OID, importMissing bool, recheck func() error) error {
@@ -334,8 +335,16 @@ func (b Bridge) run(ctx context.Context, action Action, t Target, received *bund
 			if ctx.Err() != nil || !bytes.Equal(inspect(ctx, t.Root), config) {
 				return ErrBlocked
 			}
-			if current, e := indexDigest(dir); e != nil || current != index {
-				return ErrBlocked
+			if current, e := readIndex(dir); e != nil || sha256.Sum256(current) != index {
+				// A resolution approves exact bytes. An integration only
+				// needs the clean entries it captured: a concurrent git
+				// status may have refreshed their stat data.
+				if e != nil || action != Integrate {
+					return ErrBlocked
+				}
+				if same, e := managedread.SameIndex(ctx, repo, captured, current); e != nil || !same {
+					return ErrBlocked
+				}
 			}
 			// The managed logical status compares file contents. Also
 			// reject mode-only edits, including in an unrelated file.
@@ -407,12 +416,11 @@ func (b Bridge) run(ctx context.Context, action Action, t Target, received *bund
 	return out, nil
 }
 
-func indexDigest(dir string) ([32]byte, error) {
+func readIndex(dir string) ([]byte, error) {
 	index := filepath.Join(dir, "index")
 	info, err := os.Lstat(index)
 	if err != nil || !info.Mode().IsRegular() || info.Size() > 32<<20 {
-		return [32]byte{}, ErrBlocked
+		return nil, ErrBlocked
 	}
-	data, err := os.ReadFile(index)
-	return sha256.Sum256(data), err
+	return os.ReadFile(index)
 }

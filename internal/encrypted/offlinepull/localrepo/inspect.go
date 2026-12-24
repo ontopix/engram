@@ -100,6 +100,11 @@ func inspect(ctx context.Context, root string, scoped bool) []byte {
 	}
 	for _, name := range []string{"HEAD", "index", "config"} {
 		info, err := os.Lstat(filepath.Join(dir, name))
+		// Git may replace the index between the lookup and the stat. Look
+		// again at the file that is there now.
+		for i := 0; i < 10 && err == nil && info.Sys().(*syscall.Stat_t).Nlink == 0; i++ {
+			info, err = os.Lstat(filepath.Join(dir, name))
+		}
 		if err != nil || !regular(info) || name == "config" && info.Size() > 8192 {
 			return nil
 		}

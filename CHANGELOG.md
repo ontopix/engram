@@ -1,5 +1,47 @@
 # Changelog
 
+## 1.0.0-rc.16 — 2026-12-24
+
+- **Interrupted pulls:** a `git status` started by a prompt or an editor
+  could rewrite the cached stat data of the index while `pull` or `commit`
+  was reconciling it. Engram compared the index byte by byte, so it stopped
+  after moving the accepted ref and then refused its own recovery. It now
+  compares the declared entries (path, mode, object, stage and the
+  assume-unchanged, skip-worktree and intent-to-add marks). A real change to
+  the index or to a file is still refused and kept. Engram also waits up to
+  five seconds for an `index.lock` held by another Git process.
+  The boundary check of an encrypted clone repeats its walk when such a
+  refresh disturbs it, instead of failing with `trust` or `conflict`.
+- **Git annex, normative clarification (revision 2026-12-24):** §B.3 defines
+  the value of an index item and excludes cached stat data and cache-only
+  extensions from index image equality. The accepted history rules are
+  unchanged.
+- **Upgrading encrypted clones:** the new annex revision retires the sealed
+  proofs of earlier versions. The first `pull` verifies the whole history
+  again, once. Until then `status --queue` reports `blocked` with reason
+  `history` and remedy `engram pull`; accepted commits are kept, and `push`
+  still publishes them. A `backup --pending` archive made by an earlier
+  version can be restored only by that version, so publish pending work, or
+  back it up again after the first `pull`.
+- **`doctor --recover` on an encrypted clone** repairs local state first,
+  without a key or network access, from inside the clone, with `--store` and
+  with a path. Before, it checked only the encrypted transport and could
+  answer `ok` with a local recovery pending. Its result is now the ordinary
+  `doctor` result plus `transport` and, when a key was available,
+  `encryption`. Required local checks therefore also decide its outcome.
+  Without a key it no longer fails with `trust` unless `--encrypted` is given.
+- **`engram sync --recover`** (opt-in) runs the `doctor --recover` repair
+  before it synchronizes, on plaintext and encrypted clones, for unattended
+  jobs. It does not start while a recovery is still pending, opens the
+  private key once, and adds `recovery` to the result. Plain `sync` and
+  `pull` still never recover on their own.
+- **Encrypted errors name their cause:** the generic conflict message now
+  distinguishes pending local recovery, a draft, a stopped pull, an
+  unconfirmed publication, an incomplete installation, a busy clone, a broken
+  binding and another branch, with the command to run. Error kinds are
+  unchanged. `status --queue` adds an optional `queue.remedy`, and
+  `encryption.recovery_required` in `status` also covers local recovery.
+
 ## 1.0.0-rc.15 — 2026-12-22
 
 - `engram commit --fmt` (opt-in) regenerates the catalog and routines regions

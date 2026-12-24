@@ -1,3 +1,40 @@
+# engram 1.0.0-rc.16 experimental release notes
+
+## Interrupted pulls and explicit recovery
+
+A `git status` started by a prompt or an editor could stop a `pull` or a
+`commit` halfway, and recovery then refused the clone. rc.16 fixes both: a
+refresh of the index is harmless, and a real change is still refused and kept.
+
+To repair a clone that an earlier version left blocked, run inside it:
+
+```sh
+engram doctor --recover   # local repair: no key, no network
+engram pull               # with your key on an encrypted clone
+```
+
+- On an encrypted clone `doctor --recover` now repairs local state first, and
+  then checks the transport if a key is available. Its result is the ordinary
+  `doctor` result, so local issues count too.
+- `engram sync --recover` runs that repair and then synchronizes. Use it in
+  unattended jobs. Plain `sync` and `pull` still never recover on their own.
+- Encrypted conflicts name their cause and the command that clears them.
+  `engram status --queue` adds `remedy`.
+
+**Before upgrading an encrypted clone:** a `backup --pending` archive made by
+an earlier version can be restored only by that version. Publish that work, or
+restore it, before you replace the binary.
+
+**After upgrading:** the first `pull` of each encrypted clone verifies its
+whole history again, once, because the Git annex has a new revision. Until
+then `status --queue` can report `blocked` with reason `history`. Accepted
+commits are kept.
+
+See [`sync`](cli/README.md#103-sync) and
+[`doctor`](cli/README.md#111-doctor) for the full contract.
+
+The rc.15 notes follow, for operators upgrading from rc.14.
+
 # engram 1.0.0-rc.15 experimental release notes
 
 ## Commit with formatting

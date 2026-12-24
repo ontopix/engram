@@ -5,6 +5,7 @@ package plainblock
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"io/fs"
 	"os"
@@ -18,6 +19,33 @@ import (
 	"github.com/ontopix/engram/internal/gitraw"
 	"github.com/ontopix/engram/internal/guard"
 )
+
+// errMoved reports that Git was replacing the index during the walk. It says
+// nothing about the checkout: only one complete later walk can admit it.
+var errMoved = errors.New("encrypted checkout changed during inspection")
+
+const (
+	movedWait  = 2 * time.Second
+	movedPause = 5 * time.Millisecond
+)
+
+// settled repeats an inspection that a concurrent index refresh disturbed.
+// Every other refusal is final, and the wait is bounded, so an abandoned
+// index.lock is still refused.
+func settled(ctx context.Context, git *os.Root, root, admin string) error {
+	deadline := time.Now().Add(movedWait)
+	for {
+		err := inspect(ctx, git, root, admin)
+		if err != errMoved || !time.Now().Before(deadline) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(movedPause):
+		}
+	}
+}
 
 func source(ctx context.Context, root string) (*os.Root, error) {
 	if ctx == nil || !filepath.IsAbs(root) || filepath.Clean(root) != root ||
@@ -50,7 +78,7 @@ func source(ctx context.Context, root string) (*os.Root, error) {
 		return nil, errSource
 	}
 	opened, err := git.Stat(".")
-	if err != nil || !os.SameFile(before, opened) || inspect(ctx, git, root, admin) != nil {
+	if err != nil || !os.SameFile(before, opened) || settled(ctx, git, root, admin) != nil {
 		git.Close()
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -69,6 +97,19 @@ func owned(info os.FileInfo) bool {
 	st, ok := info.Sys().(*syscall.Stat_t)
 	return ok && st.Uid == uint32(os.Geteuid()) && (info.IsDir() || st.Nlink == 1) &&
 		info.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky|0022) == 0
+}
+
+// vanished reports an entry that was unlinked or replaced after the walk
+// listed it. Its last link is already gone, so no path can reach it.
+func vanished(info os.FileInfo, err error) bool {
+	if err != nil {
+		return errors.Is(err, fs.ErrNotExist)
+	}
+	if info == nil || !info.Mode().IsRegular() {
+		return false
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return ok && st.Nlink == 0
 }
 
 func readRegular(dir *os.Root, name string, limit int64) ([]byte, os.FileMode, error) {
@@ -96,10 +137,19 @@ func readRegular(dir *os.Root, name string, limit int64) ([]byte, os.FileMode, e
 // In particular, never follow gitfiles, include paths or borrowed objects.
 func inspect(ctx context.Context, git *os.Root, root, admin string) error {
 	err := fs.WalkDir(git.FS(), ".", func(name string, entry fs.DirEntry, err error) error {
-		if err != nil || ctx.Err() != nil {
+		if ctx.Err() != nil {
+			return errSource
+		}
+		if vanished(nil, err) {
+			return errMoved
+		}
+		if err != nil {
 			return errSource
 		}
 		info, err := entry.Info()
+		if vanished(info, err) {
+			return errMoved
+		}
 		if err != nil || !owned(info) || (!info.IsDir() && !info.Mode().IsRegular()) {
 			return errSource
 		}
@@ -109,9 +159,11 @@ func inspect(ctx context.Context, git *os.Root, root, admin string) error {
 		switch lower {
 		case "commondir", "gitdir", "worktrees", "config.worktree", "config.worktree.lock", "config.lock",
 			"shallow", "info/grafts", "info/attributes", "objects/info/alternates", "objects/info/http-alternates",
-			"refs/replace", "packed-refs", "remotes", "head.lock", "index.lock",
+			"refs/replace", "packed-refs", "remotes", "head.lock",
 			"merge_head", "cherry_pick_head", "revert_head", "rebase-apply", "rebase-merge", "sequencer":
 			return errSource
+		case "index.lock":
+			return errMoved
 		case "branches", "refs/remotes":
 			// Some system templates create an empty branches directory.
 			if !info.IsDir() {
@@ -133,6 +185,9 @@ func inspect(ctx context.Context, git *os.Root, root, admin string) error {
 		}
 		return nil
 	})
+	if err == errMoved {
+		return err
+	}
 	if err != nil {
 		return errSource
 	}

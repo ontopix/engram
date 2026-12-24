@@ -359,8 +359,13 @@ another clone is publishing at the same time:
 ```sh
 engram sync                      # integrate the remote, then publish
 engram sync --max-attempts 5     # allow more attempts on a busy remote
+engram sync --recover            # first finish an interrupted operation, if any
 engram commit -m "..." --sync    # commit, then synchronize once
 ```
+
+Use `--recover` in unattended jobs, where nobody can run
+`engram doctor --recover` after a crash. It never resolves a conflict or
+discards a draft.
 
 To make every commit in one clone synchronize, grant it once:
 
@@ -492,6 +497,13 @@ recovery explicitly:
 ```sh
 engram doctor /path/to/store --recover
 ```
+
+The same command works from inside the store, with `--store` and with a path.
+On an encrypted clone it repairs local state first, without a key or network
+access, and then checks the encrypted transport if a key is available. Do not
+edit or replace `.git/index` by hand: a `git status` that only refreshed the
+index does not prevent recovery, and a real change made after the interruption
+is kept and reported instead of being overwritten.
 
 Recovery acts only on exact state owned by this CLI after proving that its
 recorded process is dead. It does not fetch, push, execute store hooks, guess an

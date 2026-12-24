@@ -2,7 +2,7 @@
 
 **Version:** v1
 **Status:** Draft
-**Revision:** 2026-12-15
+**Revision:** 2026-12-24
 **Normative status:** Normative
 
 This annex binds the core standard's portable snapshots and changesets to Git-managed writable
@@ -570,7 +570,12 @@ writers serialize through the rendezvous lock.
 
 Reconciliation, including recovery, is idempotent over one journal and stable
 observation. Every planned index or path item MUST equal its exact preimage or
-final image. A final image is already satisfied; a preimage may advance only
+final image. The value of an index item is its path, mode, object ID, stage, and
+its assume-unchanged, skip-worktree, and intent-to-add marks. Two index images
+are equal when they declare the same items and the same recorded conflict
+resolutions; cached stat data and extensions that only cache derived state are
+not part of the image, because any Git client may refresh them. Path images
+compare byte for byte. A final image is already satisfied; a preimage may advance only
 after its dependencies are rechecked. Any third value blocks all further
 reconciliation and is never overwritten. A crash may therefore leave a mix of
 preimages and final images, and retry applies only remaining preimages.
