@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.0-rc.16 — 2026-12-24
 
 - **Interrupted pulls:** a `git status` started by a prompt or an editor
   could rewrite the cached stat data of the index while `pull` or `commit`
