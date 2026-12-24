@@ -313,7 +313,7 @@ func (r encryptedRouter) Run(ctx context.Context, inv *cli.Invocation) cli.Resul
 		if explicit {
 			return failure(err, cli.ErrorRepository, "select store")
 		}
-		return r.plain.Run(ctx, inv)
+		return r.runPlain(ctx, inv)
 	}
 	marked, err := plainblock.IsMarked(ctx, root)
 	if err != nil {
@@ -322,7 +322,7 @@ func (r encryptedRouter) Run(ctx context.Context, inv *cli.Invocation) cli.Resul
 	enrol := r.name == cli.CommandPush && inv.Options.Has("new-empty")
 	if !marked && !enrol {
 		if !explicit {
-			return r.plain.Run(ctx, inv)
+			return r.runPlain(ctx, inv)
 		}
 		return usageResult("this checkout is not bound to an encrypted destination; enrol it with engram push --encrypted --new-empty --remote URL --ref REF --private-key FILE")
 	}
@@ -330,7 +330,7 @@ func (r encryptedRouter) Run(ctx context.Context, inv *cli.Invocation) cli.Resul
 		return usageResult("push --new-empty requires --encrypted")
 	}
 	if r.name == cli.CommandDoctor {
-		return r.recover(ctx, inv, root)
+		return r.recover(ctx, inv, root, nil)
 	}
 	if len(inv.Arguments) != 0 {
 		return usageResult("an encrypted clone takes its remote and ref from its destination record; REMOTE and BRANCH are not accepted")
@@ -382,16 +382,108 @@ func (r encryptedRouter) Run(ctx context.Context, inv *cli.Invocation) cli.Resul
 		return *fail
 	}
 	req.Home = home
+	if r.name == cli.CommandSync && inv.Options.Has("recover") {
+		// The key is open already: its password may come from standard
+		// input, which can be read only once.
+		return recoverFirst(func() cli.Result { return r.doctor().recover(ctx, inv, root, m) },
+			func() cli.Result { return runWith(ctx, inv, req, m) })
+	}
 	return runWith(ctx, inv, req, m)
+}
+
+func (r encryptedRouter) doctor() encryptedRouter {
+	doctor, _ := r.app.Handlers[cli.CommandDoctor].(encryptedRouter)
+	return doctor
+}
+
+// runPlain runs the plaintext handler, after the local recovery that
+// sync --recover asks for.
+func (r encryptedRouter) runPlain(ctx context.Context, inv *cli.Invocation) cli.Result {
+	if r.name != cli.CommandSync || !inv.Options.Has("recover") {
+		return r.plain.Run(ctx, inv)
+	}
+	target := *inv
+	target.Arguments = nil // REMOTE and BRANCH, never doctor's PATH
+	return recoverFirst(func() cli.Result { return r.doctor().plain.Run(ctx, &target) },
+		func() cli.Result { return r.plain.Run(ctx, withoutOption(inv, "recover")) })
+}
+
+// recoverFirst is sync --recover: one explicit request for doctor --recover
+// and then the synchronization. The synchronization never starts while a
+// recovery is still pending.
+func recoverFirst(repair, synchronize func() cli.Result) cli.Result {
+	repaired := repair()
+	if repaired.Outcome == cli.OutcomeError {
+		return repaired
+	}
+	report := struct {
+		Recovery doctor.Recovery `json:"recovery"`
+	}{}
+	raw, err := json.Marshal(repaired.Value)
+	if err != nil || json.Unmarshal(raw, &report) != nil {
+		return commandError(cli.ErrorInternal, "recovery returned no result")
+	}
+	recovery := report.Recovery
+	if recovery.Needed && !recovery.Performed {
+		return commandError(cli.ErrorConflict, "sync did not start: local recovery is still pending; run engram doctor --recover to see what blocks it")
+	}
+	result := synchronize()
+	if result.Outcome == cli.OutcomeError {
+		if recovery.Performed {
+			return afterLocalRecovery(result, "local recovery completed; ")
+		}
+		return result
+	}
+	merged := objectOf(result.Value)
+	merged["recovery"] = recovery
+	text, value := result.Text, result.Value
+	result.Value = merged
+	result.Text = cli.TextRendererFunc(func(w io.Writer) error {
+		if recovery.Performed {
+			if _, err := fmt.Fprintln(w, "Recovered an interrupted local operation."); err != nil {
+				return err
+			}
+		}
+		if text != nil {
+			return text.RenderText(w)
+		}
+		encoder := json.NewEncoder(w)
+		encoder.SetEscapeHTML(false)
+		encoder.SetIndent("", "  ")
+		return encoder.Encode(value)
+	})
+	return result
+}
+
+// afterLocalRecovery keeps a durable local repair visible in the error of
+// the step that followed it.
+func afterLocalRecovery(failed cli.Result, prefix string) cli.Result {
+	if failed.Error == nil {
+		return failed
+	}
+	detail := *failed.Error
+	detail.Message = prefix + detail.Message
+	effects, ok := failed.Value.(cli.MutationResult)
+	if !ok {
+		effects = cli.NewMutationResult()
+	}
+	effects.Durable = true
+	failed.Error, failed.Value = &detail, effects
+	return failed
+}
+
+func objectOf(value any) map[string]any {
+	merged := map[string]any{}
+	if raw, err := json.Marshal(value); err == nil {
+		_ = json.Unmarshal(raw, &merged)
+	}
+	return merged
 }
 
 // withTransport copies the closed result of a plaintext handler so that the
 // transport fields can be added to it.
 func withTransport(value any) map[string]any {
-	merged := map[string]any{}
-	if raw, err := json.Marshal(value); err == nil {
-		_ = json.Unmarshal(raw, &merged)
-	}
+	merged := objectOf(value)
 	merged["transport"] = "encrypted"
 	return merged
 }
@@ -417,10 +509,11 @@ func withoutOption(inv *cli.Invocation, name string) *cli.Invocation {
 // recover repairs a marked clone in two independent steps. The first is the
 // ordinary local recovery, which needs no key and uses no transport at all.
 // The second reconciles the encrypted transport, and runs only when a key is
-// available and nothing local is left to recover.
-func (r encryptedRouter) recover(ctx context.Context, inv *cli.Invocation, root string) cli.Result {
+// available and nothing local is left to recover. A caller that already
+// opened the key passes it as m and keeps its ownership.
+func (r encryptedRouter) recover(ctx context.Context, inv *cli.Invocation, root string, m *keyfile.Material) cli.Result {
 	key := selectKey(inv, root)
-	noKey := key.path == "" && key.configErr == nil
+	noKey := m == nil && key.path == "" && key.configErr == nil
 	inspect := func() (cli.Result, doctor.Result) {
 		result := r.plain.Run(ctx, withoutOption(inv, "recover"))
 		report, _ := result.Value.(doctor.Result)
@@ -467,20 +560,19 @@ func (r encryptedRouter) recover(ctx context.Context, inv *cli.Invocation, root 
 	}
 	// Local repairs already happened. A transport failure must not hide them.
 	fail := func(failed cli.Result) cli.Result {
-		if report.Recovery.Performed && failed.Error != nil {
-			detail := *failed.Error
-			detail.Message = "local recovery completed; encrypted transport: " + detail.Message
-			effects := cli.NewMutationResult()
-			effects.Durable = true
-			failed.Error, failed.Value = &detail, effects
+		if report.Recovery.Performed {
+			return afterLocalRecovery(failed, "local recovery completed; encrypted transport: ")
 		}
 		return failed
 	}
-	m, perr := key.load(r.app.Stdin)
-	if perr != nil {
-		return fail(cli.Result{Outcome: cli.OutcomeError, Error: perr})
+	if m == nil {
+		opened, perr := key.load(r.app.Stdin)
+		if perr != nil {
+			return fail(cli.Result{Outcome: cli.OutcomeError, Error: perr})
+		}
+		defer opened.Destroy()
+		m = opened
 	}
-	defer m.Destroy()
 	home, failed := stateFor(root)
 	if failed != nil {
 		return fail(*failed)

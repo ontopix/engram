@@ -40,48 +40,55 @@ func markedClone(t *testing.T, interrupted bool) (string, *cli.App) {
 		t.Fatal(err)
 	}
 	if interrupted {
-		dir := t.TempDir()
-		remote, writer := filepath.Join(dir, "remote.git"), filepath.Join(dir, "writer")
-		gitOutside(t, "clone", "--bare", root, remote)
-		gitOutside(t, "clone", testpath.FileURL(remote), writer)
-		appendFile(t, filepath.Join(writer, "topics", "why-files.md"), "\nIncoming.\n")
-		managedGit(t, writer, "-c", "user.name=G", "-c", "user.email=g@example.test", "-c", "commit.gpgsign=false", "commit", "-am", "incoming")
-		managedGit(t, writer, "push", "origin", "main")
-		managedGit(t, root, "remote", "add", "origin", testpath.FileURL(remote))
-		registry, err := hooks.NewRegistry(filepath.Join(dir, "trust.json"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		puller := pullflow.New(managedwrite.New(hookexec.New(registry)))
-		puller.Fault = func(phase pullflow.Phase) error {
-			if phase == pullflow.PhaseWorktreeUpdated {
-				return errors.New("process died")
-			}
-			return nil
-		}
-		store, err := managedread.Open(t.Context(), root)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := puller.Pull(t.Context(), store, "origin", "main"); !errors.Is(err, pullflow.ErrRecovery) {
-			t.Fatalf("pull was not interrupted: %v", err)
-		}
+		interruptPull(t, root)
 		managedGit(t, root, "remote", "remove", "origin")
-		before := readFileForTest(t, filepath.Join(root, ".git", "index"))
-		when := time.Now().Add(-time.Hour)
-		if err := os.Chtimes(filepath.Join(root, "README.md"), when, when); err != nil {
-			t.Fatal(err)
-		}
-		managedGit(t, root, "status")
-		if bytes.Equal(before, readFileForTest(t, filepath.Join(root, ".git", "index"))) {
-			t.Fatal("index was not refreshed")
-		}
 	}
 	t.Setenv("ENGRAM_STATE_DIR", filepath.Join(t.TempDir(), "state"))
 	t.Setenv("ENGRAM_PRIVATE_KEY", "")
 	check := trapNetworkGit(t)
 	t.Cleanup(check)
 	return root, app
+}
+
+// interruptPull adds an origin with one more commit, and leaves the clone as
+// a fast-forward that died after the worktree phase, with a refreshed index.
+func interruptPull(t *testing.T, root string) {
+	t.Helper()
+	dir := t.TempDir()
+	remote, writer := filepath.Join(dir, "remote.git"), filepath.Join(dir, "writer")
+	gitOutside(t, "clone", "--bare", root, remote)
+	gitOutside(t, "clone", testpath.FileURL(remote), writer)
+	appendFile(t, filepath.Join(writer, "topics", "why-files.md"), "\nIncoming.\n")
+	managedGit(t, writer, "-c", "user.name=G", "-c", "user.email=g@example.test", "-c", "commit.gpgsign=false", "commit", "-am", "incoming")
+	managedGit(t, writer, "push", "origin", "main")
+	managedGit(t, root, "remote", "add", "origin", testpath.FileURL(remote))
+	registry, err := hooks.NewRegistry(filepath.Join(dir, "trust.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	puller := pullflow.New(managedwrite.New(hookexec.New(registry)))
+	puller.Fault = func(phase pullflow.Phase) error {
+		if phase == pullflow.PhaseWorktreeUpdated {
+			return errors.New("process died")
+		}
+		return nil
+	}
+	store, err := managedread.Open(t.Context(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := puller.Pull(t.Context(), store, "origin", "main"); !errors.Is(err, pullflow.ErrRecovery) {
+		t.Fatalf("pull was not interrupted: %v", err)
+	}
+	before := readFileForTest(t, filepath.Join(root, ".git", "index"))
+	when := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(root, "README.md"), when, when); err != nil {
+		t.Fatal(err)
+	}
+	managedGit(t, root, "status")
+	if bytes.Equal(before, readFileForTest(t, filepath.Join(root, ".git", "index"))) {
+		t.Fatal("index was not refreshed")
+	}
 }
 
 func pullJournal(root string) string {
@@ -265,5 +272,105 @@ func TestEncryptedErrorsKeepKindAndNameRemedy(t *testing.T) {
 	lines := encryptedLines(controller.Result{State: "bound", Queue: &controller.QueueStatus{State: "blocked", Reason: "checkpoint", Remedy: "engram pull"}})
 	if strings.Join(lines, "\n") != "bound\nqueue blocked\nreason checkpoint\nremedy engram pull" {
 		t.Fatalf("lines = %q", lines)
+	}
+}
+
+// referenceApp has the handlers in the order of the executable. blockFixture
+// puts the plaintext veto above the transport router.
+func referenceApp(t *testing.T) *cli.App {
+	t.Helper()
+	app := cli.NewApp()
+	RegisterReferenceAt(app, filepath.Join(t.TempDir(), "trust.json"))
+	return app
+}
+
+func TestSyncRecoverRepairsBeforeSynchronizing(t *testing.T) {
+	root, _ := blockFixture(t)
+	installManagedGuard(t, root)
+	interruptPull(t, root)
+	app := referenceApp(t)
+
+	if got := runApp(t, app, root, "sync", "origin", "main"); got.Error == nil || got.Error.Kind != cli.ErrorConflict {
+		t.Fatalf("plain sync = %#v", got)
+	}
+	if _, err := os.Lstat(pullJournal(root)); err != nil {
+		t.Fatalf("plain sync touched the journal: %v", err)
+	}
+	for _, performed := range []bool{true, false} {
+		got := runApp(t, app, root, "sync", "origin", "main", "--recover")
+		result := decodeObject(t, got.Result)
+		recovery, _ := result["recovery"].(map[string]any)
+		if got.Outcome != cli.OutcomeOK || result["state"] != "up-to-date" || recovery["needed"] != performed || recovery["performed"] != performed {
+			t.Fatalf("sync --recover = %v %s", got.Error, got.Result)
+		}
+	}
+	if result := decodeObject(t, runApp(t, app, root, "sync", "origin", "main").Result); result["recovery"] != nil {
+		t.Fatalf("plain sync gained a member: %v", result)
+	}
+}
+
+func TestSyncRecoverKeepsTheRepairVisibleWhenSyncFails(t *testing.T) {
+	root, _ := blockFixture(t)
+	installManagedGuard(t, root)
+	interruptPull(t, root)
+	app := referenceApp(t)
+	got := runApp(t, app, root, "sync", "missing", "main", "--recover")
+	if got.Outcome != cli.OutcomeError || !strings.HasPrefix(got.Error.Message, "local recovery completed; ") || decodeObject(t, got.Result)["durable"] != true {
+		t.Fatalf("sync = %#v %s", got.Error, got.Result)
+	}
+}
+
+func TestSyncRecoverStopsWhileRecoveryIsPending(t *testing.T) {
+	root, _ := markedClone(t, true)
+	app := referenceApp(t)
+	appendFile(t, filepath.Join(root, "README.md"), "\nLater edit.\n")
+	managedGit(t, root, "add", "README.md")
+	calls := transportStub(t, "idle", nil)
+	got := runApp(t, app, root, "sync", "--recover", "--private-key", recoveryKey(t))
+	if got.Outcome != cli.OutcomeError || got.Error.Kind != cli.ErrorConflict || *calls != 0 {
+		t.Fatalf("sync = %#v after %d transport calls", got, *calls)
+	}
+	if _, err := os.Lstat(pullJournal(root)); err != nil {
+		t.Fatalf("journal: %v", err)
+	}
+}
+
+func TestEncryptedSyncRecoverOpensTheKeyOnce(t *testing.T) {
+	root, _ := markedClone(t, true)
+	app := referenceApp(t)
+	if got := runApp(t, app, root, "sync", "--recover"); got.Error == nil || got.Error.Kind != cli.ErrorTrust {
+		t.Fatalf("without a key = %#v", got)
+	}
+	if _, err := os.Lstat(pullJournal(root)); err != nil {
+		t.Fatalf("a refused sync changed the clone: %v", err)
+	}
+
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := keyfile.Encode(keyfile.Material{Identity: []byte("AGE-SECRET-KEY-PQ-1" + strings.Repeat("Q", 58)), WriterSeed: bytes.Repeat([]byte{7}, 32)}, []byte("synthetic password"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := filepath.Join(dir, "sealed.key")
+	if err := keyfile.Write(name, sealed, false); err != nil {
+		t.Fatal(err)
+	}
+	var actions []string
+	previous := runController
+	t.Cleanup(func() { runController = previous })
+	runController = func(_ context.Context, req controller.Request, m *keyfile.Material) (controller.Result, error) {
+		if _, err := os.Lstat(pullJournal(root)); !os.IsNotExist(err) || !bytes.Equal(m.WriterSeed, bytes.Repeat([]byte{7}, 32)) {
+			t.Errorf("%s ran before the local repair or without its key", req.Action)
+		}
+		actions = append(actions, req.Action)
+		return controller.Result{Profile: "engram-scoped/v1", State: "idle"}, nil
+	}
+	app.Stdin = strings.NewReader("synthetic password\n")
+	got := runApp(t, app, root, "sync", "--recover", "--private-key", name, "--private-key-password-file", "-")
+	recovery, _ := decodeObject(t, got.Result)["recovery"].(map[string]any)
+	if got.Outcome != cli.OutcomeOK || recovery["performed"] != true || strings.Join(actions, " ") != "encrypted.recover encrypted.sync" {
+		t.Fatalf("sync = %v %s, actions %v", got.Error, got.Result, actions)
 	}
 }

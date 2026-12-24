@@ -30,6 +30,11 @@
   `doctor` result plus `transport` and, when a key was available,
   `encryption`. Required local checks therefore also decide its outcome.
   Without a key it no longer fails with `trust` unless `--encrypted` is given.
+- **`engram sync --recover`** (opt-in) runs the `doctor --recover` repair
+  before it synchronizes, on plaintext and encrypted clones, for unattended
+  jobs. It does not start while a recovery is still pending, opens the
+  private key once, and adds `recovery` to the result. Plain `sync` and
+  `pull` still never recover on their own.
 - **Encrypted errors name their cause:** the generic conflict message now
   distinguishes pending local recovery, a draft, a stopped pull, an
   unconfirmed publication, an incomplete installation, a busy clone, a broken

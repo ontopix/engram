@@ -359,8 +359,13 @@ another clone is publishing at the same time:
 ```sh
 engram sync                      # integrate the remote, then publish
 engram sync --max-attempts 5     # allow more attempts on a busy remote
+engram sync --recover            # first finish an interrupted operation, if any
 engram commit -m "..." --sync    # commit, then synchronize once
 ```
+
+Use `--recover` in unattended jobs, where nobody can run
+`engram doctor --recover` after a crash. It never resolves a conflict or
+discards a draft.
 
 To make every commit in one clone synchronize, grant it once:
 
