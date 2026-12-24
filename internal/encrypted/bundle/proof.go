@@ -70,6 +70,10 @@ func (v *Verified) OutgoingReceipt(source Binding, operation string, prev *Verif
 	return p, nil
 }
 
+// Outdated reports a proof sealed under other validation rules. Resume always
+// refuses it; a cold verification replaces it.
+func (p Proof) Outdated() bool { return p.Rules != "" && p.Rules != proofRules }
+
 // Resume uses only a sealed, controller-authenticated proof for this
 // channel. Independently re-read and hash every reachable local object.
 // Missing or altered data never qualifies for a prefix shortcut.

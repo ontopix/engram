@@ -102,6 +102,9 @@ func (s *session) inspectQueue(ctx context.Context) (*QueueStatus, error) {
 	}
 	previous, err := s.codec.Resume(ctx, s.state.Root, cp.Proof, cp.Proof.Source)
 	if err != nil {
+		if cp.Proof.Outdated() {
+			return blocked("history", errRules)
+		}
 		return blocked("history", ErrConflict)
 	}
 	keys, err := s.queueKeys(ctx, previous)

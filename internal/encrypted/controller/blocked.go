@@ -45,6 +45,8 @@ var (
 		"encrypted operation blocked: the clone was not completely installed; run " + remedyRecover + " with the private key", remedyRecover}
 	errCheckpoint = &Blocked{ErrConflict,
 		"encrypted queue blocked: the locally verified history trails the observed publication; run engram pull", "engram pull"}
+	errRules = &Blocked{ErrConflict,
+		"encrypted queue blocked: another engram version verified the local history under different rules; run engram pull to verify it again", "engram pull"}
 	errBusy = &Blocked{ErrConflict,
 		"encrypted operation blocked: another engram process holds this clone's operation lock; retry when it ends", ""}
 	errIndexLock = &Blocked{ErrConflict,

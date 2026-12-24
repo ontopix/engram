@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/ontopix/engram/internal/advisorylock"
+	"github.com/ontopix/engram/internal/encrypted/bundle"
+	"github.com/ontopix/engram/internal/gitraw"
 	"github.com/ontopix/engram/internal/journal"
 	"github.com/ontopix/engram/internal/syncstate"
 )
@@ -93,6 +95,19 @@ func TestQueueNamesLocalRecoveryBehindACheckpointBlock(t *testing.T) {
 	replayOK(t, os.WriteFile(path, []byte("{}\n"), 0600))
 	q, err = s.inspectQueue(t.Context())
 	if q.Reason != "checkpoint" || s.explain(t.Context(), err).(*Blocked).Remedy != remedyRecover || !s.localRecovery(t.Context()) {
+		t.Fatalf("queue = %+v, %v", q, err)
+	}
+}
+
+// An upgrade that changes the validation rules retires the sealed proof.
+func TestQueueNamesTheRemedyForAnOutdatedProof(t *testing.T) {
+	s, _, _ := replayFixture(t, true)
+	s.state.Pin, s.state.Digest = strings.Repeat("b", 40), strings.Repeat("c", 64)
+	proof := bundle.Proof{ObjectFormat: gitraw.SHA1, Rules: "scoped-audit/1/earlier", Operations: []string{strings.Repeat("a", 32)}, Tip: strings.Repeat("1", 40)}
+	s.state.Checked = &checkedPrefix{Outer: s.state.Pin, Digest: s.state.Digest, Proof: proof}
+	q, err := s.inspectQueue(t.Context())
+	var blocked *Blocked
+	if q.Reason != "history" || !errors.As(s.explain(t.Context(), err), &blocked) || blocked.Remedy != "engram pull" {
 		t.Fatalf("queue = %+v, %v", q, err)
 	}
 }

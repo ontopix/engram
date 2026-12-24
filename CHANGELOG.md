@@ -12,6 +12,17 @@
   five seconds for an `index.lock` held by another Git process.
   The boundary check of an encrypted clone repeats its walk when such a
   refresh disturbs it, instead of failing with `trust` or `conflict`.
+- **Git annex, normative clarification (revision 2026-12-24):** §B.3 defines
+  the value of an index item and excludes cached stat data and cache-only
+  extensions from index image equality. The accepted history rules are
+  unchanged.
+- **Upgrading encrypted clones:** the new annex revision retires the sealed
+  proofs of earlier versions. The first `pull` verifies the whole history
+  again, once. Until then `status --queue` reports `blocked` with reason
+  `history` and remedy `engram pull`; accepted commits are kept, and `push`
+  still publishes them. A `backup --pending` archive made by an earlier
+  version can be restored only by that version, so publish pending work, or
+  back it up again after the first `pull`.
 - **`doctor --recover` on an encrypted clone** repairs local state first,
   without a key or network access, from inside the clone, with `--store` and
   with a path. Before, it checked only the encrypted transport and could
